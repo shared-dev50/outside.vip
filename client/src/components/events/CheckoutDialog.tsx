@@ -626,7 +626,7 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
                     )}`
                   )
                 }
-                className="w-full py-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-2 shadow-sm min-h-[42px] bg-amber-900 hover:bg-amber-950 text-white"
+                className="w-full py-3 rounded-lg font-semibold text-xs transition-all flex items-center justify-center gap-2 shadow-sm min-h-[42px] bg-amber-900 hover:bg-amber-950 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-stone-950"
               >
                 <span>View Order Status</span>
               </button>
@@ -673,7 +673,7 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
               type="button"
               onClick={onClose}
               disabled={isBusy}
-              className="w-full py-2 text-center text-xs text-gray-500 hover:text-gray-900 transition-colors disabled:opacity-30 disabled:pointer-events-none"
+              className="w-full py-2 text-center text-xs text-gray-500 hover:text-gray-900 hover:bg-stone-100/70 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] rounded-lg transition-colors disabled:opacity-30 disabled:pointer-events-none"
             >
               {paymentStep === 'pending_timeout' ? 'Close' : 'Cancel'}
             </button>
@@ -792,7 +792,7 @@ const FreeCheckoutContent: React.FC<PaymentContentProps> = ({
             type="button"
             onClick={onClose}
             disabled={isNavigating}
-            className="w-full py-2 text-center text-xs text-gray-500 hover:text-gray-900 transition-colors disabled:opacity-30 disabled:pointer-events-none"
+            className="w-full py-2 text-center text-xs text-gray-500 hover:text-gray-900 hover:bg-stone-100/70 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] rounded-lg transition-colors disabled:opacity-30 disabled:pointer-events-none"
           >
             Close
           </button>

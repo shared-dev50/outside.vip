@@ -78,26 +78,26 @@ export const PosterCard: React.FC<PosterCardProps> = ({
 
         <div className="pt-2.5 sm:pt-3 pb-2 sm:pb-2.5 space-y-1 sm:space-y-1.5">
           <h3
-            className="font-display font-black text-sm sm:text-base text-stone-900 uppercase tracking-tight leading-snug line-clamp-2 break-words group-hover:text-stone-700 transition-colors"
+            className="font-display font-black text-sm sm:text-base text-stone-900 dark:text-[#F3F1EC] uppercase tracking-tight leading-snug line-clamp-2 break-words group-hover:text-stone-700 dark:group-hover:text-white transition-colors"
             title={event.title}
           >
             {event.title}
           </h3>
 
-          <div className="font-display font-bold text-[11px] sm:text-xs tracking-wider text-stone-700 uppercase">
+          <div className="font-display font-bold text-[11px] sm:text-xs tracking-wider text-stone-700 dark:text-[#CBC6BC] uppercase">
             {formatPosterDate(event.startAt)}
           </div>
 
-          <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-widest text-stone-600 font-bold truncate pt-0.5">
+          <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-widest text-stone-600 dark:text-[#CBC6BC] font-bold truncate pt-0.5">
             <span className="truncate max-w-[170px]">{venueLabel}</span>
-            <span className="text-[10px] text-stone-500 font-normal">
+            <span className="text-[10px] text-stone-500 dark:text-[#9B958C] font-normal">
               {event.isSoldOut ? 'SOLD OUT' : formatPrice(event.minPriceInCents, event.currency)}
             </span>
           </div>
         </div>
 
         {isElevated && (
-          <div className="absolute bottom-1.5 sm:bottom-2 right-2.5 sm:right-3 text-[#96846D] pointer-events-none select-none text-[11px] leading-none">
+          <div className="absolute bottom-1.5 sm:bottom-2 right-2.5 sm:right-3 text-[#96846D] dark:text-[#C4B299] pointer-events-none select-none text-[11px] leading-none">
             ✦
           </div>
         )}

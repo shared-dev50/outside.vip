@@ -594,7 +594,7 @@ export const StaffInvitationPage: React.FC = () => {
                     type="button"
                     onClick={handleRequestOtp}
                     disabled={cooldownSeconds > 0 || isSendingOtp}
-                    className="text-xs font-mono text-stone-600 hover:text-stone-900 disabled:opacity-50 inline-flex items-center gap-1.5"
+                    className="text-xs font-mono text-stone-600 hover:text-stone-900 hover:bg-stone-100/80 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] px-2.5 py-1 rounded-lg transition-colors disabled:opacity-45 disabled:pointer-events-none inline-flex items-center gap-1.5"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
                     {cooldownSeconds > 0

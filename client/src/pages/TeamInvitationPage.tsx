@@ -591,7 +591,7 @@ export const TeamInvitationPage: React.FC<TeamInvitationPageProps> = ({
                           setOtpInfoMessage(null);
                           setOtpError(null);
                         }}
-                        className="text-[11px] text-stone-500 hover:text-stone-900"
+                        className="text-[11px] text-stone-500 hover:text-stone-900 hover:bg-stone-100/80 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] px-2 py-0.5 rounded transition-colors"
                       >
                         Change email
                       </button>
@@ -606,13 +606,13 @@ export const TeamInvitationPage: React.FC<TeamInvitationPageProps> = ({
                       value={otpCode}
                       onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="123456"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-center font-mono text-lg tracking-[0.35em] text-stone-900 focus:outline-none focus:border-stone-900"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 dark:bg-[#12141A] border border-stone-200 dark:border-[#3A4154] text-center font-mono text-lg tracking-[0.35em] text-stone-900 dark:text-[#F3F1EC] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499]"
                     />
                   </div>
                   <button
                     type="submit"
                     disabled={isVerifyingOtp || otpCode.length !== 6}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-stone-900 hover:bg-black text-white font-semibold text-xs font-mono uppercase tracking-wider transition-colors disabled:opacity-50 cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] font-semibold text-xs font-mono uppercase tracking-wider transition-colors disabled:opacity-50 cursor-pointer"
                   >
                     {isVerifyingOtp ? (
                       <>
@@ -631,7 +631,7 @@ export const TeamInvitationPage: React.FC<TeamInvitationPageProps> = ({
                       type="button"
                       onClick={() => handleRequestHostOtp()}
                       disabled={isSendingOtp || otpCooldownSeconds > 0}
-                      className="inline-flex items-center gap-1 text-[11px] font-mono text-stone-600 hover:text-stone-900 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono text-stone-600 hover:text-stone-900 hover:bg-stone-100/80 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors disabled:opacity-45 disabled:pointer-events-none"
                     >
                       <RotateCw className="w-3 h-3" />
                       {otpCooldownSeconds > 0 ? `Resend in ${otpCooldownSeconds}s` : 'Resend Code'}

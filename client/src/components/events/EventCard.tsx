@@ -46,7 +46,7 @@ export const EventCard: React.FC<EventCardProps> = ({
   return (
     <Link
       to={`/events/${event.slug}`}
-      className="group flex flex-col justify-between text-left transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 rounded-lg p-2.5 sm:p-3 bg-white border border-stone-200/80 hover:border-stone-400 hover:shadow-md"
+      className="group flex flex-col justify-between text-left transition-all duration-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC] rounded-lg p-2.5 sm:p-3 bg-white dark:bg-[#15171E] border border-stone-200/80 dark:border-[#2A2F3D] hover:border-stone-400 dark:hover:border-[#49526B] hover:shadow-md dark:hover:bg-[#191C25]"
     >
       <div className="space-y-3.5">
         <EventCoverImage
@@ -56,7 +56,7 @@ export const EventCard: React.FC<EventCardProps> = ({
           loading="lazy"
           containerClassName={
             aspectRatio === '4/5'
-              ? 'rounded-md border border-stone-200/60'
+              ? 'rounded-md border border-stone-200/60 dark:border-[#2E3446]'
               : `${aspectClass} w-full rounded-md bg-stone-900`
           }
           imgClassName="group-hover:scale-[1.03] transition-transform duration-500 ease-out"
@@ -73,45 +73,45 @@ export const EventCard: React.FC<EventCardProps> = ({
         </EventCoverImage>
 
         <div>
-          <div className="inline-flex flex-col items-center justify-center border border-stone-300/90 rounded-sm overflow-hidden bg-white shadow-xs w-11 text-center select-none">
-            <div className="w-full bg-[#EFECE5] text-[#5C5346] font-mono text-[9px] font-bold uppercase py-0.5 border-b border-stone-200/90 tracking-wider">
+          <div className="inline-flex flex-col items-center justify-center border border-stone-300/90 dark:border-[#3A4154] rounded-sm overflow-hidden bg-white dark:bg-[#1C1F28] shadow-xs w-11 text-center select-none">
+            <div className="w-full bg-[#EFECE5] dark:bg-[#242834] text-[#5C5346] dark:text-[#CBC6BC] font-mono text-[9px] font-bold uppercase py-0.5 border-b border-stone-200/90 dark:border-[#2E3446] tracking-wider">
               {weekday}
             </div>
-            <div className="font-display font-black text-stone-900 text-base leading-none py-1">
+            <div className="font-display font-black text-stone-900 dark:text-[#F3F1EC] text-base leading-none py-1">
               {day}
             </div>
-            <div className="w-full font-mono text-[8px] font-bold text-stone-500 uppercase tracking-tight pb-1">
+            <div className="w-full font-mono text-[8px] font-bold text-stone-500 dark:text-[#9B958C] uppercase tracking-tight pb-1">
               {monthYear}
             </div>
           </div>
         </div>
 
         <div className="space-y-1">
-          <h2 className="font-display font-black text-lg sm:text-xl text-stone-900 uppercase tracking-tight leading-tight line-clamp-2 group-hover:text-stone-700 transition-colors">
+          <h2 className="font-display font-black text-lg sm:text-xl text-stone-900 dark:text-[#F3F1EC] uppercase tracking-tight leading-tight line-clamp-2 group-hover:text-stone-700 dark:group-hover:text-white transition-colors">
             {event.title}
           </h2>
-          <p className="text-xs text-stone-500 font-sans line-clamp-1">
+          <p className="text-xs text-stone-500 dark:text-[#9B958C] font-sans line-clamp-1">
             {event.tagline || event.description || `Presented by Sol Collective`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <span className="inline-block px-2.5 py-0.5 rounded-full border border-stone-300 bg-[#FAF8F5] text-stone-700 text-[10px] font-mono uppercase font-semibold">
+          <span className="inline-block px-2.5 py-0.5 rounded-full border border-stone-300 dark:border-[#2E3446] bg-[#FAF8F5] dark:bg-[#1F232D] text-stone-700 dark:text-[#CBC6BC] text-[10px] font-mono uppercase font-semibold">
             {event.city}
           </span>
-          <span className="inline-block px-2.5 py-0.5 rounded-full border border-stone-300 bg-[#FAF8F5] text-stone-700 text-[10px] font-mono uppercase font-semibold truncate max-w-[150px]">
+          <span className="inline-block px-2.5 py-0.5 rounded-full border border-stone-300 dark:border-[#2E3446] bg-[#FAF8F5] dark:bg-[#1F232D] text-stone-700 dark:text-[#CBC6BC] text-[10px] font-mono uppercase font-semibold truncate max-w-[150px]">
             {venueShort}
           </span>
         </div>
       </div>
 
-      <div className="pt-4 mt-3 border-t border-stone-200/80 flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-stone-300 bg-white group-hover:bg-stone-900 group-hover:text-white group-hover:border-stone-900 text-stone-900 text-xs font-mono uppercase font-bold tracking-wider transition-all duration-200 shadow-2xs">
+      <div className="pt-4 mt-3 border-t border-stone-200/80 dark:border-[#2A2F3D] flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#1C1F28] group-hover:bg-stone-900 dark:group-hover:bg-[#F3F1EC] group-hover:text-white dark:group-hover:text-[#121318] group-hover:border-stone-900 dark:group-hover:border-[#F3F1EC] text-stone-900 dark:text-[#F3F1EC] text-xs font-mono uppercase font-bold tracking-wider transition-all duration-200 shadow-2xs">
           <span>Find Tickets</span>
           <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
         </span>
 
-        <span className="text-xs font-mono font-bold text-stone-600">
+        <span className="text-xs font-mono font-bold text-stone-600 dark:text-[#CBC6BC]">
           {event.isSoldOut ? 'SOLD OUT' : formatPrice(event.minPriceInCents, event.currency)}
         </span>
       </div>

@@ -858,7 +858,7 @@ export const EventTeamModal: React.FC<EventTeamModalProps> = ({
                               type="button"
                               onClick={() => staffResendInvitationMutation.mutate(inv.id)}
                               disabled={staffResendInvitationMutation.isPending}
-                              className="p-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-600 hover:text-stone-900 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] border border-transparent dark:border-[#2E3446] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] transition-colors cursor-pointer"
                               title="Resend Staff Invitation Email"
                             >
                               <RotateCw className="w-3.5 h-3.5" />
@@ -867,7 +867,7 @@ export const EventTeamModal: React.FC<EventTeamModalProps> = ({
                               type="button"
                               onClick={() => setStaffInviteToRevoke(inv)}
                               disabled={staffRevokeInvitationMutation.isPending}
-                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-800 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 border border-transparent dark:border-rose-500/35 text-rose-600 hover:text-rose-800 dark:text-rose-300 dark:hover:text-rose-200 transition-colors cursor-pointer"
                               title="Revoke Staff Invitation"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -914,7 +914,7 @@ export const EventTeamModal: React.FC<EventTeamModalProps> = ({
                               type="button"
                               onClick={() => teamResendInvitationMutation.mutate(inv.id)}
                               disabled={teamResendInvitationMutation.isPending}
-                              className="p-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-600 hover:text-stone-900 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-stone-100 hover:bg-stone-200 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] border border-transparent dark:border-[#2E3446] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] transition-colors cursor-pointer"
                               title="Resend Invitation Email"
                             >
                               <RotateCw className="w-3.5 h-3.5" />
@@ -923,7 +923,7 @@ export const EventTeamModal: React.FC<EventTeamModalProps> = ({
                               type="button"
                               onClick={() => teamRevokeInvitationMutation.mutate(inv.id)}
                               disabled={teamRevokeInvitationMutation.isPending}
-                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-800 transition-colors cursor-pointer"
+                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 border border-transparent dark:border-rose-500/35 text-rose-600 hover:text-rose-800 dark:text-rose-300 dark:hover:text-rose-200 transition-colors cursor-pointer"
                               title="Revoke Invitation"
                             >
                               <Trash2 className="w-3.5 h-3.5" />

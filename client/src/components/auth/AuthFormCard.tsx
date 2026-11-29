@@ -359,46 +359,46 @@ export const AuthFormCard: React.FC<AuthFormCardProps> = ({
                 >
                   6-Digit Sign-In Code
                 </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOtpRequested(false);
-                    setOtpCode('');
-                    setOtpInfoMessage(null);
-                    setError(null);
-                  }}
-                  className="text-[11px] font-medium text-stone-500 hover:text-stone-900 transition-colors"
-                >
-                  Use a different email
-                </button>
-              </div>
-              <div className="relative">
-                <KeyRound className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="auth-otp-code"
-                  name="otpCode"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  required
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="123456"
-                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#FAF8F5] border border-stone-300 text-sm font-mono tracking-[0.3em] text-stone-900 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-stone-900 focus:border-stone-900 transition-all"
-                />
-              </div>
-              <div className="mt-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleRequestOtp}
-                  disabled={isSubmitting || otpCooldownSeconds > 0}
-                  className="inline-flex items-center gap-1 text-[11px] font-mono text-stone-600 hover:text-stone-900 disabled:opacity-50"
-                >
-                  <RotateCw className="w-3 h-3" />
-                  {otpCooldownSeconds > 0 ? `Resend in ${otpCooldownSeconds}s` : 'Resend Code'}
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtpRequested(false);
+                      setOtpCode('');
+                      setOtpInfoMessage(null);
+                      setError(null);
+                    }}
+                    className="text-[11px] font-medium text-stone-500 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] rounded px-1.5 py-0.5 hover:bg-stone-100/80 dark:hover:bg-[#242834] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC]"
+                  >
+                    Use a different email
+                  </button>
+                </div>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-stone-400 dark:text-[#9B958C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="auth-otp-code"
+                    name="otpCode"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    required
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#FAF8F5] dark:bg-[#12141A] border border-stone-300 dark:border-[#3A4154] text-sm font-mono tracking-[0.3em] text-stone-900 dark:text-[#F3F1EC] placeholder:text-stone-400 dark:placeholder:text-[#7D8596] focus:outline-none focus:ring-2 focus:ring-stone-900 dark:focus:ring-[#CBD5E1] focus:border-stone-900 dark:focus:border-[#7C8499] transition-all"
+                  />
+                </div>
+                <div className="mt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleRequestOtp}
+                    disabled={isSubmitting || otpCooldownSeconds > 0}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-mono text-stone-600 hover:text-stone-900 hover:bg-stone-100/80 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] disabled:opacity-45 disabled:pointer-events-none transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC]"
+                  >
+                    <RotateCw className="w-3 h-3" />
+                    {otpCooldownSeconds > 0 ? `Resend in ${otpCooldownSeconds}s` : 'Resend Code'}
+                  </button>
+                </div>
             </div>
           )}
 
@@ -470,7 +470,7 @@ export const AuthFormCard: React.FC<AuthFormCardProps> = ({
           <button
             type="submit"
             disabled={isSubmitting || (mode === 'otp-login' && !otpRequested && otpCooldownSeconds > 0)}
-            className="w-full py-3 px-4 rounded-xl bg-stone-900 hover:bg-black disabled:opacity-50 text-white font-semibold text-xs font-mono uppercase tracking-wider transition-all duration-200 shadow-xs flex items-center justify-center gap-2"
+            className="w-full py-3 px-4 rounded-xl bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] disabled:opacity-50 text-white dark:text-[#121318] font-semibold text-xs font-mono uppercase tracking-wider transition-all duration-200 shadow-xs flex items-center justify-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC]"
           >
             <span>
               {isSubmitting

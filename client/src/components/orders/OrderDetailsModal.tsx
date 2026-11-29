@@ -220,7 +220,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-900 transition-colors"
+            className="p-2 rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-900 dark:text-[#9B958C] dark:hover:bg-[#242834] dark:hover:text-[#F3F1EC] transition-colors"
             aria-label="Close order details dialog"
           >
             <X className="w-5 h-5" />
@@ -379,7 +379,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => refetchSummary()}
-                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold text-rose-700 hover:bg-rose-100 shrink-0"
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold text-rose-700 hover:bg-rose-100 dark:bg-[#1C1F28] dark:border-rose-500/40 dark:text-rose-300 dark:hover:bg-rose-500/20 shrink-0 transition-colors"
                 >
                   Retry
                 </button>

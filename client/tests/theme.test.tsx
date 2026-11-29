@@ -1,4 +1,6 @@
 import React from 'react';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
@@ -7,6 +9,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthContext } from '../src/context/AuthContext';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
 import { Navbar } from '../src/components/layout/Navbar';
+import { PosterCard } from '../src/components/home/PosterCard';
+import { EventCard } from '../src/components/events/EventCard';
+import { AuthFormCard } from '../src/components/auth/AuthFormCard';
+import { EmailVerificationGate } from '../src/components/auth/EmailVerificationGate';
 import {
   THEME_STORAGE_KEY,
   applyThemeToDocument,
@@ -781,5 +787,158 @@ describe('Application Theme System (Light / Dark / System)', () => {
     expect(storage.getItem(THEME_STORAGE_KEY)).toBe('light');
     expect(miniDoc.documentElement.classList.contains('dark')).toBe(false);
     expect(mobileButtons[0].getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('provides coherent dark-mode tokens and eliminates whitish/invisible hover states in CSS & core surfaces', () => {
+    const cssSource = readFileSync(path.resolve(__dirname, '../src/index.css'), 'utf8');
+
+    // Global CSS dark rules must cover group-hover text, alpha hover surfaces, status tints, and select dropdowns
+    expect(cssSource).toContain('.group:hover .group-hover\\:text-stone-700');
+    expect(cssSource).toContain('.hover\\:bg-stone-50\\/70:hover');
+    expect(cssSource).toContain('.hover\\:bg-stone-50\\/80:hover');
+    expect(cssSource).toContain('.hover\\:bg-stone-200\\/80:hover');
+    expect(cssSource).toContain('.hover\\:bg-rose-100:hover');
+    expect(cssSource).toContain('.hover\\:bg-emerald-100:hover');
+    expect(cssSource).toContain('.bg-\\[\\#FAF8F5\\]\\/90');
+    expect(cssSource).toContain('.bg-emerald-50\\/50');
+    expect(cssSource).toContain('.bg-amber-50\\/50');
+    expect(cssSource).toContain('.bg-sky-50');
+    expect(cssSource).toContain(':where(html.dark) select option');
+    // Inverted CTAs must shift to warm bone (#e2ddd2) rather than harsh #ffffff flash
+    expect(cssSource).toContain('background-color: #e2ddd2;');
+
+    // Verify rendered Home & Discover cards preserve readable dark title hovers
+    const sampleEvent = {
+      id: 'evt-dark-1',
+      slug: 'midnight-echoes',
+      organizerId: 'org-1',
+      organizer: {
+        id: 'org-1',
+        name: 'Sol Collective',
+        organizer: {
+          displayName: 'Sol Collective',
+          slug: 'sol-collective',
+        },
+      },
+      title: 'Midnight Echoes',
+      description: 'Underground ambient showcase',
+      tagline: 'Late-night sound session',
+      category: 'MUSIC' as const,
+      city: 'Brooklyn',
+      venueName: 'Warehouse 9',
+      venueAddress: '9 Bogart St',
+      country: 'US',
+      timezone: 'America/New_York',
+      isFeatured: false,
+      startAt: '2026-12-10T22:00:00.000Z',
+      endAt: '2026-12-11T04:00:00.000Z',
+      coverImageUrl: 'https://example.com/poster.jpg',
+      status: 'PUBLISHED' as const,
+      ticketTiers: [],
+      minPriceInCents: 2500,
+      currency: 'USD',
+      isSoldOut: false,
+    };
+
+    act(() => {
+      root!.render(
+        <ThemeProvider>
+          <MemoryRouter>
+            <div>
+              <PosterCard
+                event={sampleEvent}
+                index={0}
+                isElevated={false}
+                onHover={() => {}}
+                onLeave={() => {}}
+              />
+              <EventCard event={sampleEvent} aspectRatio="4/5" />
+            </div>
+          </MemoryRouter>
+        </ThemeProvider>
+      );
+    });
+
+    const posterHeading = miniDoc.body.querySelector('h3');
+    expect(posterHeading).not.toBeNull();
+    expect(posterHeading!.className).toContain('dark:text-[#F3F1EC]');
+    expect(posterHeading!.className).toContain('dark:group-hover:text-white');
+
+    const eventCardHeading = miniDoc.body.querySelector('h2');
+    expect(eventCardHeading).not.toBeNull();
+    expect(eventCardHeading!.className).toContain('dark:text-[#F3F1EC]');
+    expect(eventCardHeading!.className).toContain('dark:group-hover:text-white');
+
+    // Verify EmailVerificationGate Resend Code button uses restrained dark hover pill & high contrast
+    const unverifiedAuth = createAuthMock({
+      ...sampleAttendee,
+      emailVerified: false,
+    });
+    act(() => {
+      root!.render(
+        <ThemeProvider>
+          <AuthContext.Provider value={unverifiedAuth}>
+            <MemoryRouter>
+              <EmailVerificationGate title="Verify" subtitle="Check inbox" />
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </ThemeProvider>
+      );
+    });
+
+    const resendBtn = Array.from(miniDoc.body.querySelectorAll('button')).find((b) =>
+      b.textContent.includes('Resend Code')
+    );
+    expect(resendBtn).not.toBeUndefined();
+    expect(resendBtn!.className).toContain('dark:hover:bg-[#242834]');
+    expect(resendBtn!.className).toContain('dark:text-[#F3F1EC]');
+
+    // Verify AuthFormCard OTP Resend Code + dark submit CTA render coherently
+    const guestAuth = createAuthMock(null);
+    act(() => {
+      root!.render(
+        <ThemeProvider>
+          <AuthContext.Provider value={guestAuth}>
+            <MemoryRouter>
+              <AuthFormCard initialMode="otp-login" />
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </ThemeProvider>
+      );
+    });
+    const submitBtn = Array.from(miniDoc.body.querySelectorAll('button')).find((b) =>
+      b.textContent.includes('Send 6-Digit Sign-In Code')
+    );
+    expect(submitBtn).not.toBeUndefined();
+    expect(submitBtn!.className).toContain('dark:hover:bg-[#E2DDD2]');
+
+    // Verify key workspace pages maintain dedicated dark-mode controls
+    const organizerPage = readFileSync(
+      path.resolve(__dirname, '../src/pages/OrganizerDashboardPage.tsx'),
+      'utf8'
+    );
+    expect(organizerPage).toContain('dark:group-hover:text-[#F3F1EC]');
+    expect(organizerPage).toContain('dark:hover:bg-[#1E222C]');
+
+    const ordersPage = readFileSync(
+      path.resolve(__dirname, '../src/pages/OrdersPage.tsx'),
+      'utf8'
+    );
+    expect(ordersPage).toContain('dark:hover:bg-[#1E222C]');
+    expect(ordersPage).toContain('dark:hover:bg-[#2A3040]');
+
+    const financePage = readFileSync(
+      path.resolve(__dirname, '../src/pages/FinanceOrganizationPage.tsx'),
+      'utf8'
+    );
+    expect(financePage).toContain('dark:bg-[#2B3140]');
+    expect(financePage).toContain('dark:text-emerald-700');
+
+    const hostPage = readFileSync(
+      path.resolve(__dirname, '../src/pages/HostDashboardPage.tsx'),
+      'utf8'
+    );
+    expect(hostPage).toContain('dark:bg-[#E5E0D6]');
+    expect(hostPage).toContain('dark:group-hover:bg-white');
   });
 });

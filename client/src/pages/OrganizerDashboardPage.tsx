@@ -405,17 +405,17 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                 refetchStats();
                 refetchEvents();
               }}
-              className="p-2.5 rounded-xl bg-white hover:bg-stone-100 text-stone-600 hover:text-stone-900 border border-stone-200/90 shadow-2xs transition-colors"
+              className="p-2.5 rounded-xl bg-white hover:bg-stone-100 dark:bg-[#15171E] dark:hover:bg-[#242834] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2A2F3D] dark:hover:border-[#3A4154] shadow-2xs transition-colors"
               title="Refresh data"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
             <Link
               to="/organizer/finance"
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-stone-100 text-stone-700 hover:text-stone-900 border border-stone-200/90 shadow-2xs font-semibold text-xs sm:text-sm font-mono transition-colors"
+              className="group inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-stone-100 dark:bg-[#15171E] dark:hover:bg-[#242834] text-stone-700 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2A2F3D] dark:hover:border-[#3A4154] shadow-2xs font-semibold text-xs sm:text-sm font-mono transition-colors"
               title="Finance & Organisation Settings"
             >
-              <Building2 className="w-4 h-4 text-stone-500" />
+              <Building2 className="w-4 h-4 text-stone-500 dark:text-[#B8B2A8] group-hover:text-stone-900 dark:group-hover:text-[#F3F1EC] transition-colors" />
               <span>Finance & Org</span>
             </Link>
             <Link
@@ -514,13 +514,13 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
-          <div className="flex items-center p-1 rounded-xl bg-[#EFECE5]/80 border border-[#DDD7CB]/80 text-xs font-mono shadow-2xs">
+          <div className="flex items-center p-1 rounded-xl bg-[#EFECE5]/80 dark:bg-[#191C25] border border-[#DDD7CB]/80 dark:border-[#2A2F3D] text-xs font-mono shadow-2xs">
             <button
               onClick={() => setFilterStatus('ALL')}
               className={`px-3.5 py-1.5 rounded-lg transition-all font-semibold ${
                 filterStatus === 'ALL'
-                  ? 'bg-white text-stone-900 shadow-xs border border-stone-200/80 font-bold'
-                  : 'text-stone-600 hover:text-stone-900'
+                  ? 'bg-white dark:bg-[#2B3140] text-stone-900 dark:text-[#F3F1EC] shadow-xs border border-stone-200/80 dark:border-[#3A4154] font-bold'
+                  : 'text-stone-600 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#222634]'
               }`}
             >
               All ({rawEvents.length})
@@ -529,22 +529,22 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
               onClick={() => setFilterStatus('PUBLISHED')}
               className={`px-3.5 py-1.5 rounded-lg transition-all flex items-center gap-1.5 font-semibold ${
                 filterStatus === 'PUBLISHED'
-                  ? 'bg-white text-emerald-800 shadow-xs border border-emerald-200/80 font-bold'
-                  : 'text-stone-600 hover:text-stone-900'
+                  ? 'bg-white dark:bg-[#2B3140] text-emerald-800 dark:text-emerald-300 shadow-xs border border-emerald-200/80 dark:border-emerald-500/40 font-bold'
+                  : 'text-stone-600 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#222634]'
               }`}
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400" />
               Published ({rawEvents.filter((e) => e.status === 'PUBLISHED').length})
             </button>
             <button
               onClick={() => setFilterStatus('DRAFT')}
               className={`px-3.5 py-1.5 rounded-lg transition-all flex items-center gap-1.5 font-semibold ${
                 filterStatus === 'DRAFT'
-                  ? 'bg-white text-amber-800 shadow-xs border border-amber-200/80 font-bold'
-                  : 'text-stone-600 hover:text-stone-900'
+                  ? 'bg-white dark:bg-[#2B3140] text-amber-800 dark:text-amber-300 shadow-xs border border-amber-200/80 dark:border-amber-500/40 font-bold'
+                  : 'text-stone-600 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#222634]'
               }`}
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
               Drafts ({rawEvents.filter((e) => e.status === 'DRAFT').length})
             </button>
           </div>
@@ -642,7 +642,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                     return (
                       <tr
                         key={evt.id}
-                        className="hover:bg-stone-50/70 transition-colors group"
+                        className="hover:bg-stone-50/70 dark:hover:bg-[#1E222C] transition-colors group"
                       >
                         <td className="px-6 py-4.5 align-middle">
                           <div className="flex items-center gap-3.5">
@@ -651,18 +651,18 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                               alt={evt.title}
                               mode="fixed"
                               fallbackSrc="https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=400&q=80"
-                              containerClassName="w-14 h-14 rounded-xl bg-stone-900 border border-stone-200/80 shrink-0 shadow-2xs"
+                              containerClassName="w-14 h-14 rounded-xl bg-stone-900 border border-stone-200/80 dark:border-[#2E3446] shrink-0 shadow-2xs"
                             />
                             <div className="space-y-1 min-w-0">
                               <div className="flex items-center gap-2">
-                                <span className="font-bold text-stone-900 text-sm truncate max-w-sm xl:max-w-md group-hover:text-stone-700 transition-colors">
+                                <span className="font-bold text-stone-900 dark:text-[#F3F1EC] text-sm truncate max-w-sm xl:max-w-md group-hover:text-stone-700 dark:group-hover:text-white transition-colors">
                                   {evt.title}
                                 </span>
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[9px] font-mono uppercase tracking-wider font-bold border shrink-0 ${
                                     isEventOwner
-                                      ? 'bg-stone-900 text-white border-stone-900'
-                                      : 'bg-purple-50 text-purple-800 border-purple-200'
+                                      ? 'bg-stone-900 text-white border-stone-900 dark:bg-[#F3F1EC] dark:text-[#121318] dark:border-[#F3F1EC]'
+                                      : 'bg-purple-50 text-purple-800 border-purple-200 dark:bg-purple-500/15 dark:text-purple-300 dark:border-purple-500/35'
                                   }`}
                                 >
                                   {isEventOwner ? 'Owner' : 'Event Admin'}
@@ -730,14 +730,14 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                 / {capacity}
                               </span>
                             </div>
-                            <div className="w-full h-1.5 rounded-full bg-stone-100 border border-stone-200/60 overflow-hidden">
+                            <div className="w-full h-1.5 rounded-full bg-stone-100 dark:bg-[#242834] border border-stone-200/60 dark:border-[#2E3446] overflow-hidden">
                               <div
                                 className={`h-full rounded-full transition-all ${
                                   percent >= 100
                                     ? 'bg-rose-500'
                                     : percent > 75
                                     ? 'bg-amber-500'
-                                    : 'bg-stone-900'
+                                    : 'bg-stone-900 dark:bg-[#E5E0D6]'
                                 }`}
                                 style={{ width: `${percent}%` }}
                               />
@@ -755,10 +755,10 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setTeamEvent(evt)}
-                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900 border border-stone-200/90 transition-colors shadow-2xs cursor-pointer"
+                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2E3446] dark:hover:border-[#49526B] transition-colors shadow-2xs cursor-pointer"
                                 title="Manage Event Team & Hosts"
                               >
-                                <Users className="w-3.5 h-3.5 text-stone-700" />
+                                <Users className="w-3.5 h-3.5" />
                               </button>
                             )}
 
@@ -766,7 +766,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setPromotionsEvent(evt)}
-                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900 border border-stone-200/90 transition-colors shadow-2xs cursor-pointer"
+                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2E3446] dark:hover:border-[#49526B] transition-colors shadow-2xs cursor-pointer"
                                 title="Campaign Links & Traffic Analytics"
                               >
                                 <TrendingUp className="w-3.5 h-3.5 text-stone-700" />
@@ -777,17 +777,17 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setWaitlistEvent(evt)}
-                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900 border border-stone-200/90 transition-colors shadow-2xs cursor-pointer"
+                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2E3446] dark:hover:border-[#49526B] transition-colors shadow-2xs cursor-pointer"
                                 title="View Event Waitlist"
                               >
-                                <Clock className="w-3.5 h-3.5 text-amber-600" />
+                                <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                               </button>
                             )}
 
                             {canPreviewEvent && (
                               <Link
                                 to={`/organizer/events/${evt.id}/preview`}
-                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900 border border-stone-200/90 transition-colors shadow-2xs"
+                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2E3446] dark:hover:border-[#49526B] transition-colors shadow-2xs"
                                 title="Preview Event (Organizer Mode)"
                               >
                                 <Eye className="w-3.5 h-3.5" />
@@ -797,7 +797,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                             {canEditEvent && (
                               <Link
                                 to={uiPerms.editPath}
-                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900 border border-stone-200/90 transition-colors shadow-2xs"
+                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2E3446] dark:hover:border-[#49526B] transition-colors shadow-2xs"
                                 title={uiPerms.editLabel}
                               >
                                 {canManageTickets && !canEditDetails ? (
@@ -815,7 +815,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                   setCancelReason('');
                                   setEventToCancel(evt);
                                 }}
-                                className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 hover:text-rose-900 border border-rose-200 transition-colors shadow-2xs cursor-pointer"
+                                className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-700 hover:text-rose-900 dark:text-rose-300 dark:hover:text-rose-200 border border-rose-200 dark:border-rose-500/35 transition-colors shadow-2xs cursor-pointer"
                                 title="Cancel Event Occurrence"
                               >
                                 <Ban className="w-3.5 h-3.5" />
@@ -827,7 +827,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                 <button
                                   onClick={() => unpublishMutation.mutate(evt.id)}
                                   disabled={unpublishMutation.isPending}
-                                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-stone-100 text-stone-700 hover:text-stone-900 border border-stone-300 text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50"
+                                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border border-stone-300 dark:border-[#3A4154] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50"
                                   title="Unpublish event (hide from discovery)"
                                 >
                                   Unpublish
@@ -836,7 +836,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                 <button
                                   onClick={() => publishMutation.mutate(evt.id)}
                                   disabled={publishMutation.isPending}
-                                  className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-black text-white text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50"
+                                  className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50"
                                   title="Publish event to Outside.vip"
                                 >
                                   Publish
@@ -847,7 +847,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                             {isPublished && (
                               <Link
                                 to={`/events/${evt.slug}`}
-                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 text-stone-600 hover:text-stone-900 border border-stone-200/90 transition-colors shadow-2xs"
+                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2E3446] dark:hover:border-[#49526B] transition-colors shadow-2xs"
                                 title="View Live Public Event"
                               >
                                 <ExternalLink className="w-3.5 h-3.5" />
@@ -857,7 +857,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                             {canDeleteEvent && (
                               <button
                                 onClick={() => setEventToDelete(evt)}
-                                className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 hover:text-rose-900 border border-rose-200 transition-colors shadow-2xs"
+                                className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-700 hover:text-rose-900 dark:text-rose-300 dark:hover:text-rose-200 border border-rose-200 dark:border-rose-500/35 transition-colors shadow-2xs"
                                 title="Delete Draft Event"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />

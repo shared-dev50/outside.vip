@@ -249,8 +249,10 @@ const NavbarContent: React.FC<{
     if (!visibleByKey[key]) return null;
     const active = isWorkspaceActive(key);
     const linkClass = dropdownItem
-      ? `w-full text-left px-3 py-1.5 rounded hover:bg-stone-50 block font-medium whitespace-nowrap ${
-          active ? 'text-stone-900 bg-stone-100/80 font-semibold' : 'text-stone-700'
+      ? `w-full text-left px-3 py-1.5 rounded hover:bg-stone-50 dark:hover:bg-[#242834] block font-medium whitespace-nowrap transition-colors ${
+          active
+            ? 'text-stone-900 dark:text-[#F3F1EC] bg-stone-100/80 dark:bg-[#262B38] font-semibold'
+            : 'text-stone-700 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC]'
         } ${responsiveClass}`
       : `${navLinkClass(active)} ${responsiveClass}`;
     const onClick = dropdownItem ? () => setShowMoreMenu(false) : undefined;
@@ -390,10 +392,10 @@ const NavbarContent: React.FC<{
         <div className="flex items-center gap-8 min-w-0">
           <Link
             to="/"
-            className="flex items-center gap-1.5 group focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 rounded shrink-0"
+            className="flex items-center gap-1.5 group focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC] rounded shrink-0"
           >
-            <span className="font-display font-black text-lg tracking-tight text-stone-900 group-hover:opacity-85 transition-opacity">
-              out-side<span className="text-stone-400 font-normal font-black">.Vip</span>
+            <span className="font-display font-black text-lg tracking-tight text-stone-900 dark:text-[#F3F1EC] group-hover:opacity-85 transition-opacity">
+              out-side<span className="text-stone-400 dark:text-[#9B958C] font-normal font-black">.Vip</span>
             </span>
           </Link>
 
@@ -463,7 +465,7 @@ const NavbarContent: React.FC<{
           {showCreateEvent && (
             <Link
               to="/organizer/events/new"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-white text-white dark:text-[#121318] text-xs font-semibold transition-colors shadow-xs whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-xs font-semibold transition-colors shadow-xs whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Create Event</span>
@@ -680,7 +682,7 @@ const NavbarContent: React.FC<{
               <Link
                 to="/organizer/events/new"
                 onClick={() => setMobileMenuOpen(false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-900 dark:bg-[#F3F1EC] text-white dark:text-[#121318] text-xs font-semibold"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-xs font-semibold transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Create Event</span>

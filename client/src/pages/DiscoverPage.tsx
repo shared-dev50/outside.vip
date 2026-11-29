@@ -164,7 +164,7 @@ export const DiscoverPage: React.FC = () => {
               <select
                 value={selectedCity}
                 onChange={(e) => handleCityChange(e.target.value)}
-                className="appearance-none font-sans text-sm sm:text-base font-semibold text-stone-900 bg-white border border-stone-300 rounded-lg pl-4 pr-10 py-2 sm:py-2.5 shadow-2xs hover:border-stone-900 focus:outline-none focus:border-stone-900 transition-colors cursor-pointer"
+                className="appearance-none font-sans text-sm sm:text-base font-semibold text-stone-900 dark:text-[#F3F1EC] bg-white dark:bg-[#15171E] border border-stone-300 dark:border-[#3A4154] rounded-lg pl-4 pr-10 py-2 sm:py-2.5 shadow-2xs hover:border-stone-900 dark:hover:border-[#7C8499] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] transition-colors cursor-pointer"
                 aria-label="Filter events by city"
               >
                 <option value="">All Destinations</option>
@@ -174,24 +174,24 @@ export const DiscoverPage: React.FC = () => {
                   </option>
                 ))}
               </select>
-              <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-500 pointer-events-none" />
+              <ChevronDown className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-500 dark:text-[#9B958C] pointer-events-none" />
             </div>
           </div>
 
           <div className="flex items-center gap-3 w-full lg:w-auto">
             <div className="relative flex-1 lg:w-64">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400" />
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 dark:text-[#9B958C]" />
               <input
                 type="text"
                 placeholder="Search events, venues..."
                 value={searchTerm}
                 onChange={(e) => handleSearchChange(e.target.value)}
-                className="w-full pl-9 pr-8 py-2 rounded-lg bg-white border border-stone-300 text-stone-900 placeholder-stone-400 text-xs font-mono focus:outline-none focus:border-stone-900 transition-colors shadow-2xs"
+                className="w-full pl-9 pr-8 py-2 rounded-lg bg-white dark:bg-[#12141A] border border-stone-300 dark:border-[#3A4154] text-stone-900 dark:text-[#F3F1EC] placeholder-stone-400 text-xs font-mono focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] transition-colors shadow-2xs"
               />
               {searchTerm && (
                 <button
                   onClick={() => handleSearchChange('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 dark:text-[#9B958C] dark:hover:text-[#F3F1EC]"
                   aria-label="Clear search input"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -202,7 +202,7 @@ export const DiscoverPage: React.FC = () => {
             <select
               value={sortBy}
               onChange={(e) => handleSortChange(e.target.value)}
-              className="px-3 py-2 rounded-lg bg-white border border-stone-300 text-stone-800 text-xs font-mono focus:outline-none focus:border-stone-900 cursor-pointer shadow-2xs shrink-0"
+              className="px-3 py-2 rounded-lg bg-white dark:bg-[#15171E] border border-stone-300 dark:border-[#3A4154] text-stone-800 dark:text-[#F3F1EC] text-xs font-mono hover:border-stone-900 dark:hover:border-[#7C8499] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] cursor-pointer shadow-2xs shrink-0 transition-colors"
               aria-label="Sort events"
             >
               <option value="date_asc">Soonest</option>
@@ -213,7 +213,7 @@ export const DiscoverPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="border-b border-stone-200/90">
+        <div className="border-b border-stone-200/90 dark:border-[#2A2F3D]">
           <div className="flex items-center gap-6 sm:gap-8 overflow-x-auto scrollbar-none pb-0 text-sm">
             {FILTER_TABS.map((tab) => {
               const isActive = activeTabId === tab.id;
@@ -223,13 +223,13 @@ export const DiscoverPage: React.FC = () => {
                   onClick={() => handleTabClick(tab)}
                   className={`whitespace-nowrap pb-3.5 transition-all relative font-sans text-xs sm:text-sm ${
                     isActive
-                      ? 'text-stone-900 font-bold'
-                      : 'text-stone-500 hover:text-stone-900 font-medium'
+                      ? 'text-stone-900 dark:text-[#F3F1EC] font-bold'
+                      : 'text-stone-500 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] font-medium'
                   }`}
                 >
                   {tab.label}
                   {isActive && (
-                    <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-stone-900 rounded-full" />
+                    <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-stone-900 dark:bg-[#F3F1EC] rounded-full" />
                   )}
                 </button>
               );
@@ -238,13 +238,13 @@ export const DiscoverPage: React.FC = () => {
         </div>
 
         {hasActiveFilters && (
-          <div className="flex items-center justify-between text-xs font-mono text-stone-600 pt-1">
+          <div className="flex items-center justify-between text-xs font-mono text-stone-600 dark:text-[#CBC6BC] pt-1">
             <span>
               Showing filtered results{data ? ` (${totalEvents} experience${totalEvents === 1 ? '' : 's'})` : ''}
             </span>
             <button
               onClick={clearFilters}
-              className="text-stone-900 underline hover:text-black font-bold uppercase tracking-wider text-[11px]"
+              className="text-stone-900 dark:text-[#F3F1EC] underline hover:text-black dark:hover:text-white font-bold uppercase tracking-wider text-[11px]"
             >
               Reset Filters
             </button>
@@ -326,7 +326,7 @@ export const DiscoverPage: React.FC = () => {
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
                         disabled={currentPage <= 1 || isLoading}
-                        className="w-9 h-9 rounded-full border border-stone-300 flex items-center justify-center text-stone-700 hover:border-stone-900 hover:text-black disabled:opacity-30 disabled:pointer-events-none transition-colors shadow-2xs"
+                        className="w-9 h-9 rounded-full border border-stone-300 dark:border-[#3A4154] flex items-center justify-center text-stone-700 dark:text-[#CBC6BC] hover:border-stone-900 dark:hover:border-[#7C8499] hover:text-black dark:hover:text-[#F3F1EC] hover:bg-stone-100/70 dark:hover:bg-[#1F232D] disabled:opacity-30 disabled:pointer-events-none transition-colors shadow-2xs"
                         aria-label="Previous page"
                       >
                         <ChevronLeft className="w-4 h-4" />
@@ -345,8 +345,8 @@ export const DiscoverPage: React.FC = () => {
                               disabled={isLoading}
                               className={`w-7 h-7 rounded-full text-xs font-mono font-semibold transition-all flex items-center justify-center ${
                                 currentPage === pageNum
-                                  ? 'bg-stone-900 text-white shadow-xs'
-                                  : 'text-stone-600 hover:bg-stone-200/80 hover:text-stone-900'
+                                  ? 'bg-stone-900 dark:bg-[#F3F1EC] text-white dark:text-[#121318] shadow-xs'
+                                  : 'text-stone-600 dark:text-[#CBC6BC] hover:bg-stone-200/80 dark:hover:bg-[#282D3B] hover:text-stone-900 dark:hover:text-[#F3F1EC]'
                               }`}
                               aria-label={`Go to page ${pageNum}`}
                             >
@@ -363,7 +363,7 @@ export const DiscoverPage: React.FC = () => {
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
                         disabled={currentPage >= totalPages || isLoading}
-                        className="w-9 h-9 rounded-full border border-stone-300 flex items-center justify-center text-stone-700 hover:border-stone-900 hover:text-black disabled:opacity-30 disabled:pointer-events-none transition-colors shadow-2xs"
+                        className="w-9 h-9 rounded-full border border-stone-300 dark:border-[#3A4154] flex items-center justify-center text-stone-700 dark:text-[#CBC6BC] hover:border-stone-900 dark:hover:border-[#7C8499] hover:text-black dark:hover:text-[#F3F1EC] hover:bg-stone-100/70 dark:hover:bg-[#1F232D] disabled:opacity-30 disabled:pointer-events-none transition-colors shadow-2xs"
                         aria-label="Next page"
                       >
                         <ChevronRight className="w-4 h-4" />
