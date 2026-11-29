@@ -588,7 +588,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 <span className="block text-emerald-400 flex items-center gap-1">
                   <Sparkles className="w-2.5 h-2.5" /> Client WebP
                 </span>
-                <span className="block text-stone-500">Max 1920px</span>
+                <span className="block text-stone-500">
+                  {mode === 'cover' ? 'Max 1920px' : 'Max 1600px'}
+                </span>
               </div>
             </div>
           </div>

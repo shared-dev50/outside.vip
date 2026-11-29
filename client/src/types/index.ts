@@ -488,6 +488,7 @@ export interface OrganizerOrderItem {
   customerEmail: string;
   customerPhone?: string | null;
   totalInCents: number;
+  ticketSubtotalInCents?: number | null;
   refundedAmountInCents?: number;
   pendingRefundAmountInCents?: number;
   canManageRefunds?: boolean;
@@ -597,6 +598,7 @@ export interface OrderRefundSummary {
     canOverrideCheckedIn: boolean;
     canShiftFeeToPlatform: boolean;
   };
+  allocationUnavailableReason?: string | null;
   tickets: RefundSummaryTicket[];
   refunds: OrderRefundHistoryItem[];
 }

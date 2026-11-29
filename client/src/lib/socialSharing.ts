@@ -41,6 +41,29 @@ export interface PlatformShareDetails {
 }
 
 /**
+ * Builds the canonical public path for an event detail page.
+ */
+export function buildPublicEventPath(slug: string): string {
+  const cleanSlug = encodeURIComponent((slug || '').trim());
+  return cleanSlug ? `/events/${cleanSlug}` : '/events';
+}
+
+/**
+ * Builds the canonical public URL for an event without tracking, redirect, or dashboard params.
+ */
+export function buildPublicEventUrl(slug: string, baseUrl?: string): string {
+  let origin = baseUrl;
+  if (!origin) {
+    origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://outside.vip';
+  }
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  return `${cleanOrigin}${buildPublicEventPath(slug)}`;
+}
+
+/**
  * Generates a share-ready promotional URL with standard UTM parameters.
  *
  * UTM Conventions:
@@ -241,4 +264,16 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Copies the canonical public event URL to the clipboard without opening external share sheets or URLs.
+ */
+export async function copyPublicEventUrl(
+  slug: string,
+  baseUrl?: string
+): Promise<{ url: string; copied: boolean }> {
+  const url = buildPublicEventUrl(slug, baseUrl);
+  const copied = await copyTextToClipboard(url);
+  return { url, copied };
 }

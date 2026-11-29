@@ -10,6 +10,7 @@ import { EventCoverImage } from '../components/events/EventCoverImage';
 import { calculateCheckoutFeeBreakdown, calculateDisplayPriceFromGross } from '../lib/fees';
 import { getYouTubeEmbedUrl } from '../lib/youtube';
 import { validateAndNormalizePhone } from '../lib/phone';
+import { copyPublicEventUrl } from '../lib/socialSharing';
 import { 
   Calendar, 
   MapPin, 
@@ -51,6 +52,7 @@ export const EventDetailPage: React.FC = () => {
   const [marketingConsent, setMarketingConsent] = useState(false);
   const [isReserving, setIsReserving] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [shareFallbackUrl, setShareFallbackUrl] = useState<string | null>(null);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
@@ -257,25 +259,17 @@ export const EventDetailPage: React.FC = () => {
   };
 
   const handleShare = async () => {
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: event?.title || 'Outside.vip Event',
-          text: event?.tagline || `Get tickets for ${event?.title} on Outside.vip`,
-          url: window.location.href,
-        });
-        return;
-      } catch {
-            }
-    }
-
-    try {
-      await navigator.clipboard.writeText(window.location.href);
+    const targetSlug = event?.slug || slug || '';
+    const { url, copied } = await copyPublicEventUrl(targetSlug);
+    if (copied) {
+      setShareFallbackUrl(null);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      alert('Event URL: ' + window.location.href);
+      return;
     }
+
+    setCopiedLink(false);
+    setShareFallbackUrl(url);
   };
 
   const handleVerifyPassword = async (e: React.FormEvent) => {
@@ -656,22 +650,33 @@ export const EventDetailPage: React.FC = () => {
           <span>Discover events</span>
         </Link>
 
-        <button
-          onClick={handleShare}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 text-gray-700 hover:text-black hover:bg-gray-50 transition-colors font-medium"
-        >
-          {copiedLink ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-green-600" />
-              <span className="text-green-700">Link copied</span>
-            </>
-          ) : (
-            <>
-              <Share2 className="w-3.5 h-3.5" />
-              <span>Share</span>
-            </>
+        <div className="flex flex-col items-end gap-1">
+          <button
+            type="button"
+            onClick={handleShare}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-[#2E3446] text-gray-700 dark:text-[#CBC6BC] hover:text-black dark:hover:text-[#F3F1EC] hover:bg-gray-50 dark:hover:bg-[#1F232D] transition-colors font-medium"
+          >
+            {copiedLink ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-green-600 dark:text-emerald-400" />
+                <span className="text-green-700 dark:text-emerald-400">Link copied</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share</span>
+              </>
+            )}
+          </button>
+          {shareFallbackUrl && (
+            <p
+              role="status"
+              className="text-[11px] font-mono text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-700/50 rounded px-2 py-1"
+            >
+              Clipboard unavailable. Copy link: {shareFallbackUrl}
+            </p>
           )}
-        </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">

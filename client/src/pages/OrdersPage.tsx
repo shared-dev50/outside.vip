@@ -65,6 +65,16 @@ function formatTotal(cents: number, currency: string): string {
   return `${(cents / 100).toFixed(2)} ${code}`;
 }
 
+export function getOrderTicketSubtotalInCents(order: OrganizerOrderItem): number | null {
+  if (order.ticketSubtotalInCents !== undefined) {
+    return order.ticketSubtotalInCents;
+  }
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    return order.items.reduce((sum, item) => sum + item.subtotalInCents, 0);
+  }
+  return null;
+}
+
 function orderStatusBadge(order: OrganizerOrderItem): { label: string; className: string } {
   const refunded = order.refundedAmountInCents ?? 0;
   const pendingRefund = order.pendingRefundAmountInCents ?? 0;
@@ -519,7 +529,21 @@ export const OrdersPage: React.FC = () => {
                             {order.ticketsCount}
                           </td>
                           <td className="px-4 py-3.5 font-mono font-semibold text-stone-900 whitespace-nowrap">
-                            {formatTotal(order.totalInCents, currency)}
+                            {(() => {
+                              const ticketSubtotal = getOrderTicketSubtotalInCents(order);
+                              if (ticketSubtotal === null) {
+                                return (
+                                  <span
+                                    className="text-stone-400 dark:text-[#7D8596]"
+                                    title="Ticket subtotal unavailable"
+                                    aria-label="Ticket subtotal unavailable"
+                                  >
+                                    —
+                                  </span>
+                                );
+                              }
+                              return formatTotal(ticketSubtotal, currency);
+                            })()}
                           </td>
                           <td className="px-4 py-3.5 text-xs whitespace-nowrap">
                             <span

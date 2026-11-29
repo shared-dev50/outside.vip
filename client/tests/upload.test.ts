@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import React from 'react';
+import { renderToString } from 'react-dom/server';
 import {
   validateImageFile,
   computeCropBounds,
@@ -9,6 +11,7 @@ import {
   CROP_ASPECT_RATIOS,
   formatBytes,
 } from '../src/lib/imageCrop';
+import { ImageCropModal } from '../src/components/events/ImageCropModal';
 import { uploadImageWithProgress } from '../src/lib/uploadService';
 import { api } from '../src/lib/api';
 
@@ -320,5 +323,33 @@ describe('Image Upload Service & Progress Tracking', () => {
     expect(res.public_id).toBe('outside-vip/event-covers/server-fallback');
 
     fetchSpy.mockRestore();
+  });
+
+  it('displays accurate max output dimension labels for gallery (1600px) vs cover (1920px) crop modals', () => {
+    const file = new File(['data'], 'sample.jpg', { type: 'image/jpeg' });
+
+    const galleryHtml = renderToString(
+      React.createElement(ImageCropModal, {
+        isOpen: true,
+        file,
+        mode: 'gallery',
+        onCancel: () => {},
+        onConfirm: () => {},
+      })
+    );
+    expect(galleryHtml).toContain('Max 1600px');
+    expect(galleryHtml).not.toContain('Max 1920px');
+
+    const coverHtml = renderToString(
+      React.createElement(ImageCropModal, {
+        isOpen: true,
+        file,
+        mode: 'cover',
+        onCancel: () => {},
+        onConfirm: () => {},
+      })
+    );
+    expect(coverHtml).toContain('Max 1920px');
+    expect(coverHtml).not.toContain('Max 1600px');
   });
 });

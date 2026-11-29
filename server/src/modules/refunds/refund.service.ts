@@ -115,6 +115,7 @@ export interface OrderRefundSummaryResponse {
     canOverrideCheckedIn: boolean;
     canShiftFeeToPlatform: boolean;
   };
+  allocationUnavailableReason?: string | null;
   tickets: SerializedRefundTicket[];
   refunds: SerializedOrderRefundRecord[];
 }
@@ -302,7 +303,9 @@ export async function getOrderRefundSummary(
 
   const initiatorRole = resolveRefundInitiatorRoleForOrder(order.event.organizerId, user);
 
-  // Backfill allocations deterministically if missing on a paid completed order so UI preview matches server math
+  // Backfill allocations deterministically if missing on a paid completed order so UI preview matches server math.
+  // If a legacy/test order has non-canonical totals that cannot be auto-backfilled, degrade gracefully for read-only
+  // order details display while keeping per-ticket refund eligibility disabled until verified.
   let allocationMap = new Map<
     string,
     {
@@ -313,6 +316,7 @@ export async function getOrderRefundSummary(
       allocatedBuyerTotalInCents: number;
     }
   >();
+  let allocationUnavailableReason: string | null = null;
 
   if (order.totalInCents > 0 && order.tickets.length > 0) {
     const hasMissingAlloc = order.tickets.some(
@@ -321,15 +325,28 @@ export async function getOrderRefundSummary(
         t.allocatedBuyerTotalInCents === null
     );
     if (hasMissingAlloc) {
-      allocationMap = await prisma.$transaction(async (tx) => {
-        return ensureOrderTicketAllocationsInTx(tx, order.id);
-      });
+      try {
+        allocationMap = await prisma.$transaction(async (tx) => {
+          return ensureOrderTicketAllocationsInTx(tx, order.id);
+        });
+      } catch (err) {
+        if (err instanceof RefundDomainRuleError) {
+          allocationUnavailableReason =
+            'Per-ticket payment allocations are unavailable for this legacy or test order, so automated ticket refunds are disabled.';
+        } else {
+          throw err;
+        }
+      }
     }
   }
 
   const serializedTickets: SerializedRefundTicket[] = order.tickets.map((t) => {
     const alloc = allocationMap.get(t.id);
-    const gross = alloc?.allocatedGrossInCents ?? t.allocatedGrossInCents ?? t.ticketTier.priceInCents;
+    const hasVerifiedAllocation =
+      order.totalInCents === 0 ||
+      Boolean(alloc) ||
+      (t.allocatedGrossInCents !== null && t.allocatedBuyerTotalInCents !== null);
+    const gross = alloc?.allocatedGrossInCents ?? t.allocatedGrossInCents ?? t.ticketTier?.priceInCents ?? 0;
     const platform = alloc?.allocatedPlatformFeeInCents ?? t.allocatedPlatformFeeInCents ?? 0;
     const service = alloc?.allocatedServiceFeeInCents ?? t.allocatedServiceFeeInCents ?? 0;
     const processing = alloc?.allocatedProcessingFeeInCents ?? t.allocatedProcessingFeeInCents ?? 0;
@@ -340,7 +357,7 @@ export async function getOrderRefundSummary(
       id: t.id,
       ticketCode: t.id.slice(0, 8).toUpperCase(),
       ticketTierId: t.ticketTierId,
-      tierName: t.ticketTier.name,
+      tierName: t.ticketTier?.name ?? 'Ticket',
       status: t.status,
       attendeeName: t.attendeeName,
       attendeeEmail: t.attendeeEmail,
@@ -355,10 +372,12 @@ export async function getOrderRefundSummary(
       allocatedBuyerTotalInCents: buyerTotal,
       activeRefundLock: hasLock,
       refundEligibleForOrganizer:
+        hasVerifiedAllocation &&
         !hasLock &&
         order.status === OrderStatus.COMPLETED &&
         t.status === TicketStatus.ISSUED,
       refundEligibleForAdmin:
+        hasVerifiedAllocation &&
         !hasLock &&
         order.status === OrderStatus.COMPLETED &&
         (t.status === TicketStatus.ISSUED || t.status === TicketStatus.CHECKED_IN),
@@ -423,6 +442,7 @@ export async function getOrderRefundSummary(
       canOverrideCheckedIn: initiatorRole === RefundInitiatorRole.ADMIN,
       canShiftFeeToPlatform: initiatorRole === RefundInitiatorRole.ADMIN,
     },
+    ...(allocationUnavailableReason ? { allocationUnavailableReason } : {}),
     tickets: serializedTickets,
     refunds: serializedRefunds,
   };

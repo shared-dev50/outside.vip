@@ -726,5 +726,97 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
         },
       });
     });
+
+    it('returns authoritative ticketSubtotalInCents excluding platform and Stripe processing fees while preserving totalInCents', async () => {
+      const multiTierOrderWithFees = {
+        ...mockOrdersList[0],
+        id: 'ord-fees-excluded-1',
+        orderNumber: 'OUT-2026-FEES01',
+        totalInCents: 11245,
+        platformFeeInCents: 1245,
+        organizerNetInCents: 10000,
+        items: [
+          {
+            id: 'item-a',
+            ticketTierId: 'tier-ga',
+            quantity: 1,
+            unitPriceInCents: 4000,
+            subtotalInCents: 4000,
+            ticketTier: { id: 'tier-ga', name: 'General Admission' },
+          },
+          {
+            id: 'item-b',
+            ticketTierId: 'tier-vip',
+            quantity: 1,
+            unitPriceInCents: 6000,
+            subtotalInCents: 6000,
+            ticketTier: { id: 'tier-vip', name: 'VIP' },
+          },
+        ],
+      };
+
+      vi.spyOn(prisma.order, 'count').mockResolvedValue(1);
+      vi.spyOn(prisma.order, 'findMany').mockResolvedValue([multiTierOrderWithFees] as any);
+
+      const res = await request(app)
+        .get('/api/organizer/orders')
+        .set('Authorization', `Bearer ${organizerToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.orders).toHaveLength(1);
+      expect(res.body.data.orders[0].ticketSubtotalInCents).toBe(10000);
+      expect(res.body.data.orders[0].totalInCents).toBe(11245);
+      expect(res.body.data.orders[0].platformFeeInCents).toBe(1245);
+    });
+
+    it('excludes platform, service, and Stripe processing fees and returns null when legacy order items are empty/missing', async () => {
+      // 2 x $50 = $100.00 (10000); +10% platform (1000) + 2*95c service (190) = 11190;
+      // Stripe gross-up: round((11190 + 30) / (1 - 0.029)) = 11555 -> processing fee = 365, total markup = 1555
+      const checkoutOrderAllFees = {
+        ...mockOrdersList[0],
+        id: 'ord-all-fees-1',
+        orderNumber: 'OUT-2026-ALLFEES',
+        totalInCents: 11555,
+        platformFeeInCents: 1555,
+        organizerNetInCents: 10000,
+        items: [
+          {
+            id: 'item-af-1',
+            ticketTierId: 'tier-ga',
+            quantity: 2,
+            unitPriceInCents: 5000,
+            subtotalInCents: 10000,
+            ticketTier: { id: 'tier-ga', name: 'General Admission' },
+          },
+        ],
+      };
+
+      const legacyOrderWithoutItems = {
+        ...mockOrdersList[0],
+        id: 'ord-legacy-no-items',
+        orderNumber: 'OUT-2026-LEGACY0',
+        totalInCents: 10000,
+        platformFeeInCents: 500,
+        organizerNetInCents: 9500,
+        items: [],
+      };
+
+      vi.spyOn(prisma.order, 'count').mockResolvedValue(2);
+      vi.spyOn(prisma.order, 'findMany').mockResolvedValue([
+        checkoutOrderAllFees,
+        legacyOrderWithoutItems,
+      ] as any);
+
+      const res = await request(app)
+        .get('/api/organizer/orders')
+        .set('Authorization', `Bearer ${organizerToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.data.orders).toHaveLength(2);
+      expect(res.body.data.orders[0].ticketSubtotalInCents).toBe(10000);
+      expect(res.body.data.orders[0].totalInCents).toBe(11555);
+      // Missing/empty items must NEVER fall back to organizerNetInCents or (totalInCents - platformFeeInCents)
+      expect(res.body.data.orders[1].ticketSubtotalInCents).toBeNull();
+    });
   });
 });

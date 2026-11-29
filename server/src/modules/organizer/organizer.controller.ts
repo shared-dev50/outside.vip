@@ -4208,6 +4208,12 @@ export async function getOrganizerOrders(
 
     const formattedOrders = orders.map((order) => {
       const ticketQuantity = order.items.reduce((sum, item) => sum + item.quantity, 0);
+      const hasAuthoritativeItems = Array.isArray(order.items) && order.items.length > 0;
+      // OrderItem.subtotalInCents stores locked.priceInCents * quantity (pre-fee ticket gross).
+      // Orders missing items have no authoritative pre-fee ticket subtotal and must return null rather than guessing.
+      const ticketSubtotalInCents = hasAuthoritativeItems
+        ? order.items.reduce((sum, item) => sum + item.subtotalInCents, 0)
+        : null;
       const paymentStatus = order.status === OrderStatus.COMPLETED ? 'PAID' : order.status;
       const canManageRefunds =
         isAdmin || (isOrganizerRole && order.event.organizerId === organizerId);
@@ -4221,6 +4227,7 @@ export async function getOrganizerOrders(
         customerEmail: order.customerEmail,
         customerPhone: order.customerPhone,
         totalInCents: order.totalInCents,
+        ticketSubtotalInCents,
         refundedAmountInCents: order.refundedAmountInCents,
         pendingRefundAmountInCents: order.pendingRefundAmountInCents,
         canManageRefunds,
