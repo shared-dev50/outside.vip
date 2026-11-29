@@ -1100,9 +1100,15 @@ export async function handlePaymentIntentSucceeded(
     }
   } else {
     // Rule 2B, 2C, 2D, 2E: EXPIRED order (or PENDING whose reservations were released / expired without active hold)
-    if (order.event.status !== EventStatus.PUBLISHED || order.event.endAt < now) {
+    if (
+      order.event.status !== EventStatus.PUBLISHED ||
+      order.event.endAt < now ||
+      order.event.isManuallySoldOut
+    ) {
       refundReason = 'EVENT_OR_SALES_CLOSED';
-      refundDiagnostic = `Event status is ${order.event.status} (must be PUBLISHED and ongoing/upcoming) for expired order ${order.orderNumber}.`;
+      refundDiagnostic = order.event.isManuallySoldOut
+        ? `Event for expired order ${order.orderNumber} is currently marked sold out.`
+        : `Event status is ${order.event.status} (must be PUBLISHED and ongoing/upcoming) for expired order ${order.orderNumber}.`;
     } else {
       for (const tierId of sortedTierIds) {
         const neededQty = tierQuantityMap.get(tierId) || 0;

@@ -139,6 +139,13 @@ export const EventDetailPage: React.FC = () => {
       .lookupOffer(offerTokenParam)
       .then((res) => {
         if (!isMounted) return;
+        if (res?.valid === false || !res?.offer) {
+          setOfferInfo(null);
+          setOfferSecondsRemaining(null);
+          setOfferError(res?.message || 'Waitlist offer is invalid or has expired.');
+          return;
+        }
+        setOfferError(null);
         setOfferInfo(res.offer);
         if (res.offer.customerName) setAttendeeName(res.offer.customerName);
         if (res.offer.customerEmail) setAttendeeEmail(res.offer.customerEmail);
@@ -301,6 +308,11 @@ export const EventDetailPage: React.FC = () => {
   const handleProceedToCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setCheckoutError(null);
+
+    if (event?.isSoldOut) {
+      setCheckoutError('Tickets for this event are currently sold out.');
+      return;
+    }
 
     let hasError = false;
 
@@ -901,10 +913,33 @@ export const EventDetailPage: React.FC = () => {
           <div className="border border-gray-200 rounded-lg p-5 sm:p-6 space-y-5 sticky top-20 bg-white">
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
               <h2 className="font-bold text-lg text-gray-900">Tickets</h2>
-              <span className="text-xs text-gray-500">Official passes</span>
+              {event.isSoldOut ? (
+                <span className="px-2 py-0.5 rounded bg-black text-white font-mono font-bold text-[10px] uppercase tracking-wider">
+                  Sold Out
+                </span>
+              ) : (
+                <span className="text-xs text-gray-500">Official passes</span>
+              )}
             </div>
 
-            {offerInfo && (offerSecondsRemaining ?? 0) > 0 && (
+            {event.isSoldOut && (
+              <div
+                data-testid="event-sold-out-banner"
+                className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold uppercase font-mono tracking-wider text-[11px]">
+                    Sold Out
+                  </div>
+                  <p className="leading-relaxed">
+                    Tickets for this event are sold out and are no longer available for purchase.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {offerInfo && !event.isSoldOut && (offerSecondsRemaining ?? 0) > 0 && (
               <div className="p-4 rounded-xl bg-amber-500/10 border-2 border-amber-500 text-stone-900 space-y-3 shadow-xs">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
@@ -981,6 +1016,7 @@ export const EventDetailPage: React.FC = () => {
                   const qty = selectedQuantities[tier.id] || 0;
                   const isSalesDisabled = Boolean(tier.salesDisabled) || tier.status === 'PAUSED';
                   const isSoldOut =
+                    Boolean(event.isSoldOut) ||
                     tier.status === 'SOLD_OUT' ||
                     (tier.remainingCapacity !== undefined && tier.remainingCapacity <= 0);
                   const now = new Date();
@@ -1128,7 +1164,8 @@ export const EventDetailPage: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleProceedToCheckout} className="space-y-3 pt-3 border-t border-gray-100 text-xs" noValidate>
+            {!event.isSoldOut && (
+              <form onSubmit={handleProceedToCheckout} className="space-y-3 pt-3 border-t border-gray-100 text-xs" noValidate>
               <div className="space-y-2">
                 <div>
                   <label htmlFor="attendee-name" className="font-semibold text-gray-900 block text-xs mb-1">
@@ -1272,7 +1309,8 @@ export const EventDetailPage: React.FC = () => {
                   <span>Continue to payment · {formatPrice(totalInCents, event.currency)}</span>
                 )}
               </button>
-            </form>
+              </form>
+            )}
 
             {checkoutError && (
               <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-xs space-y-1">
@@ -1288,24 +1326,36 @@ export const EventDetailPage: React.FC = () => {
         <div className="flex items-center justify-between gap-4 max-w-md mx-auto">
           <div>
             <div className="text-[10px] text-gray-500">
-              {totalTickets > 0 ? `${totalTickets} ticket(s) selected` : 'Price'}
+              {event.isSoldOut
+                ? 'Availability'
+                : totalTickets > 0
+                ? `${totalTickets} ticket(s) selected`
+                : 'Price'}
             </div>
             <div className="text-sm font-bold text-gray-900">
-              {totalTickets > 0 ? formatPrice(totalInCents, event.currency) : `From ${formatPrice(event.minPriceInCents, event.currency)}`}
+              {event.isSoldOut
+                ? 'Sold Out'
+                : totalTickets > 0
+                ? formatPrice(totalInCents, event.currency)
+                : `From ${formatPrice(event.minPriceInCents, event.currency)}`}
             </div>
           </div>
 
           <button
             type="button"
+            disabled={Boolean(event.isSoldOut)}
             onClick={() => {
+              if (event.isSoldOut) return;
               const el = document.getElementById('tickets-panel');
               if (el) {
                 el.scrollIntoView({ behavior: 'smooth', block: 'center' });
               }
             }}
-            className="px-4 py-2 rounded-md bg-gray-900 text-white font-semibold text-xs hover:bg-black"
+            className="px-4 py-2 rounded-md bg-gray-900 text-white font-semibold text-xs hover:bg-black disabled:opacity-50 disabled:pointer-events-none"
           >
-            {totalTickets > 0
+            {event.isSoldOut
+              ? 'Sold Out'
+              : totalTickets > 0
               ? isFreeCheckout
                 ? 'Register · Free'
                 : `Continue · ${formatPrice(totalInCents, event.currency)}`

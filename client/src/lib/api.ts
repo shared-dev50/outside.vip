@@ -506,6 +506,14 @@ export const api = {
           method: 'POST',
         }
       ),
+    setManualSoldOut: (id: string, isManuallySoldOut: boolean) =>
+      request<{ event: OrganizerEventItem; message: string }>(
+        `/organizer/events/${id}/sold-out`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ isManuallySoldOut }),
+        }
+      ),
     cancelEvent: (id: string, reason?: string) =>
       request<{ event: Event; message: string }>(`/organizer/events/${id}/cancel`, {
         method: 'POST',
@@ -866,7 +874,13 @@ export const api = {
         body: JSON.stringify(payload),
       }),
     lookupOffer: (token: string) =>
-      request<{ offer: WaitlistOfferInfo }>(`/waitlist/offers/${token}`),
+      request<{
+        valid?: boolean;
+        expired?: boolean;
+        status?: string;
+        message?: string;
+        offer?: WaitlistOfferInfo;
+      }>(`/waitlist/offers/${token}`),
     declineOffer: (token: string) =>
       request<{ success: boolean; message: string }>(`/waitlist/offers/${token}/decline`, {
         method: 'POST',

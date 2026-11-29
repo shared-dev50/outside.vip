@@ -635,6 +635,10 @@ export async function createCheckoutSession(
     });
   }
 
+  if (event.isManuallySoldOut) {
+    throw new ConflictError('Tickets for this event are currently sold out.', 'EVENT_SOLD_OUT');
+  }
+
   const requestedTierMap = new Map<string, number>();
   for (const item of items) {
     if (requestedTierMap.has(item.ticketTierId)) {
@@ -718,9 +722,9 @@ export async function createCheckoutSession(
         // Guard against concurrent event cancellation or closure inside the checkout transaction
         // Canonical lock order: Event (FOR SHARE) -> TicketWaitlistOffer -> TicketTier
         const lockedEvents = await tx.$queryRaw<
-          Array<{ status: EventStatus; endAt: Date }>
+          Array<{ status: EventStatus; endAt: Date; isManuallySoldOut: boolean }>
         >`
-          SELECT status, "endAt"
+          SELECT status, "endAt", "isManuallySoldOut"
           FROM "Event"
           WHERE id = ${event.id}
           FOR SHARE
@@ -737,6 +741,12 @@ export async function createCheckoutSession(
         }
         if (liveEvent.endAt < txCheckNow) {
           throw new BadRequestError('This event has already concluded');
+        }
+        if (liveEvent.isManuallySoldOut) {
+          throw new ConflictError(
+            'Tickets for this event are currently sold out.',
+            'EVENT_SOLD_OUT'
+          );
         }
 
         // Lock waitlist offer BEFORE TicketTier to maintain canonical lock order:

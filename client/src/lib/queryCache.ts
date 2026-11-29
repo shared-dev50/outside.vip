@@ -17,3 +17,24 @@ export function clearAuthenticatedQueries(queryClient: QueryClient | null | unde
     predicate: (query) => !isVerifiedPublicQuery(query),
   });
 }
+
+export function invalidateEventAvailabilityQueries(
+  queryClient: QueryClient | null | undefined,
+  eventId?: string,
+  eventSlug?: string
+): void {
+  if (!queryClient) return;
+  queryClient.invalidateQueries({ queryKey: ['organizer-dashboard'] });
+  queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
+  if (eventId) {
+    queryClient.invalidateQueries({ queryKey: ['organizer-event', eventId] });
+  }
+  queryClient.invalidateQueries({ queryKey: ['homepage-events'] });
+  queryClient.invalidateQueries({ queryKey: ['events-discover'] });
+  queryClient.invalidateQueries({ queryKey: ['events'] });
+  if (eventSlug) {
+    queryClient.invalidateQueries({ queryKey: ['event', eventSlug] });
+  } else {
+    queryClient.invalidateQueries({ queryKey: ['event'] });
+  }
+}

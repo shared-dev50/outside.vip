@@ -1471,6 +1471,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
       queryClient.invalidateQueries({ queryKey: ['organizer-event', id] });
       queryClient.invalidateQueries({ queryKey: ['events'] });
+      queryClient.invalidateQueries({ queryKey: ['homepage-events'] });
+      queryClient.invalidateQueries({ queryKey: ['events-discover'] });
+      queryClient.invalidateQueries({ queryKey: ['event'] });
       showNotification('success', 'Event reverted to draft status. Hidden from discovery.');
     },
     onError: (err: any) => {
@@ -1494,6 +1497,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
       queryClient.invalidateQueries({ queryKey: ['organizer-event', id] });
       queryClient.invalidateQueries({ queryKey: ['events'] });
+      queryClient.invalidateQueries({ queryKey: ['homepage-events'] });
+      queryClient.invalidateQueries({ queryKey: ['events-discover'] });
+      queryClient.invalidateQueries({ queryKey: ['event'] });
       showNotification(
         'success',
         cancelSeriesMode

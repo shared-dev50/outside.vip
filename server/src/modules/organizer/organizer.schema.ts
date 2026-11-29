@@ -387,5 +387,9 @@ export const organizerOrdersQuerySchema = z.object({
 
 export type OrganizerOrdersQuery = z.infer<typeof organizerOrdersQuerySchema>;
 
+export const manualSoldOutBodySchema = z.object({
+  isManuallySoldOut: z.boolean(),
+});
 
+export type ManualSoldOutBodyInput = z.infer<typeof manualSoldOutBodySchema>;
 

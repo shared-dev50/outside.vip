@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useOptionalAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { resolveOrganizerEventUiPermissions } from '../lib/eventPermissions';
+import { invalidateEventAvailabilityQueries } from '../lib/queryCache';
 import { OrganizerDashboardStats, OrganizerEventItem, User } from '../types';
 import { OrganizerWaitlistModal } from '../components/organizer/OrganizerWaitlistModal';
 import { EventTeamModal } from '../components/team/EventTeamModal';
@@ -71,6 +72,10 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [eventToCancel, setEventToCancel] = useState<OrganizerEventItem | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [soldOutTarget, setSoldOutTarget] = useState<{
+    event: OrganizerEventItem;
+    nextManuallySoldOut: boolean;
+  } | null>(null);
   const [waitlistEvent, setWaitlistEvent] = useState<OrganizerEventItem | null>(null);
   const [teamEvent, setTeamEvent] = useState<OrganizerEventItem | null>(null);
   const [promotionsEvent, setPromotionsEvent] = useState<OrganizerEventItem | null>(null);
@@ -117,10 +122,8 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
 
   const publishMutation = useMutation({
     mutationFn: (eventId: string) => api.organizer.publishEvent(eventId),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['organizer-dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+    onSuccess: (data, eventId) => {
+      invalidateEventAvailabilityQueries(queryClient, eventId, data?.event?.slug);
       showNotification('success', data.message || 'Event published to Outside.vip discovery!');
     },
     onError: (err: any) => {
@@ -135,10 +138,8 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
 
   const unpublishMutation = useMutation({
     mutationFn: (eventId: string) => api.organizer.unpublishEvent(eventId),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['organizer-dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+    onSuccess: (data, eventId) => {
+      invalidateEventAvailabilityQueries(queryClient, eventId, data?.event?.slug);
       showNotification('success', data.message || 'Event reverted to draft status.');
     },
     onError: (err: any) => {
@@ -153,9 +154,8 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
 
   const deleteMutation = useMutation({
     mutationFn: (eventId: string) => api.organizer.deleteEvent(eventId),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['organizer-dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
+    onSuccess: (data, eventId) => {
+      invalidateEventAvailabilityQueries(queryClient, eventId);
       setEventToDelete(null);
       setIsDeleting(false);
       showNotification('success', data.message || 'Event deleted successfully.');
@@ -174,10 +174,8 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
   const cancelMutation = useMutation({
     mutationFn: ({ eventId, reason }: { eventId: string; reason?: string }) =>
       api.organizer.cancelEvent(eventId, reason),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['organizer-dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+    onSuccess: (_data, variables) => {
+      invalidateEventAvailabilityQueries(queryClient, variables.eventId);
       setEventToCancel(null);
       setCancelReason('');
       showNotification('success', 'This event occurrence has been cancelled.');
@@ -189,6 +187,33 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
         return;
       }
       showNotification('error', err?.message || 'Failed to cancel event.');
+    },
+  });
+
+  const manualSoldOutMutation = useMutation({
+    mutationFn: ({ eventId, isManuallySoldOut }: { eventId: string; isManuallySoldOut: boolean }) =>
+      api.organizer.setManualSoldOut(eventId, isManuallySoldOut),
+    onSuccess: (data, variables) => {
+      invalidateEventAvailabilityQueries(queryClient, variables.eventId, data?.event?.slug);
+      setSoldOutTarget(null);
+      showNotification(
+        'success',
+        data.message ||
+          (variables.isManuallySoldOut
+            ? 'Event marked as Sold Out.'
+            : 'Ticket sales reopened successfully.')
+      );
+    },
+    onError: (err: any) => {
+      const status = err?.statusCode || err?.status;
+      if (status === 401) {
+        clearSessionState?.();
+        return;
+      }
+      showNotification(
+        'error',
+        err?.message || 'Failed to update manual sold-out state for this event.'
+      );
     },
   });
 
@@ -702,22 +727,33 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                         </td>
 
                         <td className="px-6 py-4.5 align-middle">
-                          {isPublished ? (
-                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-emerald-50 text-emerald-800 border border-emerald-300/80 shadow-2xs">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                              Published
-                            </span>
-                          ) : evt.status === 'CANCELLED' ? (
-                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-rose-50 text-rose-800 border border-rose-300/80 shadow-2xs">
-                              <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
-                              Cancelled
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-amber-50 text-amber-800 border border-amber-300/80 shadow-2xs">
-                              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                              Draft
-                            </span>
-                          )}
+                          <div className="flex flex-col items-start gap-1.5">
+                            {isPublished ? (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-emerald-50 text-emerald-800 border border-emerald-300/80 shadow-2xs">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                                Published
+                              </span>
+                            ) : evt.status === 'CANCELLED' ? (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-rose-50 text-rose-800 border border-rose-300/80 shadow-2xs">
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
+                                Cancelled
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-amber-50 text-amber-800 border border-amber-300/80 shadow-2xs">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                                Draft
+                              </span>
+                            )}
+                            {evt.isManuallySoldOut ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-rose-50 text-rose-800 border border-rose-300/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/35">
+                                Manually Sold Out
+                              </span>
+                            ) : evt.isSoldOut ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-stone-100 text-stone-700 border border-stone-300/80 dark:bg-[#242834] dark:text-[#CBC6BC] dark:border-[#3A4154]">
+                                Sold Out
+                              </span>
+                            ) : null}
+                          </div>
                         </td>
 
                         <td className="px-6 py-4.5 align-middle">
@@ -820,6 +856,34 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                               >
                                 <Ban className="w-3.5 h-3.5" />
                               </button>
+                            )}
+
+                            {uiPerms.canManageSoldOut && (isPublished || Boolean(evt.isManuallySoldOut)) && (
+                              evt.isManuallySoldOut ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSoldOutTarget({ event: evt, nextManuallySoldOut: false })
+                                  }
+                                  disabled={manualSoldOutMutation.isPending}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-800 hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-emerald-200 border border-emerald-300/80 dark:border-emerald-500/35 text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
+                                  title="Reopen ticket sales (respecting real remaining inventory)"
+                                >
+                                  Reopen Ticket Sales
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSoldOutTarget({ event: evt, nextManuallySoldOut: true })
+                                  }
+                                  disabled={manualSoldOutMutation.isPending}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border border-stone-300 dark:border-[#3A4154] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
+                                  title="Manually mark event as Sold Out"
+                                >
+                                  Mark as Sold Out
+                                </button>
+                              )
                             )}
 
                             {canPublishOrUnpublish && (
@@ -980,6 +1044,88 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                 className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-xs font-mono uppercase tracking-wider transition-colors shadow-xs disabled:opacity-50"
               >
                 {cancelMutation.isPending ? 'Cancelling...' : 'Confirm Cancellation'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {soldOutTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="manual-sold-out-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/40 backdrop-blur-sm animate-in fade-in"
+        >
+          <div className="max-w-md w-full bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-3">
+              <div
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                  soldOutTarget.nextManuallySoldOut
+                    ? 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-rose-500/15 dark:border-rose-500/35 dark:text-rose-300'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/35 dark:text-emerald-300'
+                }`}
+              >
+                <Ticket className="w-5 h-5" />
+              </div>
+              <div>
+                <h3
+                  id="manual-sold-out-modal-title"
+                  className="font-display font-bold text-base text-stone-900 dark:text-[#F3F1EC]"
+                >
+                  {soldOutTarget.nextManuallySoldOut
+                    ? 'Mark Event as Sold Out?'
+                    : 'Reopen Ticket Sales?'}
+                </h3>
+                <span className="text-[11px] font-mono text-stone-500 dark:text-[#9B958C]">
+                  {soldOutTarget.nextManuallySoldOut
+                    ? 'New ticket checkouts will be stopped immediately.'
+                    : 'Restores sales if ticket inventory remains.'}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-xs text-stone-600 dark:text-[#CBC6BC] leading-relaxed font-sans">
+              {soldOutTarget.nextManuallySoldOut ? (
+                <>
+                  Marking <strong className="text-stone-900 dark:text-[#F3F1EC]">"{soldOutTarget.event.title}"</strong> as Sold Out will show the public Sold Out state even when tickets remain available. New ticket checkouts will be stopped immediately. Customers with an existing checkout hold can still complete payment before their hold expires, existing confirmed orders remain valid, and ticket capacities are not modified.
+                </>
+              ) : (
+                <>
+                  Reopening ticket sales removes the manual sold-out override for <strong className="text-stone-900 dark:text-[#F3F1EC]">"{soldOutTarget.event.title}"</strong>. Normal ticket purchases will resume only if unpurchased capacity remains; if inventory is exhausted, the event remains Sold Out automatically.
+                </>
+              )}
+            </p>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setSoldOutTarget(null)}
+                disabled={manualSoldOutMutation.isPending}
+                className="px-4 py-2 rounded-xl border border-stone-200 dark:border-[#2E3446] text-xs font-mono text-stone-600 hover:text-stone-900 hover:bg-stone-50 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors shadow-2xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  manualSoldOutMutation.mutate({
+                    eventId: soldOutTarget.event.id,
+                    isManuallySoldOut: soldOutTarget.nextManuallySoldOut,
+                  })
+                }
+                disabled={manualSoldOutMutation.isPending}
+                className={`px-4 py-2 rounded-xl font-semibold text-xs font-mono uppercase tracking-wider transition-colors shadow-xs disabled:opacity-50 ${
+                  soldOutTarget.nextManuallySoldOut
+                    ? 'bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318]'
+                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                }`}
+              >
+                {manualSoldOutMutation.isPending
+                  ? 'Saving...'
+                  : soldOutTarget.nextManuallySoldOut
+                    ? 'Confirm Mark Sold Out'
+                    : 'Confirm Reopen Sales'}
               </button>
             </div>
           </div>

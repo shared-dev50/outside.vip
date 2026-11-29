@@ -12,6 +12,7 @@ import {
   organizerWorkspaceSchema,
   organizerOrdersQuerySchema,
   cancelEventBodySchema,
+  manualSoldOutBodySchema,
 } from './organizer.schema.js';
 import { calculateCombinedEarnings } from '../checkout/checkout.financials.js';
 import {
@@ -47,6 +48,7 @@ import {
   normalizeTicketTierFlags,
   resolveTicketTierPersistenceState,
 } from '../../utils/ticketTierState.js';
+import { computeEffectiveSoldOut } from '../../utils/eventSoldOut.js';
 import { cancelWaitlistForEventIds, processWaitlistForTier } from '../waitlist/waitlist.service.js';
 import { verifyAndNormalizeLocation } from '../places/places.service.js';
 import {
@@ -400,6 +402,7 @@ export async function listOrganizerEvents(req: Request, res: Response, next: Nex
             totalCapacity: true,
             soldQuantity: true,
             status: true,
+            isHidden: true,
           },
         },
         orders: {
@@ -441,6 +444,8 @@ export async function listOrganizerEvents(req: Request, res: Response, next: Nex
         payoutDetailsId: isOwner ? event.payoutDetailsId : null,
         totalCapacity,
         ticketsSold,
+        isSoldOut: computeEffectiveSoldOut(event),
+        isManuallySoldOut: Boolean(event.isManuallySoldOut),
         revenueInCents,
         revenueFormatted: `$${(revenueInCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       });
@@ -581,6 +586,8 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
       isOwner,
       accessRole: (isOwner ? 'OWNER' : 'ADMIN') as 'OWNER' | 'ADMIN',
       permissions: isOwner ? null : adminPermissions,
+      isSoldOut: computeEffectiveSoldOut(event),
+      isManuallySoldOut: Boolean(event.isManuallySoldOut),
       ticketTiers: enrichedTicketTiers,
       passwordHash: undefined,
       payoutDetails: sanitizedPayout,
@@ -2141,6 +2148,139 @@ export async function unpublishEvent(req: Request, res: Response, next: NextFunc
       data: {
         event: updated,
         message: 'Event unpublished and reverted to draft status.',
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function setEventManualSoldOut(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const actorUserId = req.user!.userId;
+    const { id } = req.params;
+    const { isManuallySoldOut } = manualSoldOutBodySchema.parse(req.body ?? {});
+
+    const existingEvent = await prisma.event.findUnique({
+      where: { id },
+      include: { ticketTiers: true },
+    });
+
+    if (!existingEvent) {
+      throw new NotFoundError('Event not found');
+    }
+
+    const isOwner = existingEvent.organizerId === actorUserId;
+    const isPlatformAdmin = req.user!.role === Role.ADMIN;
+
+    if (!isOwner && !isPlatformAdmin) {
+      await resolveEventAuthorization(id, req.user!, 'canManageTickets');
+    }
+
+    if (existingEvent.status === EventStatus.CANCELLED) {
+      throw new ConflictError(
+        'Ticket availability cannot be modified for a cancelled event.',
+        'EVENT_CANCELLED'
+      );
+    }
+
+    if (!isOwner && isPlatformAdmin) {
+      await recordAdminAuditLog({
+        actorUserId,
+        actorEmail: req.user!.email,
+        action: 'ADMIN_EVENT_MANUAL_SOLD_OUT_OVERRIDE',
+        targetType: 'Event',
+        targetId: existingEvent.id,
+        metadata: {
+          eventOrganizerId: existingEvent.organizerId,
+          previousIsManuallySoldOut: Boolean(existingEvent.isManuallySoldOut),
+          nextIsManuallySoldOut: isManuallySoldOut,
+        },
+        ipAddress: req.ip,
+      });
+    }
+
+    const { updatedEvent, previouslyManualSoldOut } = await prisma.$transaction(async (tx) => {
+      const lockedEvents = await tx.$queryRaw<
+        Array<{ id: string; status: EventStatus; isManuallySoldOut: boolean }>
+      >`
+        SELECT id, status, "isManuallySoldOut"
+        FROM "Event"
+        WHERE id = ${id}
+        FOR UPDATE
+      `;
+      const locked = lockedEvents[0];
+      if (!locked) {
+        throw new NotFoundError('Event not found');
+      }
+      if (locked.status === EventStatus.CANCELLED) {
+        throw new ConflictError(
+          'Ticket availability cannot be modified for a cancelled event.',
+          'EVENT_CANCELLED'
+        );
+      }
+
+      const updated = await tx.event.update({
+        where: { id },
+        data: {
+          isManuallySoldOut,
+          manuallySoldOutAt: isManuallySoldOut ? new Date() : null,
+          manuallySoldOutByUserId: isManuallySoldOut ? actorUserId : null,
+        },
+        include: {
+          ticketTiers: {
+            orderBy: { priceInCents: 'asc' },
+          },
+        },
+      });
+
+      return {
+        updatedEvent: updated,
+        previouslyManualSoldOut: Boolean(locked.isManuallySoldOut),
+      };
+    });
+
+    // When reopening sales after a manual sold-out override, resume waitlist evaluation
+    // for any eligible tiers that still have available inventory.
+    if (previouslyManualSoldOut && !isManuallySoldOut && updatedEvent.status === EventStatus.PUBLISHED) {
+      for (const tier of updatedEvent.ticketTiers) {
+        const available = tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity;
+        if (
+          available > 0 &&
+          tier.waitlistEnabled &&
+          !isTicketTierHidden(tier) &&
+          !isTicketTierSalesDisabled(tier)
+        ) {
+          await processWaitlistForTier(tier.id).catch((err) => {
+            console.error(`Error advancing waitlist after reopening event ${id} for tier ${tier.id}:`, err);
+          });
+        }
+      }
+    }
+
+    const isSoldOut = computeEffectiveSoldOut(updatedEvent);
+    const { passwordHash: _, ...cleanEvent } = updatedEvent;
+
+    const message = isManuallySoldOut
+      ? 'Event manually marked as Sold Out. New ticket purchases are now blocked.'
+      : isSoldOut
+        ? 'Manual sold-out override removed, but the event remains Sold Out because all ticket inventory is exhausted.'
+        : 'Ticket sales reopened successfully.';
+
+    res.json({
+      success: true,
+      data: {
+        event: {
+          ...cleanEvent,
+          isSoldOut,
+          isManuallySoldOut: Boolean(updatedEvent.isManuallySoldOut),
+          ticketTiers: updatedEvent.ticketTiers.map((tier) => normalizeTicketTierFlags(tier)),
+        },
+        message,
       },
     });
   } catch (error) {

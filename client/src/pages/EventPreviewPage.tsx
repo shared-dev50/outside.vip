@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useOptionalAuth } from '../context/AuthContext';
 import { resolveOrganizerEventUiPermissions } from '../lib/eventPermissions';
+import { invalidateEventAvailabilityQueries } from '../lib/queryCache';
 import { TicketTier, User } from '../types';
 import { calculateDisplayPriceFromGross, calculateCheckoutFeeBreakdown } from '../lib/fees';
 import { EventCoverImage } from '../components/events/EventCoverImage';
@@ -46,10 +47,7 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
   const publishMutation = useMutation({
     mutationFn: (eventId: string) => api.organizer.publishEvent(eventId),
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['organizer-event', id] });
-      queryClient.invalidateQueries({ queryKey: ['organizer-dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+      invalidateEventAvailabilityQueries(queryClient, id, res?.event?.slug);
       setNotification({
         type: 'success',
         message: res.message || 'Event published to Outside.vip public catalogue!',
@@ -66,10 +64,7 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
   const unpublishMutation = useMutation({
     mutationFn: (eventId: string) => api.organizer.unpublishEvent(eventId),
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ['organizer-event', id] });
-      queryClient.invalidateQueries({ queryKey: ['organizer-dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+      invalidateEventAvailabilityQueries(queryClient, id, res?.event?.slug);
       setNotification({
         type: 'success',
         message: res.message || 'Event unpublished and reverted to draft status.',
@@ -171,6 +166,15 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
               <span className="font-mono text-xs uppercase tracking-wider font-bold text-white">
                 {isPublished ? 'Live Published Event' : 'Draft Event Preview'}
               </span>
+              {event.isManuallySoldOut ? (
+                <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 font-mono text-[10px] font-bold uppercase tracking-wider">
+                  Manually Sold Out
+                </span>
+              ) : event.isSoldOut ? (
+                <span className="px-2 py-0.5 rounded-full bg-white/15 border border-white/25 text-gray-100 font-mono text-[10px] font-bold uppercase tracking-wider">
+                  Sold Out
+                </span>
+              ) : null}
             </div>
             <span className="text-gray-600 hidden sm:inline">•</span>
             <span className="text-xs text-gray-400 font-mono hidden md:inline">
@@ -282,6 +286,13 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                   {event.category}
                 </span>
               </div>
+              {event.isSoldOut && (
+                <div className="absolute top-3 right-3 z-10">
+                  <span className="px-2.5 py-1 rounded bg-black text-white font-mono font-bold text-xs uppercase">
+                    Sold Out
+                  </span>
+                </div>
+              )}
             </EventCoverImage>
 
             <div className="space-y-2">
@@ -425,7 +436,11 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                     const qty = selectedQuantities[tier.id] || 0;
                     const isHidden = Boolean(tier.isHidden) || tier.status === 'HIDDEN';
                     const isSalesDisabled = Boolean(tier.salesDisabled) || tier.status === 'PAUSED';
-                    const isSelectable = !isHidden && !isSalesDisabled && tier.status !== 'SOLD_OUT';
+                    const isSelectable =
+                      !event.isSoldOut &&
+                      !isHidden &&
+                      !isSalesDisabled &&
+                      tier.status !== 'SOLD_OUT';
                     return (
                       <div
                         key={tier.id}

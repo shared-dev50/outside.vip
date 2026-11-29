@@ -14,6 +14,7 @@ import {
   updateOrganizerEvent,
   publishEvent,
   unpublishEvent,
+  setEventManualSoldOut,
   deleteOrganizerEvent,
   cancelOrganizerEvent,
   cancelOrganizerSeries,
@@ -94,6 +95,8 @@ organizerRouter.put('/events/:id', updateOrganizerEvent);
 organizerRouter.patch('/events/:id', updateOrganizerEvent);
 organizerRouter.post('/events/:id/publish', publishEvent);
 organizerRouter.post('/events/:id/unpublish', unpublishEvent);
+organizerRouter.post('/events/:id/sold-out', setEventManualSoldOut);
+organizerRouter.patch('/events/:id/sold-out', setEventManualSoldOut);
 organizerRouter.post('/events/:id/cancel', cancelOrganizerEvent);
 organizerRouter.delete('/events/:id', deleteOrganizerEvent);
 organizerRouter.get('/series/:id', getOrganizerSeries);

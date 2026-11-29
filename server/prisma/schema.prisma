@@ -353,11 +353,14 @@ model Event {
   isPasswordProtected Boolean @default(false)
   passwordHash        String?
 
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
-  cancelledAt        DateTime?
-  cancelledByUserId  String?
-  cancellationReason String?   @db.Text
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+  cancelledAt             DateTime?
+  cancelledByUserId       String?
+  cancellationReason      String?   @db.Text
+  isManuallySoldOut       Boolean   @default(false)
+  manuallySoldOutAt       DateTime?
+  manuallySoldOutByUserId String?
 
   ticketTiers     TicketTier[]
   orders          Order[]

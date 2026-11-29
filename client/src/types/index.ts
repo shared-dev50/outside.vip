@@ -203,6 +203,8 @@ export interface Event {
   minPriceInCents?: number;
   currency?: string;
   isSoldOut?: boolean;
+  isManuallySoldOut?: boolean;
+  manuallySoldOutAt?: string | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -832,6 +834,9 @@ export interface OrganizerEventItem extends Event {
   permissions?: EventAdminPermissions | null;
   totalCapacity: number;
   ticketsSold: number;
+  isSoldOut?: boolean;
+  isManuallySoldOut?: boolean;
+  manuallySoldOutAt?: string | null;
   revenueInCents: number;
   revenueFormatted: string;
 }
