@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
+import multer from 'multer';
 import { Prisma } from '@prisma/client';
 import { AppError, TooManyRequestsError } from '../utils/errors.js';
 import { sanitizeErrorMessage } from '../modules/finance/stripeError.js';
@@ -30,6 +31,24 @@ export function errorHandler(
         statusCode: err.statusCode,
         code: err.code || (err.statusCode === 404 ? 'NOT_FOUND' : 'BAD_REQUEST'),
         ...(retryAfter !== undefined ? { retryAfter } : {}),
+      },
+    });
+    return;
+  }
+
+  if (err instanceof multer.MulterError) {
+    const isFileTooLarge = err.code === 'LIMIT_FILE_SIZE';
+    const statusCode = isFileTooLarge ? 413 : 400;
+    const message = isFileTooLarge
+      ? 'Image file exceeds maximum allowed size of 5 MB.'
+      : err.message || 'Invalid multipart upload request.';
+
+    res.status(statusCode).json({
+      success: false,
+      error: {
+        message,
+        statusCode,
+        code: isFileTooLarge ? 'PAYLOAD_TOO_LARGE' : 'UPLOAD_VALIDATION_ERROR',
       },
     });
     return;

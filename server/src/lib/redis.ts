@@ -37,7 +37,14 @@ local current = redis.call('GET', KEYS[1])
 if not current then
   return 0
 end
-if string.find(current, ARGV[1], 1, true) then
+local matched = (current == ARGV[1])
+if not matched then
+  local ok, decoded = pcall(cjson.decode, current)
+  if ok and type(decoded) == 'table' and type(decoded.lockId) == 'string' and decoded.lockId == ARGV[1] then
+    matched = true
+  end
+end
+if matched then
   return redis.call('DEL', KEYS[1])
 else
   return 0
@@ -63,7 +70,14 @@ local current = redis.call('GET', KEYS[1])
 if not current then
   return 0
 end
-if string.find(current, ARGV[1], 1, true) then
+local matched = (current == ARGV[1])
+if not matched then
+  local ok, decoded = pcall(cjson.decode, current)
+  if ok and type(decoded) == 'table' and type(decoded.lockId) == 'string' and decoded.lockId == ARGV[1] then
+    matched = true
+  end
+end
+if matched then
   redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
   return 1
 else
@@ -732,11 +746,27 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
     return true;
   }
 
+  private isExactLockTokenMatch(storedValue: string, lockId: string): boolean {
+    if (!lockId) return false;
+    if (storedValue === lockId) return true;
+    try {
+      const decoded = JSON.parse(storedValue);
+      return Boolean(
+        decoded &&
+          typeof decoded === 'object' &&
+          typeof decoded.lockId === 'string' &&
+          decoded.lockId === lockId
+      );
+    } catch {
+      return false;
+    }
+  }
+
   async delLockIfMatches(key: string, lockId: string): Promise<boolean> {
     assertRedisAvailable();
     const entry = this.getValidStringEntry(key);
     if (!entry) return false;
-    if (entry.value.includes(lockId)) {
+    if (this.isExactLockTokenMatch(entry.value, lockId)) {
       this.kv.delete(key);
       return true;
     }
@@ -751,7 +781,7 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
   ): Promise<boolean> {
     assertRedisAvailable();
     const entry = this.getValidStringEntry(key);
-    if (!entry || entry.value.includes(lockId)) {
+    if (!entry || this.isExactLockTokenMatch(entry.value, lockId)) {
       this.kv.set(key, {
         value: completedJson,
         expiresAt: Date.now() + Math.max(1, Math.floor(ttlMs)),
@@ -764,7 +794,7 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
   async extendLockIfMatches(key: string, lockId: string, ttlMs: number): Promise<boolean> {
     assertRedisAvailable();
     const entry = this.getValidStringEntry(key);
-    if (entry && entry.value.includes(lockId)) {
+    if (entry && this.isExactLockTokenMatch(entry.value, lockId)) {
       this.kv.set(key, {
         value: entry.value,
         expiresAt: Date.now() + Math.max(1, Math.floor(ttlMs)),

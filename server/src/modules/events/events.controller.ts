@@ -165,10 +165,11 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
       prisma.event.count({ where }),
     ]);
 
-    // Enhance events with lowest display price and availability status, ensuring passwordHash and internal override metadata are stripped
+    // Enhance events with lowest display price and availability status, ensuring passwordHash and internal override/asset metadata are stripped
     let enhancedEvents = events.map((event) => {
       const {
         passwordHash: _,
+        coverImagePublicId: _coverImagePublicId,
         isManuallySoldOut: _manualSoldOut,
         manuallySoldOutAt: _manualSoldOutAt,
         manuallySoldOutByUserId: _manualSoldOutByUserId,
@@ -288,7 +289,6 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
           select: {
             id: true,
             imageUrl: true,
-            publicId: true,
             displayOrder: true,
           },
         },
@@ -299,7 +299,6 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
             name: true,
             type: true,
             imageUrl: true,
-            imagePublicId: true,
             description: true,
             displayOrder: true,
           },
@@ -441,6 +440,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
 
     const {
       passwordHash: _,
+      coverImagePublicId: _coverImagePublicId,
       isManuallySoldOut: _manualSoldOut,
       manuallySoldOutAt: _manualSoldOutAt,
       manuallySoldOutByUserId: _manualSoldOutByUserId,
@@ -560,6 +560,7 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
     const enhanced = events.map((e) => {
       const {
         passwordHash: _,
+        coverImagePublicId: _coverImagePublicId,
         isManuallySoldOut: _manualSoldOut,
         manuallySoldOutAt: _manualSoldOutAt,
         manuallySoldOutByUserId: _manualSoldOutByUserId,

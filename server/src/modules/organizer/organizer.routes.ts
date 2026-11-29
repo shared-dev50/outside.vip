@@ -21,6 +21,9 @@ import {
   getOrganizerSeries,
   getUploadSignature,
   handleDirectUpload,
+  requireUploadAuthorization,
+  enforceUploadSignRateLimit,
+  enforceDirectUploadRateLimit,
   getOrganizerPayoutDetails,
   updateOrganizerPayoutDetails,
   checkInTicket,
@@ -58,9 +61,20 @@ organizerRouter.put('/workspace', upsertOrganizerWorkspace);
 organizerRouter.post('/onboarding', upsertOrganizerWorkspace);
 
 organizerRouter.post('/check-in', checkInTicket);
-organizerRouter.post('/upload/sign', getUploadSignature);
+organizerRouter.post(
+  '/upload/sign',
+  requireUploadAuthorization,
+  enforceUploadSignRateLimit,
+  getUploadSignature
+);
 
-organizerRouter.post('/upload', uploadCoverMiddleware.single('image'), handleDirectUpload);
+organizerRouter.post(
+  '/upload',
+  requireUploadAuthorization,
+  enforceDirectUploadRateLimit,
+  uploadCoverMiddleware.single('image'),
+  handleDirectUpload
+);
 
 organizerRouter.get('/dashboard', getDashboardStats);
 organizerRouter.get('/orders', getOrganizerOrders);
