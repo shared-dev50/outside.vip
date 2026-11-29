@@ -444,20 +444,20 @@ export const FinanceOrganizationPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] pb-24 font-sans text-stone-900">
-      <div className="sticky top-0 z-30 bg-[#FAF8F5]/90 backdrop-blur-md border-b border-stone-200/80 px-4 sm:px-8 py-3.5 flex items-center justify-between">
+      <div className="sticky top-0 z-30 bg-[#FAF8F5]/90 dark:bg-[#0D0E12]/90 backdrop-blur-md border-b border-stone-200/80 dark:border-[#2A2F3D] px-4 sm:px-8 py-3.5 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <Link
             to="/organizer/dashboard"
-            className="w-8 h-8 rounded-full border border-stone-200 bg-white hover:bg-stone-50 flex items-center justify-center text-stone-600 transition-colors shadow-2xs"
+            className="w-8 h-8 rounded-full border border-stone-200 dark:border-[#2A2F3D] bg-white hover:bg-stone-50 dark:bg-[#15171E] dark:hover:bg-[#242834] flex items-center justify-center text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] transition-colors shadow-2xs"
             title="Back to Organizer Dashboard"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
           <div>
-            <h1 className="font-display font-black text-sm uppercase tracking-wider text-stone-900">
+            <h1 className="font-display font-black text-sm uppercase tracking-wider text-stone-900 dark:text-[#F3F1EC]">
               Finance & Organization
             </h1>
-            <p className="text-[11px] font-mono text-stone-600">
+            <p className="text-[11px] font-mono text-stone-600 dark:text-[#9B958C]">
               Posh-inspired payouts, balances & Stripe Connect Express
             </p>
           </div>
@@ -467,7 +467,7 @@ export const FinanceOrganizationPage: React.FC = () => {
           <button
             onClick={() => loadDashboardData(true)}
             disabled={isRefreshing || isLoading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-xs font-mono text-stone-700 font-bold transition-all disabled:opacity-50 shadow-2xs"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-[#2A2F3D] bg-white hover:bg-stone-50 dark:bg-[#15171E] dark:hover:bg-[#242834] text-xs font-mono text-stone-700 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] font-bold transition-all disabled:opacity-50 shadow-2xs"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">Refresh</span>
@@ -477,7 +477,7 @@ export const FinanceOrganizationPage: React.FC = () => {
             <button
               onClick={handleOpenStripeDashboard}
               disabled={actionLoading === 'dashboard'}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-stone-900 hover:bg-black text-white text-xs font-mono font-bold transition-all shadow-2xs disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-xs font-mono font-bold transition-all shadow-2xs disabled:opacity-50"
             >
               <span>Stripe Express</span>
               <ExternalLink className="w-3.5 h-3.5" />
@@ -534,13 +534,13 @@ export const FinanceOrganizationPage: React.FC = () => {
           </div>
         )}
 
-        <div className="flex items-center gap-2 border-b border-stone-200 pb-2">
+        <div className="flex items-center gap-2 border-b border-stone-200 dark:border-[#2A2F3D] pb-2">
           <button
             onClick={() => setActiveTab('finance')}
             className={`px-4 py-2 rounded-xl font-mono text-xs uppercase tracking-wider font-bold transition-all flex items-center gap-2 ${
               activeTab === 'finance'
-                ? 'bg-stone-900 text-white shadow-xs'
-                : 'text-stone-600 hover:text-stone-900 hover:bg-stone-100'
+                ? 'bg-stone-900 dark:bg-[#F3F1EC] text-white dark:text-[#121318] shadow-xs'
+                : 'text-stone-600 hover:text-stone-900 hover:bg-stone-100 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#1F232D]'
             }`}
           >
             <Wallet className="w-3.5 h-3.5" />
@@ -550,8 +550,8 @@ export const FinanceOrganizationPage: React.FC = () => {
             onClick={() => setActiveTab('organization')}
             className={`px-4 py-2 rounded-xl font-mono text-xs uppercase tracking-wider font-bold transition-all flex items-center gap-2 ${
               activeTab === 'organization'
-                ? 'bg-stone-900 text-white shadow-xs'
-                : 'text-stone-600 hover:text-stone-900 hover:bg-stone-100'
+                ? 'bg-stone-900 dark:bg-[#F3F1EC] text-white dark:text-[#121318] shadow-xs'
+                : 'text-stone-600 hover:text-stone-900 hover:bg-stone-100 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#1F232D]'
             }`}
           >
             <Building2 className="w-3.5 h-3.5" />
@@ -646,7 +646,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                     <button
                       onClick={handleOpenStripeDashboard}
                       disabled={actionLoading === 'dashboard'}
-                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-stone-50 text-stone-900 border border-stone-300 text-xs font-mono uppercase tracking-wider font-bold transition-all shadow-2xs hover:shadow-xs disabled:opacity-50"
+                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-stone-50 dark:bg-[#1F232D] dark:hover:bg-[#282D3B] text-stone-900 dark:text-[#F3F1EC] border border-stone-300 dark:border-[#3A4154] text-xs font-mono uppercase tracking-wider font-bold transition-all shadow-2xs hover:shadow-xs disabled:opacity-50"
                     >
                       {actionLoading === 'dashboard' ? (
                         <>
@@ -656,7 +656,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                       ) : (
                         <>
                           <span>Manage account in Stripe</span>
-                          <ExternalLink className="w-4 h-4 text-stone-500" />
+                          <ExternalLink className="w-4 h-4 text-stone-500 dark:text-[#B8B2A8]" />
                         </>
                       )}
                     </button>
@@ -696,7 +696,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                         value={selectedCountry}
                         onChange={(e) => setSelectedCountry(e.target.value.toUpperCase())}
                         disabled={actionLoading === 'onboarding'}
-                        className="w-full px-3 py-2 bg-white border border-stone-300 rounded-xl text-xs font-mono font-medium text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-900 focus:border-transparent transition-all shadow-2xs cursor-pointer disabled:bg-stone-100 disabled:cursor-not-allowed"
+                        className="w-full px-3 py-2 bg-white dark:bg-[#12141A] border border-stone-300 dark:border-[#3A4154] rounded-xl text-xs font-mono font-medium text-stone-900 dark:text-[#F3F1EC] focus:outline-none focus:ring-2 focus:ring-stone-900 dark:focus:ring-[#CBD5E1] focus:border-transparent transition-all shadow-2xs cursor-pointer disabled:bg-stone-100 dark:disabled:bg-[#1C1F28] disabled:cursor-not-allowed"
                       >
                         {supportedCountries.map((c) => (
                           <option key={c.code} value={c.code}>
@@ -840,9 +840,9 @@ export const FinanceOrganizationPage: React.FC = () => {
                       setIsWithdrawModalOpen(true);
                     }}
                     disabled={netAvailableCents < 100 || !accountStatus?.transferBalance.enabled}
-                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-black text-white text-xs font-mono uppercase tracking-wider font-bold transition-all shadow-sm hover:shadow-md disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-xs font-mono uppercase tracking-wider font-bold transition-all shadow-sm hover:shadow-md disabled:opacity-40 disabled:cursor-not-allowed"
                   >
-                    <Send className="w-4 h-4 text-emerald-400" />
+                    <Send className="w-4 h-4 text-emerald-400 dark:text-emerald-700" />
                     <span>Request Withdrawal</span>
                   </button>
                 )}
@@ -897,7 +897,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                         setIsWithdrawModalOpen(true);
                       }}
                       disabled={netAvailableCents < 100 || !accountStatus?.transferBalance.enabled}
-                      className="w-full py-2 px-3 rounded-lg bg-[#FAF8F5] hover:bg-stone-100 border border-stone-200 text-stone-800 text-xs font-mono font-bold uppercase tracking-wider transition-colors disabled:opacity-40"
+                      className="w-full py-2 px-3 rounded-lg bg-[#FAF8F5] hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] border border-stone-200 dark:border-[#3A4154] text-stone-800 dark:text-[#F3F1EC] text-xs font-mono font-bold uppercase tracking-wider transition-colors disabled:opacity-40"
                     >
                       Withdraw Funds
                     </button>
@@ -959,13 +959,13 @@ export const FinanceOrganizationPage: React.FC = () => {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-1 bg-stone-100 p-1 rounded-xl">
+                <div className="flex items-center gap-1 bg-stone-100 dark:bg-[#191C25] p-1 rounded-xl border border-transparent dark:border-[#2A2F3D]">
                   <button
                     onClick={() => setHistoryTab('transfers')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-mono uppercase font-bold transition-all ${
                       historyTab === 'transfers'
-                        ? 'bg-white text-stone-900 shadow-2xs'
-                        : 'text-stone-500 hover:text-stone-900'
+                        ? 'bg-white dark:bg-[#2B3140] text-stone-900 dark:text-[#F3F1EC] border border-transparent dark:border-[#3A4154] shadow-2xs'
+                        : 'text-stone-500 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#222634]'
                     }`}
                   >
                     Transfers ({transfers.length})
@@ -974,8 +974,8 @@ export const FinanceOrganizationPage: React.FC = () => {
                     onClick={() => setHistoryTab('payouts')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-mono uppercase font-bold transition-all ${
                       historyTab === 'payouts'
-                        ? 'bg-white text-stone-900 shadow-2xs'
-                        : 'text-stone-500 hover:text-stone-900'
+                        ? 'bg-white dark:bg-[#2B3140] text-stone-900 dark:text-[#F3F1EC] border border-transparent dark:border-[#3A4154] shadow-2xs'
+                        : 'text-stone-500 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#222634]'
                     }`}
                   >
                     Bank Payouts ({payouts.length})
@@ -984,8 +984,8 @@ export const FinanceOrganizationPage: React.FC = () => {
                     onClick={() => setHistoryTab('ledger')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-mono uppercase font-bold transition-all ${
                       historyTab === 'ledger'
-                        ? 'bg-white text-stone-900 shadow-2xs'
-                        : 'text-stone-500 hover:text-stone-900'
+                        ? 'bg-white dark:bg-[#2B3140] text-stone-900 dark:text-[#F3F1EC] border border-transparent dark:border-[#3A4154] shadow-2xs'
+                        : 'text-stone-500 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#222634]'
                     }`}
                   >
                     Ledger Activity
@@ -1020,7 +1020,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                         </thead>
                         <tbody className="divide-y divide-stone-100 font-mono">
                           {transfers.map((t) => (
-                            <tr key={t.id} className="hover:bg-stone-50/60 transition-colors">
+                            <tr key={t.id} className="hover:bg-stone-50/60 dark:hover:bg-[#1E222C] transition-colors">
                               <td className="py-3.5 font-bold text-stone-900">
                                 {t.transferNumber}
                               </td>
@@ -1095,7 +1095,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                         </thead>
                         <tbody className="divide-y divide-stone-100 font-mono">
                           {payouts.map((p) => (
-                            <tr key={p.id} className="hover:bg-stone-50/60 transition-colors">
+                            <tr key={p.id} className="hover:bg-stone-50/60 dark:hover:bg-[#1E222C] transition-colors">
                               <td className="py-3.5 font-bold text-stone-900">
                                 {formatCurrency(p.amount, p.currency)}
                               </td>
@@ -1161,7 +1161,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                         </thead>
                         <tbody className="divide-y divide-stone-100 font-mono">
                           {ledgerEntries.map((e) => (
-                            <tr key={e.id} className="hover:bg-stone-50/60 transition-colors">
+                            <tr key={e.id} className="hover:bg-stone-50/60 dark:hover:bg-[#1E222C] transition-colors">
                               <td className="py-3.5 text-stone-500 text-[11px]">
                                 {formatDate(e.createdAt)}
                               </td>
@@ -1318,7 +1318,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-stone-100 font-mono">
                       {disputes.map((d) => (
-                        <tr key={d.id} className="hover:bg-stone-50/60 transition-colors">
+                        <tr key={d.id} className="hover:bg-stone-50/60 dark:hover:bg-[#1E222C] transition-colors">
                           <td className="py-3.5 font-bold text-stone-900">{d.id}</td>
                           <td className="py-3.5 font-bold text-rose-600">
                             {formatCurrency(d.amount, d.currency)}
@@ -1353,7 +1353,7 @@ export const FinanceOrganizationPage: React.FC = () => {
               {!isEditingOrg && (
                 <button
                   onClick={() => setIsEditingOrg(true)}
-                  className="px-4 py-2 rounded-xl border border-stone-200 bg-stone-50 hover:bg-stone-100 text-xs font-mono uppercase font-bold text-stone-800 transition-colors"
+                  className="px-4 py-2 rounded-xl border border-stone-200 dark:border-[#2E3446] bg-stone-50 hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-xs font-mono uppercase font-bold text-stone-800 dark:text-[#F3F1EC] transition-colors"
                 >
                   Edit Details
                 </button>
@@ -1363,13 +1363,13 @@ export const FinanceOrganizationPage: React.FC = () => {
             {isEditingOrg ? (
               <form onSubmit={handleSaveOrgDetails} className="space-y-4 max-w-xl">
                 <div>
-                  <label className="block text-xs font-mono uppercase text-stone-600 mb-1 font-bold">
+                  <label className="block text-xs font-mono uppercase text-stone-600 dark:text-[#CBC6BC] mb-1 font-bold">
                     Organization Type
                   </label>
                   <select
                     value={orgForm.orgType}
                     onChange={(e) => setOrgForm({ ...orgForm, orgType: e.target.value as any })}
-                    className="w-full px-3 py-2 rounded-xl border border-stone-300 text-xs font-sans focus:outline-hidden focus:border-stone-900 bg-white"
+                    className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-[#3A4154] text-xs font-sans focus:outline-hidden focus:border-stone-900 dark:focus:border-[#7C8499] bg-white dark:bg-[#12141A] dark:text-[#F3F1EC]"
                   >
                     <option value="Company">Company / LLC</option>
                     <option value="Individual">Sole Proprietorship / Individual</option>
@@ -1379,7 +1379,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-mono uppercase text-stone-600 mb-1 font-bold">
+                  <label className="block text-xs font-mono uppercase text-stone-600 dark:text-[#CBC6BC] mb-1 font-bold">
                     Registered Business Name
                   </label>
                   <input
@@ -1387,25 +1387,25 @@ export const FinanceOrganizationPage: React.FC = () => {
                     required
                     value={orgForm.registeredName}
                     onChange={(e) => setOrgForm({ ...orgForm, registeredName: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-stone-300 text-xs font-sans focus:outline-hidden focus:border-stone-900"
+                    className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-stone-900 dark:text-[#F3F1EC] text-xs font-sans focus:outline-hidden focus:border-stone-900 dark:focus:border-[#7C8499]"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-mono uppercase text-stone-600 mb-1 font-bold">
+                  <label className="block text-xs font-mono uppercase text-stone-600 dark:text-[#CBC6BC] mb-1 font-bold">
                     Business Registration / Tax ID
                   </label>
                   <input
                     type="text"
                     value={orgForm.registrationNumber || ''}
                     onChange={(e) => setOrgForm({ ...orgForm, registrationNumber: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-stone-300 text-xs font-sans focus:outline-hidden focus:border-stone-900"
+                    className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-stone-900 dark:text-[#F3F1EC] text-xs font-sans focus:outline-hidden focus:border-stone-900 dark:focus:border-[#7C8499]"
                   />
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-mono uppercase text-stone-600 mb-1 font-bold">
+                    <label className="block text-xs font-mono uppercase text-stone-600 dark:text-[#CBC6BC] mb-1 font-bold">
                       Contact Person
                     </label>
                     <input
@@ -1413,11 +1413,11 @@ export const FinanceOrganizationPage: React.FC = () => {
                       required
                       value={orgForm.contactPersonName}
                       onChange={(e) => setOrgForm({ ...orgForm, contactPersonName: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-stone-300 text-xs font-sans focus:outline-hidden focus:border-stone-900"
+                      className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-stone-900 dark:text-[#F3F1EC] text-xs font-sans focus:outline-hidden focus:border-stone-900 dark:focus:border-[#7C8499]"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-mono uppercase text-stone-600 mb-1 font-bold">
+                    <label className="block text-xs font-mono uppercase text-stone-600 dark:text-[#CBC6BC] mb-1 font-bold">
                       Contact Email
                     </label>
                     <input
@@ -1425,7 +1425,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                       required
                       value={orgForm.contactEmail}
                       onChange={(e) => setOrgForm({ ...orgForm, contactEmail: e.target.value })}
-                      className="w-full px-3 py-2 rounded-xl border border-stone-300 text-xs font-sans focus:outline-hidden focus:border-stone-900"
+                      className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-stone-900 dark:text-[#F3F1EC] text-xs font-sans focus:outline-hidden focus:border-stone-900 dark:focus:border-[#7C8499]"
                     />
                   </div>
                 </div>
@@ -1434,14 +1434,14 @@ export const FinanceOrganizationPage: React.FC = () => {
                   <button
                     type="submit"
                     disabled={isSavingOrg}
-                    className="px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-black text-white text-xs font-mono uppercase font-bold transition-all disabled:opacity-50"
+                    className="px-5 py-2.5 rounded-xl bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-xs font-mono uppercase font-bold transition-all disabled:opacity-50"
                   >
                     {isSavingOrg ? 'Saving...' : 'Save Organization'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setIsEditingOrg(false)}
-                    className="px-4 py-2.5 rounded-xl border border-stone-200 text-stone-600 hover:text-stone-900 text-xs font-mono uppercase font-bold"
+                    className="px-4 py-2.5 rounded-xl border border-stone-200 dark:border-[#2E3446] text-stone-600 hover:text-stone-900 hover:bg-stone-50 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] text-xs font-mono uppercase font-bold transition-colors"
                   >
                     Cancel
                   </button>
@@ -1556,7 +1556,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                           setWithdrawAmountDollars(amt.toFixed(2));
                           setWithdrawIdempotencyKey(generateWithdrawalIdempotencyKey());
                         }}
-                        className="px-2.5 py-1 rounded-lg border border-stone-200 text-xs font-mono font-bold text-stone-700 hover:bg-stone-100"
+                        className="px-2.5 py-1 rounded-lg border border-stone-200 dark:border-[#2E3446] bg-white dark:bg-[#1F232D] text-xs font-mono font-bold text-stone-700 hover:bg-stone-100 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#2A3040] transition-colors"
                       >
                         ${amt}
                       </button>
@@ -1569,7 +1569,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                         setWithdrawAmountDollars((netAvailableCents / 100).toFixed(2));
                         setWithdrawIdempotencyKey(generateWithdrawalIdempotencyKey());
                       }}
-                      className="px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-mono font-bold text-emerald-800 hover:bg-emerald-100"
+                      className="px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-mono font-bold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25 transition-colors"
                     >
                       Full Balance
                     </button>
@@ -1604,7 +1604,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                     setWithdrawNotes(e.target.value);
                     setWithdrawIdempotencyKey(generateWithdrawalIdempotencyKey());
                   }}
-                  className="w-full px-3 py-2 rounded-xl border border-stone-300 text-xs font-sans focus:outline-hidden focus:border-stone-900"
+                  className="w-full px-3 py-2 rounded-xl border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-stone-900 dark:text-[#F3F1EC] text-xs font-sans focus:outline-hidden focus:border-stone-900 dark:focus:border-[#7C8499]"
                 />
               </div>
 
@@ -1612,7 +1612,7 @@ export const FinanceOrganizationPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsWithdrawModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl border border-stone-200 text-stone-600 hover:text-stone-900 text-xs font-mono uppercase font-bold"
+                  className="px-4 py-2.5 rounded-xl border border-stone-200 dark:border-[#2E3446] text-stone-600 hover:text-stone-900 hover:bg-stone-50 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] text-xs font-mono uppercase font-bold transition-colors"
                 >
                   Cancel
                 </button>

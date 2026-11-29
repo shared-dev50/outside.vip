@@ -1009,12 +1009,12 @@ export const EventPromotionsModal: React.FC<EventPromotionsModalProps> = ({
                       </div>
                       <div className="flex items-center gap-3 text-[10px] font-mono uppercase">
                         <div className="flex items-center gap-1.5">
-                          <span className="w-3 h-3 rounded-xs bg-stone-900" />
-                          <span className="text-stone-600">Clicks</span>
+                          <span className="w-3 h-3 rounded-xs bg-stone-900 dark:bg-[#E5E0D6]" />
+                          <span className="text-stone-600 dark:text-[#CBC6BC]">Clicks</span>
                         </div>
                         <div className="flex items-center gap-1.5">
                           <span className="w-3 h-3 rounded-xs bg-amber-400" />
-                          <span className="text-stone-600">Unique Visitors</span>
+                          <span className="text-stone-600 dark:text-[#CBC6BC]">Unique Visitors</span>
                         </div>
                       </div>
                     </div>
@@ -1049,17 +1049,17 @@ export const EventPromotionsModal: React.FC<EventPromotionsModalProps> = ({
                                   >
                                     {/* Hover Tooltip */}
                                     <div className="absolute -top-12 z-20 hidden group-hover:flex flex-col items-center pointer-events-none">
-                                      <div className="bg-stone-900 text-white text-[10px] font-mono px-2 py-1 rounded shadow-lg whitespace-nowrap">
+                                      <div className="bg-stone-900 dark:bg-[#242834] border border-transparent dark:border-[#3A4154] text-white dark:text-[#F3F1EC] text-[10px] font-mono px-2 py-1 rounded shadow-lg whitespace-nowrap">
                                         <span>{formattedDate}</span>: {d.clicks} clicks · {d.uniqueVisitors} visitors
                                       </div>
-                                      <div className="w-2 h-2 bg-stone-900 rotate-45 -mt-1" />
+                                      <div className="w-2 h-2 bg-stone-900 dark:bg-[#242834] rotate-45 -mt-1" />
                                     </div>
 
                                     {/* Dual Bars */}
                                     <div className="w-full flex items-end justify-center gap-1 h-32">
                                       {/* Clicks Bar */}
                                       <div
-                                        className="w-2.5 bg-stone-900 rounded-t-sm transition-all group-hover:bg-black"
+                                        className="w-2.5 bg-stone-900 dark:bg-[#E5E0D6] rounded-t-sm transition-all group-hover:bg-black dark:group-hover:bg-white"
                                         style={{ height: `${Math.max(4, clickPercent)}%` }}
                                         title={`${d.clicks} clicks`}
                                       />
@@ -1116,9 +1116,9 @@ export const EventPromotionsModal: React.FC<EventPromotionsModalProps> = ({
                                     {ref.clicks} <span className="font-normal text-stone-400">({percent}%)</span>
                                   </span>
                                 </div>
-                                <div className="h-1.5 w-full bg-stone-100 rounded-full overflow-hidden">
+                                <div className="h-1.5 w-full bg-stone-100 dark:bg-[#242834] rounded-full overflow-hidden">
                                   <div
-                                    className="h-full bg-stone-800 rounded-full"
+                                    className="h-full bg-stone-800 dark:bg-[#CBC6BC] rounded-full"
                                     style={{ width: `${percent}%` }}
                                   />
                                 </div>

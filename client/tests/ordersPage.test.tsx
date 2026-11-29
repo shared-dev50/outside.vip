@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthContext } from '../src/context/AuthContext';
-import { OrdersPage } from '../src/pages/OrdersPage';
+import { OrdersPage, getOrderTicketSubtotalInCents } from '../src/pages/OrdersPage';
 import { api } from '../src/lib/api';
 import { OrderRefundSummary, OrganizerOrderItem, RefundQuotePreview, User } from '../src/types';
 
@@ -581,7 +581,8 @@ describe('Organizer Orders Page Redesign & P0-03 Order Details Integration', () 
     const tbodyText = container.findAll((el) => el.tagName === 'TBODY')[0]?.textContent || '';
     expect(tbodyText).toContain('#OUT-2026-10378');
     expect(tbodyText).toContain('Nairobi Sundowner Sessions');
-    expect(tbodyText).toContain('112.45 USD');
+    expect(tbodyText).toContain('100.00 USD');
+    expect(tbodyText).not.toContain('112.45 USD');
     expect(tbodyText).not.toContain('Amina Hassan');
     expect(tbodyText).not.toContain('amina@example.com');
     expect(tbodyText).not.toContain('+254712345678');
@@ -601,6 +602,7 @@ describe('Organizer Orders Page Redesign & P0-03 Order Details Integration', () 
     const dialog = container.findAll((el) => el.getAttribute('role') === 'dialog')[0];
     expect(dialog).toBeDefined();
     expect(dialog.textContent).toContain('Order #OUT-2026-10378');
+    expect(dialog.textContent).toContain('112.45 USD');
     expect(dialog.textContent).toContain('Amina Hassan');
     expect(dialog.textContent).toContain('amina@example.com');
     expect(dialog.textContent).toContain('+254712345678');
@@ -796,5 +798,155 @@ describe('Organizer Orders Page Redesign & P0-03 Order Details Integration', () 
     expect(getOrdersSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ page: 1, search: 'sundowner' })
     );
+  });
+
+  it('keeps showing order item breakdown alongside Retry when getOrderRefunds fails with an error', async () => {
+    vi.spyOn(api.organizer, 'getOrders').mockResolvedValueOnce({
+      orders: [sampleOrder],
+      pagination: {
+        page: 1,
+        limit: 12,
+        total: 1,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPreviousPage: false,
+      },
+    });
+    vi.spyOn(api.organizer, 'getOrderRefunds').mockRejectedValueOnce(
+      Object.assign(new Error('Internal server error'), { statusCode: 500 })
+    );
+
+    await renderOrdersPage();
+
+    const viewBtn = container
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('View Order'));
+    await act(async () => {
+      viewBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+
+    const dialog = container.findAll((el) => el.getAttribute('role') === 'dialog')[0];
+    expect(dialog).toBeDefined();
+    expect(dialog.textContent).toContain('Tickets (2)');
+    expect(dialog.textContent).toContain('Internal server error');
+    expect(dialog.textContent).toContain('Retry');
+    expect(dialog.textContent).toContain('VIP Pass');
+    expect(dialog.textContent).toContain('100.00 USD');
+  });
+
+  it('renders legacy/test orders with allocationUnavailableReason gracefully and keeps Refund Tickets hidden', async () => {
+    vi.spyOn(api.organizer, 'getOrders').mockResolvedValueOnce({
+      orders: [sampleOrder],
+      pagination: {
+        page: 1,
+        limit: 12,
+        total: 1,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPreviousPage: false,
+      },
+    });
+    vi.spyOn(api.organizer, 'getOrderRefunds').mockResolvedValueOnce({
+      ...sampleSummary,
+      allocationUnavailableReason:
+        'Per-ticket payment allocations are unavailable for this legacy or test order, so automated ticket refunds are disabled.',
+      tickets: sampleSummary.tickets.map((t) => ({
+        ...t,
+        status: 'ISSUED',
+        refundEligibleForOrganizer: false,
+        refundEligibleForAdmin: false,
+      })),
+      refunds: [],
+    });
+
+    await renderOrdersPage();
+
+    const viewBtn = container
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('View Order'));
+    await act(async () => {
+      viewBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+
+    const dialog = container.findAll((el) => el.getAttribute('role') === 'dialog')[0];
+    expect(dialog.textContent).toContain('Tickets (2)');
+    expect(dialog.textContent).toContain(
+      'Per-ticket payment allocations are unavailable for this legacy or test order'
+    );
+    expect(
+      dialog.findAll((el) => el.tagName === 'BUTTON').some((b) => b.textContent.includes('Refund Tickets'))
+    ).toBe(false);
+  });
+
+  it('excludes platform, service, and Stripe fees and displays unavailable placeholder instead of guessing when order items are missing', async () => {
+    const paidOrderWithAllFees: OrganizerOrderItem = {
+      ...sampleOrder,
+      id: 'ord-fees-breakdown',
+      orderNumber: 'OUT-2026-FEES99',
+      totalInCents: 11555,
+      ticketSubtotalInCents: 10000,
+      platformFeeInCents: 1555,
+      organizerNetInCents: 10000,
+      items: [
+        {
+          id: 'item-af',
+          ticketTierId: 'tier-vip',
+          tierName: 'VIP Pass',
+          quantity: 2,
+          unitPriceInCents: 5000,
+          subtotalInCents: 10000,
+        },
+      ],
+    };
+
+    const legacyMissingItemsOrder: OrganizerOrderItem = {
+      ...sampleOrder,
+      id: 'ord-legacy-missing-items',
+      orderNumber: 'OUT-2026-NOITEMS',
+      totalInCents: 10000,
+      ticketSubtotalInCents: null,
+      platformFeeInCents: 500,
+      organizerNetInCents: 9500,
+      items: [],
+    };
+
+    const omittedSubtotalMissingItems: OrganizerOrderItem = {
+      ...legacyMissingItemsOrder,
+      ticketSubtotalInCents: undefined,
+    };
+
+    expect(getOrderTicketSubtotalInCents(paidOrderWithAllFees)).toBe(10000);
+    expect(getOrderTicketSubtotalInCents(legacyMissingItemsOrder)).toBeNull();
+    expect(getOrderTicketSubtotalInCents(omittedSubtotalMissingItems)).toBeNull();
+
+    vi.spyOn(api.organizer, 'getOrders').mockResolvedValueOnce({
+      orders: [paidOrderWithAllFees, legacyMissingItemsOrder],
+      pagination: {
+        page: 1,
+        limit: 12,
+        total: 2,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPreviousPage: false,
+      },
+    });
+
+    await renderOrdersPage();
+
+    const rows = container.findAll((el) => el.tagName === 'TR');
+    // rows[0] is header row
+    expect(rows[1].textContent).toContain('#OUT-2026-FEES99');
+    expect(rows[1].textContent).toContain('100.00 USD');
+    expect(rows[1].textContent).not.toContain('115.55 USD');
+
+    expect(rows[2].textContent).toContain('#OUT-2026-NOITEMS');
+    expect(rows[2].textContent).toContain('—');
+    expect(rows[2].textContent).not.toContain('95.00 USD');
+    expect(rows[2].textContent).not.toContain('100.00 USD');
+    expect(
+      rows[2].findAll((el) => el.getAttribute('aria-label') === 'Ticket subtotal unavailable')
+    ).toHaveLength(1);
   });
 });

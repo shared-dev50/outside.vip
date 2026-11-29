@@ -19,6 +19,11 @@ describe('Ticket Sales Period and Ticket Validity Controls API', () => {
   let futureSalesTier: any;
   let activeSalesTier: any;
   let expiredSalesTier: any;
+  // Prisma v5 model delegates are Proxies whose property descriptors return value: undefined,
+  // so vi.restoreAllMocks() clears spied delegate methods unless explicitly restored.
+  const originalTicketFindUnique = prisma.ticket.findUnique;
+  const originalTicketCount = prisma.ticket.count;
+  const originalCheckInLogCreate = prisma.checkInLog.create;
 
   beforeAll(async () => {
     // Ensure an organizer user exists or create a mock event in DB
@@ -120,12 +125,19 @@ describe('Ticket Sales Period and Ticket Validity Controls API', () => {
     });
   }, 30000);
 
-  beforeEach(() => {
+  function restorePrismaDelegateMethods() {
     vi.restoreAllMocks();
+    (prisma.ticket as any).findUnique = originalTicketFindUnique;
+    (prisma.ticket as any).count = originalTicketCount;
+    (prisma.checkInLog as any).create = originalCheckInLogCreate;
+  }
+
+  beforeEach(() => {
+    restorePrismaDelegateMethods();
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
+    restorePrismaDelegateMethods();
   });
 
   describe('Part 1: Ticket Sales Period Enforcement at Checkout', () => {
@@ -243,6 +255,40 @@ describe('Ticket Sales Period and Ticket Validity Controls API', () => {
       customerEmail: 'grace@example.com',
     };
 
+    function mockOrganizerCheckInTransaction(mockTicket: any) {
+      const ticketUpdateSpy = vi.fn().mockResolvedValue({ ...mockTicket, status: 'CHECKED_IN' });
+      const logSpy = vi.fn().mockResolvedValue({});
+      vi.spyOn(prisma.ticket, 'count').mockResolvedValue(1);
+      vi.spyOn(prisma, '$transaction').mockImplementation(async (cb: any) => {
+        const txMock = {
+          $queryRaw: vi
+            .fn()
+            .mockResolvedValueOnce([
+              {
+                status: mockTicket.order?.status ?? 'COMPLETED',
+                eventStatus: mockTicket.event?.status ?? 'PUBLISHED',
+              },
+            ])
+            .mockResolvedValueOnce([
+              {
+                id: mockTicket.id,
+                status: mockTicket.status ?? 'ISSUED',
+                checkedInAt: mockTicket.checkedInAt ?? null,
+                checkedInByUserId: mockTicket.checkedInByUserId ?? null,
+              },
+            ]),
+          ticket: {
+            update: ticketUpdateSpy,
+          },
+          checkInLog: {
+            create: logSpy,
+          },
+        };
+        return cb(txMock);
+      });
+      return { ticketUpdateSpy, logSpy };
+    }
+
     it('2.1: Rejects check-in with 400 TICKET_NOT_YET_VALID when scanned before validity window opens', async () => {
       const validityStartAt = new Date(Date.now() + 2 * 3600 * 1000); // 2 hours from now
       const validityEndAt = new Date(Date.now() + 6 * 3600 * 1000);
@@ -322,8 +368,7 @@ describe('Ticket Sales Period and Ticket Validity Controls API', () => {
       };
 
       vi.spyOn(prisma.ticket, 'findUnique').mockResolvedValue(mockTicket as any);
-      vi.spyOn(prisma.ticket, 'updateMany').mockResolvedValue({ count: 1 });
-      const logSpy = vi.spyOn(prisma.checkInLog, 'create').mockResolvedValue({} as any);
+      const { ticketUpdateSpy, logSpy } = mockOrganizerCheckInTransaction(mockTicket);
 
       const res = await request(app)
         .post('/api/organizer/check-in')
@@ -339,6 +384,7 @@ describe('Ticket Sales Period and Ticket Validity Controls API', () => {
       expect(res.body.data.ticket.checkedInAt).toBeDefined();
       expect(res.body.data.ticket.validityStartAt).toBeDefined();
       expect(res.body.data.ticket.validityEndAt).toBeDefined();
+      expect(ticketUpdateSpy).toHaveBeenCalledTimes(1);
 
       expect(logSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -426,8 +472,7 @@ describe('Ticket Sales Period and Ticket Validity Controls API', () => {
       };
 
       vi.spyOn(prisma.ticket, 'findUnique').mockResolvedValue(mockTicket as any);
-      vi.spyOn(prisma.ticket, 'updateMany').mockResolvedValue({ count: 1 });
-      vi.spyOn(prisma.checkInLog, 'create').mockResolvedValue({} as any);
+      mockOrganizerCheckInTransaction(mockTicket);
 
       const res = await request(app)
         .post('/api/organizer/check-in')
@@ -500,8 +545,30 @@ describe('Ticket Sales Period and Ticket Validity Controls API', () => {
       };
 
       vi.spyOn(prisma.ticket, 'findUnique').mockResolvedValue(mockTicket as any);
-      vi.spyOn(prisma.ticket, 'updateMany').mockResolvedValue({ count: 1 });
-      vi.spyOn(prisma.checkInLog, 'create').mockResolvedValue({} as any);
+      const ticketUpdateSpy = vi.fn().mockResolvedValue({ ...mockTicket, status: 'CHECKED_IN' });
+      vi.spyOn(prisma.ticket, 'count').mockResolvedValue(1);
+      vi.spyOn(prisma, '$transaction').mockImplementation(async (cb: any) =>
+        cb({
+          $queryRaw: vi
+            .fn()
+            .mockResolvedValueOnce([
+              {
+                status: 'COMPLETED',
+                eventStatus: testEvent.status ?? 'PUBLISHED',
+              },
+            ])
+            .mockResolvedValueOnce([
+              {
+                id: mockTicket.id,
+                status: 'ISSUED',
+                checkedInAt: null,
+                checkedInByUserId: null,
+              },
+            ]),
+          ticket: { update: ticketUpdateSpy },
+          checkInLog: { create: vi.fn().mockResolvedValue({}) },
+        })
+      );
 
       const res = await request(app)
         .post('/api/organizer/check-in')
@@ -515,6 +582,7 @@ describe('Ticket Sales Period and Ticket Validity Controls API', () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(res.body.data.result).toBe('SUCCESS');
+      expect(ticketUpdateSpy).toHaveBeenCalledTimes(1);
     });
   });
 

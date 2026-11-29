@@ -65,6 +65,16 @@ function formatTotal(cents: number, currency: string): string {
   return `${(cents / 100).toFixed(2)} ${code}`;
 }
 
+export function getOrderTicketSubtotalInCents(order: OrganizerOrderItem): number | null {
+  if (order.ticketSubtotalInCents !== undefined) {
+    return order.ticketSubtotalInCents;
+  }
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    return order.items.reduce((sum, item) => sum + item.subtotalInCents, 0);
+  }
+  return null;
+}
+
 function orderStatusBadge(order: OrganizerOrderItem): { label: string; className: string } {
   const refunded = order.refundedAmountInCents ?? 0;
   const pendingRefund = order.pendingRefundAmountInCents ?? 0;
@@ -345,7 +355,7 @@ export const OrdersPage: React.FC = () => {
               type="button"
               onClick={() => refetch()}
               disabled={isFetching}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-stone-100 text-stone-700 border border-stone-200/90 text-xs font-semibold shadow-2xs transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-stone-100 dark:bg-[#15171E] dark:hover:bg-[#242834] text-stone-700 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2A2F3D] dark:hover:border-[#3A4154] text-xs font-semibold shadow-2xs transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -357,20 +367,20 @@ export const OrdersPage: React.FC = () => {
         <div className="bg-white border border-stone-200/90 rounded-2xl shadow-xs p-4 space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center gap-3">
             <div className="relative flex-1 min-w-[220px]">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400" />
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 dark:text-[#9B958C]" />
               <input
                 type="text"
                 placeholder="Search order #, customer, email, or event..."
                 value={searchTerm}
                 onChange={(e) => handleSearchChange(e.target.value)}
                 aria-label="Search orders"
-                className="w-full pl-10 pr-9 py-2 text-sm bg-stone-50/70 border border-stone-200 rounded-xl text-stone-900 placeholder:text-stone-400 focus:outline-none focus:bg-white focus:border-stone-900 transition-colors"
+                className="w-full pl-10 pr-9 py-2 text-sm bg-stone-50/70 dark:bg-[#12141A] border border-stone-200 dark:border-[#2A2F3D] rounded-xl text-stone-900 dark:text-[#F3F1EC] placeholder:text-stone-400 dark:placeholder:text-[#7D8596] focus:outline-none focus:bg-white dark:focus:bg-[#181B23] focus:border-stone-900 dark:focus:border-[#7C8499] transition-colors"
               />
               {searchTerm && (
                 <button
                   type="button"
                   onClick={() => handleSearchChange('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-stone-400 hover:text-stone-700"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded text-stone-400 hover:text-stone-700 dark:text-[#9B958C] dark:hover:text-[#F3F1EC]"
                   aria-label="Clear search input"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -383,7 +393,7 @@ export const OrdersPage: React.FC = () => {
                 <select
                   value={eventId}
                   onChange={(e) => handleEventChange(e.target.value)}
-                  className="appearance-none text-xs sm:text-sm font-medium text-stone-800 bg-white border border-stone-200 rounded-xl pl-3.5 pr-9 py-2 hover:border-stone-400 focus:outline-none focus:border-stone-900 transition-colors cursor-pointer max-w-[220px]"
+                  className="appearance-none text-xs sm:text-sm font-medium text-stone-800 dark:text-[#F3F1EC] bg-white dark:bg-[#12141A] border border-stone-200 dark:border-[#2A2F3D] rounded-xl pl-3.5 pr-9 py-2 hover:border-stone-400 dark:hover:border-[#49526B] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] transition-colors cursor-pointer max-w-[220px]"
                   aria-label="Filter orders by event"
                 >
                   <option value="">All Permitted Events</option>
@@ -393,7 +403,7 @@ export const OrdersPage: React.FC = () => {
                     </option>
                   ))}
                 </select>
-                <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 pointer-events-none" />
+                <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 dark:text-[#9B958C] pointer-events-none" />
               </div>
 
               <div className="relative">
@@ -402,7 +412,7 @@ export const OrdersPage: React.FC = () => {
                   onChange={(e) =>
                     handleStatusChange((e.target.value as OrderStatus) || undefined)
                   }
-                  className="appearance-none text-xs sm:text-sm font-medium text-stone-800 bg-white border border-stone-200 rounded-xl pl-3.5 pr-9 py-2 hover:border-stone-400 focus:outline-none focus:border-stone-900 transition-colors cursor-pointer"
+                  className="appearance-none text-xs sm:text-sm font-medium text-stone-800 dark:text-[#F3F1EC] bg-white dark:bg-[#12141A] border border-stone-200 dark:border-[#2A2F3D] rounded-xl pl-3.5 pr-9 py-2 hover:border-stone-400 dark:hover:border-[#49526B] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] transition-colors cursor-pointer"
                   aria-label="Filter orders by status"
                 >
                   <option value="">All Statuses</option>
@@ -412,14 +422,14 @@ export const OrdersPage: React.FC = () => {
                   <option value="CANCELLED">Cancelled</option>
                   <option value="EXPIRED">Expired</option>
                 </select>
-                <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 pointer-events-none" />
+                <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 dark:text-[#9B958C] pointer-events-none" />
               </div>
 
               <div className="relative">
                 <select
                   value={sortOption}
                   onChange={(e) => handleSortChange(e.target.value as SortOption)}
-                  className="appearance-none text-xs sm:text-sm font-medium text-stone-800 bg-white border border-stone-200 rounded-xl pl-3.5 pr-9 py-2 hover:border-stone-400 focus:outline-none focus:border-stone-900 transition-colors cursor-pointer"
+                  className="appearance-none text-xs sm:text-sm font-medium text-stone-800 dark:text-[#F3F1EC] bg-white dark:bg-[#12141A] border border-stone-200 dark:border-[#2A2F3D] rounded-xl pl-3.5 pr-9 py-2 hover:border-stone-400 dark:hover:border-[#49526B] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] transition-colors cursor-pointer"
                   aria-label="Sort orders"
                 >
                   <option value="created_desc">Newest First</option>
@@ -428,14 +438,14 @@ export const OrdersPage: React.FC = () => {
                   <option value="total_asc">Lowest Total</option>
                   <option value="order_asc">Order # (A–Z)</option>
                 </select>
-                <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 pointer-events-none" />
+                <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 dark:text-[#9B958C] pointer-events-none" />
               </div>
 
               {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:text-stone-900 hover:bg-stone-100 transition-colors"
+                  className="px-3 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:text-stone-900 hover:bg-stone-100 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors"
                 >
                   Clear filters
                 </button>
@@ -473,7 +483,7 @@ export const OrdersPage: React.FC = () => {
             <>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-sm">
-                  <thead className="bg-stone-50/90 border-b border-stone-200 text-[11px] font-mono uppercase tracking-wider text-stone-500">
+                  <thead className="bg-stone-50/90 dark:bg-[#191C24] border-b border-stone-200 dark:border-[#2A2F3D] text-[11px] font-mono uppercase tracking-wider text-stone-500 dark:text-[#9B958C]">
                     <tr>
                       <th className="px-5 py-3.5 font-semibold">Order</th>
                       <th className="px-4 py-3.5 font-semibold">Date</th>
@@ -504,7 +514,7 @@ export const OrdersPage: React.FC = () => {
                         <tr
                           key={order.id}
                           onClick={() => openOrderDetails(order)}
-                          className="hover:bg-stone-50/80 transition-colors cursor-pointer"
+                          className="hover:bg-stone-50/80 dark:hover:bg-[#1E222C] transition-colors cursor-pointer"
                         >
                           <td className="px-5 py-3.5 font-mono font-semibold text-stone-900 whitespace-nowrap">
                             #{order.orderNumber}
@@ -519,7 +529,21 @@ export const OrdersPage: React.FC = () => {
                             {order.ticketsCount}
                           </td>
                           <td className="px-4 py-3.5 font-mono font-semibold text-stone-900 whitespace-nowrap">
-                            {formatTotal(order.totalInCents, currency)}
+                            {(() => {
+                              const ticketSubtotal = getOrderTicketSubtotalInCents(order);
+                              if (ticketSubtotal === null) {
+                                return (
+                                  <span
+                                    className="text-stone-400 dark:text-[#7D8596]"
+                                    title="Ticket subtotal unavailable"
+                                    aria-label="Ticket subtotal unavailable"
+                                  >
+                                    —
+                                  </span>
+                                );
+                              }
+                              return formatTotal(ticketSubtotal, currency);
+                            })()}
                           </td>
                           <td className="px-4 py-3.5 text-xs whitespace-nowrap">
                             <span
@@ -536,9 +560,9 @@ export const OrdersPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => openOrderDetails(order)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-800 text-xs font-semibold transition-colors"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-[#2E3446] bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-800 dark:text-[#F3F1EC] text-xs font-semibold transition-colors"
                               >
-                                <Eye className="w-3.5 h-3.5 text-stone-500" />
+                                <Eye className="w-3.5 h-3.5 text-stone-500 dark:text-[#B8B2A8]" />
                                 View Order
                               </button>
                               {showRefundAction && (
@@ -548,7 +572,7 @@ export const OrdersPage: React.FC = () => {
                                     setDetailOrderId(null);
                                     setActiveRefundOrderId(order.id);
                                   }}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 bg-stone-900 hover:bg-black text-white text-xs font-semibold transition-colors"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-transparent bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-xs font-semibold transition-colors"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
                                   Manage Refund
@@ -564,11 +588,11 @@ export const OrdersPage: React.FC = () => {
               </div>
 
               {/* Pagination Footer */}
-              <div className="px-5 py-3.5 bg-stone-50/70 border-t border-stone-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-stone-600">
+              <div className="px-5 py-3.5 bg-stone-50/70 dark:bg-[#191C24] border-t border-stone-200/80 dark:border-[#2A2F3D] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-stone-600 dark:text-[#CBC6BC]">
                 <div>
-                  Showing <strong className="text-stone-900">{rangeStart}</strong>–
-                  <strong className="text-stone-900">{rangeEnd}</strong> of{' '}
-                  <strong className="text-stone-900">{totalOrders}</strong> orders
+                  Showing <strong className="text-stone-900 dark:text-[#F3F1EC]">{rangeStart}</strong>–
+                  <strong className="text-stone-900 dark:text-[#F3F1EC]">{rangeEnd}</strong> of{' '}
+                  <strong className="text-stone-900 dark:text-[#F3F1EC]">{totalOrders}</strong> orders
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -576,19 +600,19 @@ export const OrdersPage: React.FC = () => {
                     type="button"
                     disabled={currentPage <= 1}
                     onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 font-medium disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-[#2E3446] bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] font-medium disabled:opacity-40 disabled:pointer-events-none transition-colors"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                     Previous
                   </button>
-                  <span className="font-mono px-2 text-stone-700">
+                  <span className="font-mono px-2 text-stone-700 dark:text-[#CBC6BC]">
                     Page {currentPage} of {totalPages}
                   </span>
                   <button
                     type="button"
                     disabled={currentPage >= totalPages}
                     onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 font-medium disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 dark:border-[#2E3446] bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] font-medium disabled:opacity-40 disabled:pointer-events-none transition-colors"
                   >
                     Next
                     <ChevronRight className="w-3.5 h-3.5" />

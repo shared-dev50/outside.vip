@@ -10,6 +10,7 @@ import { EventCoverImage } from '../components/events/EventCoverImage';
 import { calculateCheckoutFeeBreakdown, calculateDisplayPriceFromGross } from '../lib/fees';
 import { getYouTubeEmbedUrl } from '../lib/youtube';
 import { validateAndNormalizePhone } from '../lib/phone';
+import { copyPublicEventUrl } from '../lib/socialSharing';
 import { 
   Calendar, 
   MapPin, 
@@ -51,6 +52,7 @@ export const EventDetailPage: React.FC = () => {
   const [marketingConsent, setMarketingConsent] = useState(false);
   const [isReserving, setIsReserving] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [shareFallbackUrl, setShareFallbackUrl] = useState<string | null>(null);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
@@ -139,6 +141,13 @@ export const EventDetailPage: React.FC = () => {
       .lookupOffer(offerTokenParam)
       .then((res) => {
         if (!isMounted) return;
+        if (res?.valid === false || !res?.offer) {
+          setOfferInfo(null);
+          setOfferSecondsRemaining(null);
+          setOfferError(res?.message || 'Waitlist offer is invalid or has expired.');
+          return;
+        }
+        setOfferError(null);
         setOfferInfo(res.offer);
         if (res.offer.customerName) setAttendeeName(res.offer.customerName);
         if (res.offer.customerEmail) setAttendeeEmail(res.offer.customerEmail);
@@ -250,25 +259,17 @@ export const EventDetailPage: React.FC = () => {
   };
 
   const handleShare = async () => {
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: event?.title || 'Outside.vip Event',
-          text: event?.tagline || `Get tickets for ${event?.title} on Outside.vip`,
-          url: window.location.href,
-        });
-        return;
-      } catch {
-            }
-    }
-
-    try {
-      await navigator.clipboard.writeText(window.location.href);
+    const targetSlug = event?.slug || slug || '';
+    const { url, copied } = await copyPublicEventUrl(targetSlug);
+    if (copied) {
+      setShareFallbackUrl(null);
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      alert('Event URL: ' + window.location.href);
+      return;
     }
+
+    setCopiedLink(false);
+    setShareFallbackUrl(url);
   };
 
   const handleVerifyPassword = async (e: React.FormEvent) => {
@@ -301,6 +302,11 @@ export const EventDetailPage: React.FC = () => {
   const handleProceedToCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setCheckoutError(null);
+
+    if (event?.isSoldOut) {
+      setCheckoutError('Tickets for this event are currently sold out.');
+      return;
+    }
 
     let hasError = false;
 
@@ -644,22 +650,33 @@ export const EventDetailPage: React.FC = () => {
           <span>Discover events</span>
         </Link>
 
-        <button
-          onClick={handleShare}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 text-gray-700 hover:text-black hover:bg-gray-50 transition-colors font-medium"
-        >
-          {copiedLink ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-green-600" />
-              <span className="text-green-700">Link copied</span>
-            </>
-          ) : (
-            <>
-              <Share2 className="w-3.5 h-3.5" />
-              <span>Share</span>
-            </>
+        <div className="flex flex-col items-end gap-1">
+          <button
+            type="button"
+            onClick={handleShare}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-gray-200 dark:border-[#2E3446] text-gray-700 dark:text-[#CBC6BC] hover:text-black dark:hover:text-[#F3F1EC] hover:bg-gray-50 dark:hover:bg-[#1F232D] transition-colors font-medium"
+          >
+            {copiedLink ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-green-600 dark:text-emerald-400" />
+                <span className="text-green-700 dark:text-emerald-400">Link copied</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share</span>
+              </>
+            )}
+          </button>
+          {shareFallbackUrl && (
+            <p
+              role="status"
+              className="text-[11px] font-mono text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-700/50 rounded px-2 py-1"
+            >
+              Clipboard unavailable. Copy link: {shareFallbackUrl}
+            </p>
           )}
-        </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
@@ -901,10 +918,33 @@ export const EventDetailPage: React.FC = () => {
           <div className="border border-gray-200 rounded-lg p-5 sm:p-6 space-y-5 sticky top-20 bg-white">
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
               <h2 className="font-bold text-lg text-gray-900">Tickets</h2>
-              <span className="text-xs text-gray-500">Official passes</span>
+              {event.isSoldOut ? (
+                <span className="px-2 py-0.5 rounded bg-black text-white font-mono font-bold text-[10px] uppercase tracking-wider">
+                  Sold Out
+                </span>
+              ) : (
+                <span className="text-xs text-gray-500">Official passes</span>
+              )}
             </div>
 
-            {offerInfo && (offerSecondsRemaining ?? 0) > 0 && (
+            {event.isSoldOut && (
+              <div
+                data-testid="event-sold-out-banner"
+                className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <div className="font-bold uppercase font-mono tracking-wider text-[11px]">
+                    Sold Out
+                  </div>
+                  <p className="leading-relaxed">
+                    Tickets for this event are sold out and are no longer available for purchase.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {offerInfo && !event.isSoldOut && (offerSecondsRemaining ?? 0) > 0 && (
               <div className="p-4 rounded-xl bg-amber-500/10 border-2 border-amber-500 text-stone-900 space-y-3 shadow-xs">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
@@ -981,6 +1021,7 @@ export const EventDetailPage: React.FC = () => {
                   const qty = selectedQuantities[tier.id] || 0;
                   const isSalesDisabled = Boolean(tier.salesDisabled) || tier.status === 'PAUSED';
                   const isSoldOut =
+                    Boolean(event.isSoldOut) ||
                     tier.status === 'SOLD_OUT' ||
                     (tier.remainingCapacity !== undefined && tier.remainingCapacity <= 0);
                   const now = new Date();
@@ -1128,7 +1169,8 @@ export const EventDetailPage: React.FC = () => {
               </div>
             )}
 
-            <form onSubmit={handleProceedToCheckout} className="space-y-3 pt-3 border-t border-gray-100 text-xs" noValidate>
+            {!event.isSoldOut && (
+              <form onSubmit={handleProceedToCheckout} className="space-y-3 pt-3 border-t border-gray-100 text-xs" noValidate>
               <div className="space-y-2">
                 <div>
                   <label htmlFor="attendee-name" className="font-semibold text-gray-900 block text-xs mb-1">
@@ -1272,7 +1314,8 @@ export const EventDetailPage: React.FC = () => {
                   <span>Continue to payment · {formatPrice(totalInCents, event.currency)}</span>
                 )}
               </button>
-            </form>
+              </form>
+            )}
 
             {checkoutError && (
               <div className="p-3 rounded-md bg-rose-50 border border-rose-200 text-rose-800 text-xs space-y-1">
@@ -1288,24 +1331,36 @@ export const EventDetailPage: React.FC = () => {
         <div className="flex items-center justify-between gap-4 max-w-md mx-auto">
           <div>
             <div className="text-[10px] text-gray-500">
-              {totalTickets > 0 ? `${totalTickets} ticket(s) selected` : 'Price'}
+              {event.isSoldOut
+                ? 'Availability'
+                : totalTickets > 0
+                ? `${totalTickets} ticket(s) selected`
+                : 'Price'}
             </div>
             <div className="text-sm font-bold text-gray-900">
-              {totalTickets > 0 ? formatPrice(totalInCents, event.currency) : `From ${formatPrice(event.minPriceInCents, event.currency)}`}
+              {event.isSoldOut
+                ? 'Sold Out'
+                : totalTickets > 0
+                ? formatPrice(totalInCents, event.currency)
+                : `From ${formatPrice(event.minPriceInCents, event.currency)}`}
             </div>
           </div>
 
           <button
             type="button"
+            disabled={Boolean(event.isSoldOut)}
             onClick={() => {
+              if (event.isSoldOut) return;
               const el = document.getElementById('tickets-panel');
               if (el) {
                 el.scrollIntoView({ behavior: 'smooth', block: 'center' });
               }
             }}
-            className="px-4 py-2 rounded-md bg-gray-900 text-white font-semibold text-xs hover:bg-black"
+            className="px-4 py-2 rounded-md bg-gray-900 text-white font-semibold text-xs hover:bg-black disabled:opacity-50 disabled:pointer-events-none"
           >
-            {totalTickets > 0
+            {event.isSoldOut
+              ? 'Sold Out'
+              : totalTickets > 0
               ? isFreeCheckout
                 ? 'Register · Free'
                 : `Continue · ${formatPrice(totalInCents, event.currency)}`

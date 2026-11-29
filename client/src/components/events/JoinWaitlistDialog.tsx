@@ -98,7 +98,7 @@ export const JoinWaitlistDialog: React.FC<JoinWaitlistDialogProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition-colors"
+            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>

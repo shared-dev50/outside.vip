@@ -145,7 +145,7 @@ export const StripeOnboardingGateModal: React.FC<StripeOnboardingGateModalProps>
             onClick={onClose}
             disabled={isBusy}
             aria-label="Close dialog"
-            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-200/60 transition-colors disabled:opacity-40"
+            className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-200/60 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -200,7 +200,7 @@ export const StripeOnboardingGateModal: React.FC<StripeOnboardingGateModalProps>
                 value={selectedCountry}
                 onChange={(e) => onCountryChange(e.target.value.toUpperCase())}
                 disabled={isBusy}
-                className="w-full px-3 py-2 rounded-lg bg-white border border-stone-300 text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900 disabled:bg-stone-100 cursor-pointer"
+                className="w-full px-3 py-2 rounded-lg bg-white dark:bg-[#12141A] border border-stone-300 dark:border-[#3A4154] text-xs font-mono text-stone-900 dark:text-[#F3F1EC] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] disabled:bg-stone-100 dark:disabled:bg-[#1C1F28] cursor-pointer"
               >
                 {countryOptions.map((c) => (
                   <option key={c.code} value={c.code}>

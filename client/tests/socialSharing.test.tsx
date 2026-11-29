@@ -1,12 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import {
+  buildPublicEventPath,
+  buildPublicEventUrl,
   buildPromotionalShareUrl,
   getPlatformShareDetails,
   SocialPlatform,
   copyTextToClipboard,
+  copyPublicEventUrl,
 } from '../src/lib/socialSharing';
 import { SocialShareModal } from '../src/components/promotions/SocialShareModal';
+import { EventCard } from '../src/components/events/EventCard';
+import { MemoryRouter } from 'react-router-dom';
+import { Event } from '../src/types';
 
 describe('Outside.vip — Stage 5 Implementation 2: Social Sharing & Promotional URLs', () => {
   const mockEvent = {
@@ -344,6 +350,86 @@ describe('Outside.vip — Stage 5 Implementation 2: Social Sharing & Promotional
       const result = await copyTextToClipboard('https://outside.vip/r/test');
       // Should not throw an unhandled rejection
       expect(typeof result).toBe('boolean');
+    });
+  });
+
+  // =========================================================================
+  // 5. Canonical Public Event Sharing (Discover Cards & Event Details)
+  // =========================================================================
+  describe('5. Canonical Public Event Sharing', () => {
+    it('builds the canonical /events/:slug path and public URL without tracking, redirect, dashboard, or API paths', () => {
+      expect(buildPublicEventPath('neon-nights-fest')).toBe('/events/neon-nights-fest');
+
+      const publicUrl = buildPublicEventUrl(' neon-nights-fest ', 'https://outside.vip/');
+      expect(publicUrl).toBe('https://outside.vip/events/neon-nights-fest');
+      expect(publicUrl).not.toContain('/api/');
+      expect(publicUrl).not.toContain('/organizer');
+      expect(publicUrl).not.toContain('/r/');
+      expect(publicUrl).not.toContain('utm_');
+    });
+
+    it('copyPublicEventUrl copies canonical event URL to clipboard and reports clipboard failure gracefully', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal('window', { location: { origin: 'https://outside.vip' } });
+      vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+      try {
+        const okResult = await copyPublicEventUrl('neon-nights-fest');
+        expect(okResult).toEqual({
+          url: 'https://outside.vip/events/neon-nights-fest',
+          copied: true,
+        });
+        expect(writeText).toHaveBeenCalledWith('https://outside.vip/events/neon-nights-fest');
+
+        writeText.mockRejectedValueOnce(new Error('Clipboard permission denied'));
+        const failResult = await copyPublicEventUrl('neon-nights-fest');
+        expect(failResult).toEqual({
+          url: 'https://outside.vip/events/neon-nights-fest',
+          copied: false,
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('renders a copy-only Share button on Discover EventCard without external social URLs or modals', () => {
+      const discoverEvent: Event = {
+        id: 'evt-disc-1',
+        organizerId: 'org-disc-1',
+        slug: 'neon-nights-fest',
+        title: 'Neon Nights Festival',
+        description: 'Open-air sound',
+        category: 'MUSIC',
+        coverImageUrl: 'https://example.com/poster.jpg',
+        venueName: 'The Alchemist',
+        venueAddress: 'Parklands',
+        city: 'Nairobi',
+        country: 'Kenya',
+        startAt: '2026-12-15T18:00:00Z',
+        endAt: '2026-12-16T02:00:00Z',
+        timezone: 'Africa/Nairobi',
+        status: 'PUBLISHED',
+        currency: 'USD',
+        minPriceInCents: 2500,
+        isFeatured: false,
+        organizer: {
+          id: 'org-disc-1',
+          name: 'Sol Collective',
+        },
+        ticketTiers: [],
+      };
+
+      const html = renderToString(
+        <MemoryRouter>
+          <EventCard event={discoverEvent} aspectRatio="4/5" />
+        </MemoryRouter>
+      );
+
+      expect(html).toContain('aria-label="Copy link for Neon Nights Festival"');
+      expect(html).toContain('Share');
+      expect(html).not.toContain('twitter.com/intent');
+      expect(html).not.toContain('facebook.com/sharer');
+      expect(html).not.toContain('wa.me');
     });
   });
 });

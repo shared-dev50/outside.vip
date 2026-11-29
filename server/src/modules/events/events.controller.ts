@@ -4,6 +4,7 @@ import { prisma } from '../../db/prisma.js';
 import {
   isTicketTierSalesDisabled,
 } from '../../utils/ticketTierState.js';
+import { computeEffectiveSoldOut } from '../../utils/eventSoldOut.js';
 import { listEventsQuerySchema, verifyEventPasswordSchema } from './events.schema.js';
 import { NotFoundError, UnauthorizedError } from '../../utils/errors.js';
 import {
@@ -164,9 +165,15 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
       prisma.event.count({ where }),
     ]);
 
-    // Enhance events with lowest display price and availability status, ensuring passwordHash is stripped
+    // Enhance events with lowest display price and availability status, ensuring passwordHash and internal override metadata are stripped
     let enhancedEvents = events.map((event) => {
-      const { passwordHash: _, ...eventWithoutHash } = event;
+      const {
+        passwordHash: _,
+        isManuallySoldOut: _manualSoldOut,
+        manuallySoldOutAt: _manualSoldOutAt,
+        manuallySoldOutByUserId: _manualSoldOutByUserId,
+        ...eventWithoutHash
+      } = event;
       const tiersWithDisplay = event.ticketTiers.map((t) => ({
         ...t,
         isHidden: false,
@@ -185,11 +192,10 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
           : 0;
 
       const currency = event.ticketTiers[0]?.currency || 'USD';
-      const isSoldOut =
-        tiersWithDisplay.length > 0 &&
-        tiersWithDisplay.every(
-          (t) => t.status === 'SOLD_OUT' || t.soldQuantity >= t.totalCapacity
-        );
+      const isSoldOut = computeEffectiveSoldOut({
+        isManuallySoldOut: event.isManuallySoldOut,
+        ticketTiers: tiersWithDisplay,
+      });
 
       return {
         ...eventWithoutHash,
@@ -378,8 +384,10 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
 
     // Calculate available remaining tickets per tier and all-in display prices
     const now = new Date();
+    const isManuallySoldOut = Boolean(event.isManuallySoldOut);
     const tiersWithAvailability = event.ticketTiers.map((tier) => {
-      const remaining = Math.max(0, tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity);
+      const rawRemaining = Math.max(0, tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity);
+      const remaining = isManuallySoldOut ? 0 : rawRemaining;
       const displayPriceInCents = calculateDisplayPriceFromGross(tier.priceInCents);
       const isSalesPending = Boolean(tier.salesStartAt && new Date(tier.salesStartAt) > now);
       const isSalesEnded = Boolean(tier.salesEndAt && new Date(tier.salesEndAt) < now);
@@ -395,12 +403,18 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
         isSalesPending,
         isSalesEnded,
         isAvailable:
+          !isManuallySoldOut &&
           !salesDisabled &&
           tier.status === 'ACTIVE' &&
           remaining > 0 &&
           !isSalesPending &&
           !isSalesEnded,
       };
+    });
+
+    const isSoldOut = computeEffectiveSoldOut({
+      isManuallySoldOut,
+      ticketTiers: event.ticketTiers,
     });
 
     const activePriceTiers = tiersWithAvailability.filter((t) => !t.salesDisabled);
@@ -425,7 +439,13 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       });
     }
 
-    const { passwordHash: _, ...eventWithoutHash } = event;
+    const {
+      passwordHash: _,
+      isManuallySoldOut: _manualSoldOut,
+      manuallySoldOutAt: _manualSoldOutAt,
+      manuallySoldOutByUserId: _manualSoldOutByUserId,
+      ...eventWithoutHash
+    } = event;
 
     res.json({
       success: true,
@@ -433,6 +453,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
         event: {
           ...eventWithoutHash,
           minPriceInCents,
+          isSoldOut,
           isLocked: false,
           hasAccess: true,
           guestCount,
@@ -526,6 +547,8 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
           select: {
             priceInCents: true,
             currency: true,
+            totalCapacity: true,
+            soldQuantity: true,
             status: true,
             isHidden: true,
             salesDisabled: true,
@@ -535,7 +558,13 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
     });
 
     const enhanced = events.map((e) => {
-      const { passwordHash: _, ...clean } = e;
+      const {
+        passwordHash: _,
+        isManuallySoldOut: _manualSoldOut,
+        manuallySoldOutAt: _manualSoldOutAt,
+        manuallySoldOutByUserId: _manualSoldOutByUserId,
+        ...clean
+      } = e;
       const tiersWithDisplay = clean.ticketTiers.map((t) => ({
         ...t,
         isHidden: false,
@@ -546,11 +575,16 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
       const activePriceTiers = tiersWithDisplay.filter((t) => !t.salesDisabled);
       const priceSourceTiers =
         activePriceTiers.length > 0 ? activePriceTiers : tiersWithDisplay;
+      const isSoldOut = computeEffectiveSoldOut({
+        isManuallySoldOut: e.isManuallySoldOut,
+        ticketTiers: tiersWithDisplay,
+      });
       return {
         ...clean,
         ticketTiers: tiersWithDisplay,
         minPriceInCents: priceSourceTiers.length > 0 ? Math.min(...priceSourceTiers.map((t) => t.displayPriceInCents)) : 0,
         currency: clean.ticketTiers[0]?.currency || 'USD',
+        isSoldOut,
       };
     });
 

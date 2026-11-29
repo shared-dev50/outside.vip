@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import request from 'supertest';
 import { nanoid } from 'nanoid';
+import sharp from 'sharp';
 import { app } from '../app.js';
 import { prisma } from '../db/prisma.js';
 import { EventStatus, OrderStatus, TicketStatus, Role } from '@prisma/client';
@@ -12,6 +13,7 @@ import {
   isSafeRemoteImageUrl,
   isPdfCompatibleImageBuffer,
   ensurePdfCompatibleImageBuffer,
+  computePdfCoverImageLayout,
 } from '../modules/orders/ticketPdf.service.js';
 
 describe('Outside.vip Ticket PDF Generation & QR Credential Validation', () => {
@@ -587,5 +589,161 @@ describe('Outside.vip Ticket PDF Generation & QR Credential Validation', () => {
         expect(pdfBuffer.slice(0, 5).toString('ascii')).toBe('%PDF-');
       });
     });
+  });
+});
+
+describe('Ticket PDF Cover Orientation Preservation (Self-Contained)', () => {
+  const sampleOrderFixture = {
+    orderNumber: 'OUT-PDF-ORIENT-1',
+    createdAt: new Date('2026-11-29T12:00:00Z'),
+    customerName: 'Samira Hassan',
+    customerEmail: 'samira@outside.vip',
+    event: {
+      title: 'Nairobi Rooftop Sessions',
+      status: EventStatus.PUBLISHED,
+      tagline: 'Sunset to late night',
+      description: 'Live electronic music.',
+      category: 'MUSIC',
+      coverImageUrl: null as string | null,
+      venueName: 'Kapsabet Terrace',
+      venueAddress: 'Westlands',
+      city: 'Nairobi',
+      country: 'Kenya',
+      startAt: new Date('2026-12-20T18:00:00Z'),
+      endAt: new Date('2026-12-21T02:00:00Z'),
+      timezone: 'Africa/Nairobi',
+      ageRestriction: '21+',
+      organizer: {
+        name: 'Sol Collective',
+        organizer: { displayName: 'Sol Collective' },
+      },
+    },
+    tickets: [
+      {
+        id: 'tkt-orient-1',
+        ticketToken: 'tkt_sec_orient_test_token_123456',
+        status: TicketStatus.ISSUED,
+        attendeeName: 'Samira Hassan',
+        attendeeEmail: 'samira@outside.vip',
+        ticketTier: {
+          id: 'tier-orient-1',
+          name: 'General Admission',
+          description: 'Standard entry',
+          priceInCents: 2500,
+          currency: 'USD',
+        },
+      },
+    ],
+  };
+
+  it('computes proportional PDF dimensions preserving portrait, landscape, and square orientations without cropping', () => {
+    const portrait4x5 = computePdfCoverImageLayout(800, 1000);
+    expect(portrait4x5.orientation).toBe('portrait');
+    expect(portrait4x5.height).toBeGreaterThan(portrait4x5.width);
+    expect(portrait4x5.width / portrait4x5.height).toBeCloseTo(4 / 5, 2);
+
+    const landscape16x9 = computePdfCoverImageLayout(1600, 900);
+    expect(landscape16x9.orientation).toBe('landscape');
+    expect(landscape16x9.width).toBeGreaterThan(landscape16x9.height);
+    expect(landscape16x9.width / landscape16x9.height).toBeCloseTo(16 / 9, 2);
+
+    const ultraWide = computePdfCoverImageLayout(2100, 900);
+    expect(ultraWide.orientation).toBe('landscape');
+    expect(ultraWide.width).toBeCloseTo(531.28, 2);
+    expect(ultraWide.width / ultraWide.height).toBeCloseTo(2100 / 900, 2);
+
+    const square = computePdfCoverImageLayout(1000, 1000);
+    expect(square.orientation).toBe('square');
+    expect(square.width).toBeCloseTo(square.height, 2);
+  });
+
+  it('normalizes EXIF-rotated JPEGs so portrait photos stay upright in PDFs', async () => {
+    const rawRotatedLandscape = await sharp({
+      create: {
+        width: 400,
+        height: 300,
+        channels: 3,
+        background: { r: 24, g: 24, b: 27 },
+      },
+    })
+      .withMetadata({ orientation: 6 })
+      .jpeg()
+      .toBuffer();
+
+    const normalized = await ensurePdfCompatibleImageBuffer(rawRotatedLandscape);
+    expect(normalized).toBeTruthy();
+
+    const meta = await sharp(normalized!).metadata();
+    expect(meta.width).toBe(300);
+    expect(meta.height).toBe(400);
+  });
+
+  it('renders portrait WebP, landscape PNG, and square JPEG Cloudinary covers cleanly into valid PDFs', async () => {
+    const portraitWebp = await sharp({
+      create: { width: 800, height: 1000, channels: 3, background: { r: 30, g: 41, b: 59 } },
+    })
+      .webp()
+      .toBuffer();
+
+    const landscapePng = await sharp({
+      create: { width: 1200, height: 675, channels: 3, background: { r: 17, g: 24, b: 39 } },
+    })
+      .png()
+      .toBuffer();
+
+    const squareJpeg = await sharp({
+      create: { width: 800, height: 800, channels: 3, background: { r: 50, g: 50, b: 60 } },
+    })
+      .jpeg()
+      .toBuffer();
+
+    const originalFetch = globalThis.fetch;
+    const cases: Array<{ name: string; url: string; body: Buffer; contentType: string }> = [
+      {
+        name: 'portrait-webp',
+        url: 'https://res.cloudinary.com/outside-vip/image/upload/v1/portrait-cover.webp',
+        body: portraitWebp,
+        contentType: 'image/webp',
+      },
+      {
+        name: 'landscape-png',
+        url: 'https://res.cloudinary.com/outside-vip/image/upload/v1/landscape-cover.png',
+        body: landscapePng,
+        contentType: 'image/png',
+      },
+      {
+        name: 'square-jpeg',
+        url: 'https://res.cloudinary.com/outside-vip/image/upload/v1/square-cover.jpg',
+        body: squareJpeg,
+        contentType: 'image/jpeg',
+      },
+    ];
+
+    for (const testCase of cases) {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (url: any) => {
+        if (typeof url === 'string' && url.includes('cloudinary.com')) {
+          return {
+            ok: true,
+            headers: new Headers({ 'content-type': testCase.contentType }),
+            arrayBuffer: async () =>
+              testCase.body.buffer.slice(
+                testCase.body.byteOffset,
+                testCase.body.byteOffset + testCase.body.byteLength
+              ),
+          } as any;
+        }
+        return originalFetch(url);
+      });
+
+      const pdfBuffer = await generateTicketsPdf({
+        ...sampleOrderFixture,
+        event: { ...sampleOrderFixture.event, coverImageUrl: testCase.url },
+      });
+
+      expect(pdfBuffer, testCase.name).toBeInstanceOf(Buffer);
+      expect(pdfBuffer.length).toBeGreaterThan(1000);
+      expect(pdfBuffer.slice(0, 5).toString('ascii')).toBe('%PDF-');
+      fetchSpy.mockRestore();
+    }
   });
 });

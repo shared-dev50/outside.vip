@@ -188,9 +188,51 @@ export interface ProcessWaitlistResult {
 export async function processWaitlistForTier(
   ticketTierId: string
 ): Promise<ProcessWaitlistResult> {
+  // Resolve parent eventId before starting the transaction so we can acquire locks in
+  // canonical order: Event (FOR SHARE) -> TicketTier (FOR UPDATE).
+  // Never rely on any mutable status/flag read outside the transaction lock.
+  const tierRef = await prisma.ticketTier.findUnique({
+    where: { id: ticketTierId },
+    select: { eventId: true },
+  });
+
+  if (!tierRef) {
+    return { ticketTierId, offersCreated: 0, availableRemaining: 0 };
+  }
+
   const txResult = await prisma.$transaction(
     async (tx) => {
-      // Lock TicketTier row before computing available capacity or creating offers
+      // Canonical Lock Step 1: Lock parent Event with FOR SHARE before TicketTier FOR UPDATE.
+      // Serializes cleanly against setEventManualSoldOut and executeEventCancellationInTx
+      // (both acquire Event FOR UPDATE) and matches checkout.service.ts lock ordering.
+      const lockedEvents = await tx.$queryRaw<
+        Array<{
+          id: string;
+          title: string;
+          slug: string;
+          status: EventStatus;
+          endAt: Date;
+          isManuallySoldOut: boolean;
+        }>
+      >`
+        SELECT id, title, slug, status, "endAt", "isManuallySoldOut"
+        FROM "Event"
+        WHERE id = ${tierRef.eventId}
+        FOR SHARE
+      `;
+
+      const event = lockedEvents[0];
+      const txNow = new Date();
+      if (
+        !event ||
+        event.status !== EventStatus.PUBLISHED ||
+        event.endAt < txNow ||
+        event.isManuallySoldOut
+      ) {
+        return { ticketTierId, offersCreated: 0, availableRemaining: 0, createdOffersList: [] };
+      }
+
+      // Canonical Lock Step 2: Lock TicketTier row before computing available capacity or creating offers
       const lockedTiers = await tx.$queryRaw<
         Array<{
           id: string;
@@ -224,27 +266,9 @@ export async function processWaitlistForTier(
       `;
 
       const tier = lockedTiers[0];
-      if (!tier) {
-        return { ticketTierId, offersCreated: 0, availableRemaining: 0, createdOffersList: [] };
-      }
-
-      // Re-read parent event state inside the transaction after acquiring the tier lock
-      const event = await tx.event.findUnique({
-        where: { id: tier.eventId },
-        select: {
-          id: true,
-          title: true,
-          slug: true,
-          status: true,
-          endAt: true,
-        },
-      });
-
-      const txNow = new Date();
       if (
-        !event ||
-        event.status !== EventStatus.PUBLISHED ||
-        event.endAt < txNow ||
+        !tier ||
+        tier.eventId !== event.id ||
         !tier.waitlistEnabled ||
         isTicketTierHidden(tier) ||
         isTicketTierSalesDisabled(tier) ||
@@ -445,6 +469,7 @@ export async function lookupWaitlistOffer(rawToken: string) {
           city: true,
           coverImageUrl: true,
           status: true,
+          isManuallySoldOut: true,
         },
       },
       order: {
@@ -460,6 +485,9 @@ export async function lookupWaitlistOffer(rawToken: string) {
   if (!offer) {
     throw new NotFoundError('Waitlist offer not found or invalid token');
   }
+
+  // Never expose internal manual-sellout metadata in public offer responses
+  const { isManuallySoldOut: isEventManuallySoldOut, ...publicEvent } = offer.event;
 
   const now = new Date();
 
@@ -555,7 +583,7 @@ export async function lookupWaitlistOffer(rawToken: string) {
         status: WaitlistOfferStatus.EXPIRED,
         message:
           'This waitlist offer has expired. The tickets have been released to the next eligible person in line.',
-        event: offer.event,
+        event: publicEvent,
       };
     }
   }
@@ -569,7 +597,32 @@ export async function lookupWaitlistOffer(rawToken: string) {
         offer.status === WaitlistOfferStatus.ACCEPTED
           ? 'This waitlist offer has already been claimed and purchased.'
           : 'This waitlist offer is no longer valid.',
-      event: offer.event,
+      event: publicEvent,
+    };
+  }
+
+  // While sales are closed (event manually sold out or not PUBLISHED), keep unexpired offers non-destructive
+  // (reservedQuantity remains intact until natural expiry/decline) so reopening restores usability without duplicates.
+  if (offer.event.status !== EventStatus.PUBLISHED) {
+    return {
+      valid: false,
+      expired: false,
+      status: offer.status,
+      message:
+        offer.event.status === EventStatus.CANCELLED
+          ? 'This event has been cancelled and waitlist offers are no longer valid.'
+          : 'Ticket sales for this event are currently unavailable.',
+      event: publicEvent,
+    };
+  }
+
+  if (isEventManuallySoldOut) {
+    return {
+      valid: false,
+      expired: false,
+      status: offer.status,
+      message: 'Tickets for this event are currently sold out.',
+      event: publicEvent,
     };
   }
 
@@ -579,7 +632,7 @@ export async function lookupWaitlistOffer(rawToken: string) {
       expired: false,
       status: offer.status,
       message: 'Sales for this ticket are currently unavailable.',
-      event: offer.event,
+      event: publicEvent,
     };
   }
 
@@ -608,7 +661,7 @@ export async function lookupWaitlistOffer(rawToken: string) {
       customerEmail: offer.entry.customerEmail,
       status: offer.status,
       ticketTier: offer.ticketTier,
-      event: offer.event,
+      event: publicEvent,
     },
   };
 }

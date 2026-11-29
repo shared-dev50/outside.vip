@@ -219,7 +219,7 @@ export const createEventSchema = z
     hideGuestCount: z.boolean().default(false),
     isPasswordProtected: z.boolean().default(false),
     password: z.string().min(4, 'Password must be at least 4 characters').max(100).optional().nullable(),
-    galleryImages: z.array(galleryImageInputSchema).max(15, 'Maximum 15 gallery images allowed').default([]),
+    galleryImages: z.array(galleryImageInputSchema).max(10, 'Maximum 10 gallery images allowed').default([]),
     features: z.array(eventFeatureInputSchema).max(30, 'Maximum 30 features allowed').default([]),
   })
   .superRefine((data, ctx) => {
@@ -280,7 +280,7 @@ export const updateEventSchema = z.object({
   hideGuestCount: z.boolean().optional(),
   isPasswordProtected: z.boolean().optional(),
   password: z.string().min(4, 'Password must be at least 4 characters').max(100).optional().nullable(),
-  galleryImages: z.array(galleryImageInputSchema).max(15).optional(),
+  galleryImages: z.array(galleryImageInputSchema).max(10, 'Maximum 10 gallery images allowed').optional(),
   features: z.array(eventFeatureInputSchema).max(30).optional(),
 });
 
@@ -387,5 +387,9 @@ export const organizerOrdersQuerySchema = z.object({
 
 export type OrganizerOrdersQuery = z.infer<typeof organizerOrdersQuerySchema>;
 
+export const manualSoldOutBodySchema = z.object({
+  isManuallySoldOut: z.boolean(),
+});
 
+export type ManualSoldOutBodyInput = z.infer<typeof manualSoldOutBodySchema>;
 

@@ -131,24 +131,24 @@ export const EmailVerificationGate: React.FC<EmailVerificationGateProps> = ({
           </button>
         </form>
 
-        <div className="mt-5 pt-5 border-t border-stone-200 flex items-center justify-between text-xs text-stone-500">
+        <div className="mt-5 pt-5 border-t border-stone-200 dark:border-[#2A2F3D] flex items-center justify-between text-xs text-stone-500 dark:text-[#9B958C]">
           <span>Code expires in 10 minutes</span>
           <button
             type="button"
             onClick={handleResend}
             disabled={cooldown > 0 || isResending}
-            className="inline-flex items-center gap-1.5 text-stone-900 font-semibold hover:underline disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-stone-800 hover:text-stone-900 hover:bg-stone-100/80 dark:text-[#F3F1EC] dark:hover:text-white dark:hover:bg-[#242834] font-semibold transition-colors disabled:opacity-45 disabled:pointer-events-none focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC]"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
             {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend Code'}
           </button>
         </div>
 
-        <div className="mt-4 pt-3 border-t border-stone-100 flex justify-center">
+        <div className="mt-4 pt-3 border-t border-stone-100 dark:border-[#232734] flex justify-center">
           <button
             type="button"
             onClick={logout}
-            className="inline-flex items-center gap-1.5 text-[11px] text-stone-500 hover:text-stone-900 transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] text-stone-500 hover:text-stone-900 hover:bg-stone-100/80 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC]"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Sign out or use a different email</span>

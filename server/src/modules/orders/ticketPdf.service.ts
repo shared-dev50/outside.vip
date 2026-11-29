@@ -225,26 +225,94 @@ export function isPdfCompatibleImageBuffer(buf: Buffer): boolean {
 }
 
 /**
- * Ensures an image buffer is in a format PDFKit can render (JPEG or PNG).
- * If the buffer is already JPEG or PNG, returns it as-is.
- * If WebP, AVIF, TIFF, or other image format, transcodes to JPEG using sharp.
+ * Ensures an image buffer is in a format PDFKit can render (JPEG or PNG) and bakes in EXIF orientation
+ * so PDFKit places rotated uploads in their true natural orientation.
  */
 export async function ensurePdfCompatibleImageBuffer(buf: Buffer): Promise<Buffer | null> {
-  if (isPdfCompatibleImageBuffer(buf)) {
-    return buf;
-  }
+  const isNativePdfFormat = isPdfCompatibleImageBuffer(buf);
 
   try {
-    const transcoded = await sharp(buf)
-      .jpeg({ quality: 90, progressive: false })
-      .toBuffer();
+    const metadata = await sharp(buf).metadata();
+    const needsExifRotation = Boolean(metadata.orientation && metadata.orientation >= 2);
 
-    if (isPdfCompatibleImageBuffer(transcoded)) {
-      return transcoded;
+    if (isNativePdfFormat && !needsExifRotation) {
+      return buf;
     }
-    return null;
+
+    const pipeline = sharp(buf).rotate();
+    const encoded =
+      metadata.format === 'png' && !needsExifRotation
+        ? await pipeline.png().toBuffer()
+        : await pipeline.jpeg({ quality: 90, progressive: false }).toBuffer();
+
+    if (isPdfCompatibleImageBuffer(encoded)) {
+      return encoded;
+    }
+    return isNativePdfFormat ? buf : null;
   } catch {
-    return null;
+    return isNativePdfFormat ? buf : null;
+  }
+}
+
+export type PdfCoverImageOrientation = 'portrait' | 'landscape' | 'square';
+
+export interface PdfCoverImageLayout {
+  width: number;
+  height: number;
+  orientation: PdfCoverImageOrientation;
+}
+
+/**
+ * Computes rendered PDF cover dimensions preserving the image's natural orientation and aspect ratio
+ * without stretching or cropping.
+ */
+export function computePdfCoverImageLayout(
+  imageWidth: number,
+  imageHeight: number,
+  maxWidth = 531.28,
+  maxHeight = 250
+): PdfCoverImageLayout {
+  if (
+    !Number.isFinite(imageWidth) ||
+    !Number.isFinite(imageHeight) ||
+    imageWidth <= 0 ||
+    imageHeight <= 0
+  ) {
+    return { width: maxWidth, height: 190, orientation: 'landscape' };
+  }
+
+  const scale = Math.min(maxWidth / imageWidth, maxHeight / imageHeight);
+  const width = Math.round(imageWidth * scale * 100) / 100;
+  const height = Math.round(imageHeight * scale * 100) / 100;
+  const ratioDiff = Math.abs(imageWidth - imageHeight) / Math.max(imageWidth, imageHeight);
+
+  let orientation: PdfCoverImageOrientation;
+  if (ratioDiff <= 0.01) {
+    orientation = 'square';
+  } else if (imageHeight > imageWidth) {
+    orientation = 'portrait';
+  } else {
+    orientation = 'landscape';
+  }
+
+  return { width, height, orientation };
+}
+
+async function resolvePdfCoverImageLayout(
+  buf: Buffer,
+  maxWidth: number,
+  maxHeight = 250
+): Promise<PdfCoverImageLayout> {
+  try {
+    const meta = await sharp(buf).metadata();
+    const rawW = meta.width ?? 0;
+    const rawH = meta.height ?? 0;
+    const swapsAxes = Boolean(meta.orientation && meta.orientation >= 5 && meta.orientation <= 8);
+    const width = swapsAxes ? rawH : rawW;
+    const height = swapsAxes ? rawW : rawH;
+    return computePdfCoverImageLayout(width, height, maxWidth, maxHeight);
+  } catch {
+    return computePdfCoverImageLayout(0, 0, maxWidth, maxHeight);
   }
 }
 
@@ -341,6 +409,9 @@ export async function generateTicketsPdf(
       const leftMargin = 32;
       const rightMargin = 595.28 - 32;
       const contentWidth = 531.28;
+      const coverImageLayout = coverImageBuffer
+        ? await resolvePdfCoverImageLayout(coverImageBuffer, contentWidth)
+        : null;
       const totalTickets = order.tickets.length;
 
       for (let i = 0; i < ticketsToRender.length; i++) {
@@ -354,29 +425,39 @@ export async function generateTicketsPdf(
 
         let currentY = 32;
 
-        const bannerHeight = 190;
-        if (coverImageBuffer) {
+        let renderedCover = false;
+        let usedBannerHeight = coverImageLayout ? coverImageLayout.height : 190;
+
+        if (coverImageBuffer && coverImageLayout) {
+          const imageX = leftMargin + (contentWidth - coverImageLayout.width) / 2;
           doc.save();
-          doc.roundedRect(leftMargin, currentY, contentWidth, bannerHeight, 8).clip();
+          doc.roundedRect(imageX, currentY, coverImageLayout.width, coverImageLayout.height, 8).clip();
           try {
-            doc.image(coverImageBuffer, leftMargin, currentY, {
-              width: contentWidth,
-              height: bannerHeight,
-              cover: [contentWidth, bannerHeight],
+            doc.image(coverImageBuffer, imageX, currentY, {
+              fit: [coverImageLayout.width, coverImageLayout.height],
               align: 'center',
               valign: 'center',
             });
+            renderedCover = true;
           } catch {
-            doc.roundedRect(leftMargin, currentY, contentWidth, bannerHeight, 8).fill('#111827');
-            doc.fillColor('#FAF8F5').fontSize(20).font('Helvetica-Bold')
-               .text(order.event.title, leftMargin + 20, currentY + 70, { width: contentWidth - 40, align: 'center' });
-            doc.fillColor('#9CA3AF').fontSize(9).font('Helvetica')
-               .text(`${(order.event.category || 'EVENT').toUpperCase()} · OUTSIDE.VIP`, leftMargin + 20, currentY + 105, { width: contentWidth - 40, align: 'center' });
+            renderedCover = false;
           }
           doc.restore();
-        } else {
+
+          if (renderedCover) {
+            doc.save();
+            doc.roundedRect(imageX, currentY, coverImageLayout.width, coverImageLayout.height, 8)
+               .strokeColor('#E5E7EB')
+               .lineWidth(0.75)
+               .stroke();
+            doc.restore();
+          }
+        }
+
+        if (!renderedCover) {
+          usedBannerHeight = 190;
           doc.save();
-          doc.roundedRect(leftMargin, currentY, contentWidth, bannerHeight, 8).fill('#111827');
+          doc.roundedRect(leftMargin, currentY, contentWidth, usedBannerHeight, 8).fill('#111827');
           doc.fillColor('#FAF8F5').fontSize(20).font('Helvetica-Bold')
              .text(order.event.title, leftMargin + 20, currentY + 70, { width: contentWidth - 40, align: 'center' });
           doc.fillColor('#9CA3AF').fontSize(9).font('Helvetica')
@@ -384,7 +465,7 @@ export async function generateTicketsPdf(
           doc.restore();
         }
 
-        currentY += bannerHeight + 14;
+        currentY += usedBannerHeight + 14;
 
         const headerTopY = currentY;
         const col1Width = 285;

@@ -397,7 +397,7 @@ export const ScannerGuard: React.FC<ScannerGuardProps> = ({
                     setOtpError(null);
                     setInfoMessage(null);
                   }}
-                  className="text-xs font-mono text-stone-500 hover:text-stone-900 inline-flex items-center gap-1"
+                  className="text-xs font-mono text-stone-500 hover:text-stone-900 hover:bg-stone-100/80 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] px-2 py-1 rounded-lg transition-colors inline-flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC]"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Change email
@@ -406,7 +406,7 @@ export const ScannerGuard: React.FC<ScannerGuardProps> = ({
                   type="button"
                   onClick={() => handleRequestOtp()}
                   disabled={cooldownSeconds > 0 || isSendingOtp}
-                  className="text-xs font-mono text-stone-600 hover:text-stone-900 disabled:opacity-50 inline-flex items-center gap-1.5"
+                  className="text-xs font-mono text-stone-600 hover:text-stone-900 hover:bg-stone-100/80 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] px-2.5 py-1 rounded-lg transition-colors disabled:opacity-45 disabled:pointer-events-none inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC]"
                 >
                   <RotateCw className="w-3.5 h-3.5" />
                   {cooldownSeconds > 0 ? `Resend in ${cooldownSeconds}s` : 'Resend code'}
@@ -415,10 +415,10 @@ export const ScannerGuard: React.FC<ScannerGuardProps> = ({
             </form>
           )}
 
-          <div className="pt-4 border-t border-stone-100 text-center space-y-2">
+          <div className="pt-4 border-t border-stone-100 dark:border-[#232734] text-center space-y-2">
             <Link
               to={passwordLoginHref}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-800 font-semibold text-xs font-mono uppercase tracking-wider transition-colors"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-stone-100 hover:bg-stone-200 dark:bg-[#1F232D] dark:hover:bg-[#282D3B] border border-transparent dark:border-[#2A2F3D] text-stone-800 dark:text-[#F3F1EC] font-semibold text-xs font-mono uppercase tracking-wider transition-colors"
             >
               <Lock className="w-3.5 h-3.5" />
               Sign In with Password (Organizers &amp; Admins)

@@ -29,6 +29,7 @@ import {
   initiateOrderTicketRefund,
   previewOrderTicketRefund,
 } from '../modules/refunds/refund.service.js';
+import { RefundDomainRuleError } from '../modules/refunds/refundAllocation.domain.js';
 import {
   processClaimedOrderRefundItem,
   reconcileBuyerRefundsFromStripeWebhook,
@@ -1073,6 +1074,89 @@ describe('Stage 4 P0-03 Workstream D — Buyer Refund Lifecycle', () => {
       expect(sentBuyerRefundEmails[0].text).toContain('partial ticket refund (1 ticket)');
       expect(sentBuyerRefundEmails[1].kind).toBe('MANUAL_REVIEW');
       expect(sentBuyerRefundEmails[1].subject).toContain('Refund review in progress');
+    });
+
+    it('gracefully returns 2-ticket order summary when missing allocations cannot be auto-backfilled on legacy/test orders', async () => {
+      const legacyMismatchOrder = {
+        id: 'ord_legacy_test_2tkt',
+        orderNumber: 'OUT-TEST-WH-2TKT',
+        status: OrderStatus.COMPLETED,
+        currency: 'USD',
+        totalInCents: 10000,
+        refundedAmountInCents: 0,
+        pendingRefundAmountInCents: 0,
+        platformFeeInCents: 500,
+        organizerNetInCents: 9500,
+        paymentProvider: PaymentProvider.STRIPE,
+        customerName: 'Test Buyer',
+        customerEmail: 'test-buyer@outside.vip',
+        event: {
+          id: 'evt_legacy_1',
+          title: 'Legacy Test Event',
+          organizerId: 'org_owner_1',
+        },
+        tickets: [
+          {
+            id: 'tkt_leg_1',
+            ticketTierId: 'tier_leg_1',
+            status: TicketStatus.ISSUED,
+            attendeeName: 'Test Buyer',
+            attendeeEmail: 'test-buyer@outside.vip',
+            checkedInAt: null,
+            refundedAt: null,
+            cancelledAt: null,
+            cancellationReason: null,
+            allocatedGrossInCents: null,
+            allocatedPlatformFeeInCents: null,
+            allocatedServiceFeeInCents: null,
+            allocatedProcessingFeeInCents: null,
+            allocatedBuyerTotalInCents: null,
+            ticketTier: { id: 'tier_leg_1', name: 'General Admission', priceInCents: 5000 },
+            refundAllocations: [],
+          },
+          {
+            id: 'tkt_leg_2',
+            ticketTierId: 'tier_leg_1',
+            status: TicketStatus.ISSUED,
+            attendeeName: 'Second Guest',
+            attendeeEmail: 'guest2@outside.vip',
+            checkedInAt: null,
+            refundedAt: null,
+            cancelledAt: null,
+            cancellationReason: null,
+            allocatedGrossInCents: null,
+            allocatedPlatformFeeInCents: null,
+            allocatedServiceFeeInCents: null,
+            allocatedProcessingFeeInCents: null,
+            allocatedBuyerTotalInCents: null,
+            ticketTier: { id: 'tier_leg_1', name: 'General Admission', priceInCents: 5000 },
+            refundAllocations: [],
+          },
+        ],
+        refunds: [],
+      };
+
+      vi.spyOn(prisma.order, 'findUnique').mockResolvedValue(legacyMismatchOrder as any);
+      vi.spyOn(prisma, '$transaction').mockImplementation(async () => {
+        throw new RefundDomainRuleError(
+          'MISSING_PERSISTED_ALLOCATION',
+          "Order 'ord_legacy_test_2tkt' totalInCents (10000) does not match canonical checkout breakdown"
+        );
+      });
+
+      const summary = await getOrderRefundSummary('ord_legacy_test_2tkt', {
+        userId: 'org_owner_1',
+        role: Role.ORGANIZER,
+      });
+
+      expect(summary.order.id).toBe('ord_legacy_test_2tkt');
+      expect(summary.tickets).toHaveLength(2);
+      expect(summary.allocationUnavailableReason).toContain(
+        'Per-ticket payment allocations are unavailable'
+      );
+      expect(summary.tickets.every((t) => t.refundEligibleForOrganizer === false)).toBe(true);
+      expect(summary.tickets.every((t) => t.refundEligibleForAdmin === false)).toBe(true);
+      expect(summary.tickets[0].allocatedGrossInCents).toBe(5000);
     });
   });
 });

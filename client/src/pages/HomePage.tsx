@@ -96,15 +96,15 @@ export const HomePage: React.FC = () => {
               {[1, 2, 3, 4].map((i) => (
                 <div
                   key={i}
-                  className={`space-y-3 p-3 rounded bg-stone-100/60 animate-pulse ${
-                    i === 2 ? '-translate-y-4 shadow-xl bg-stone-200/60' : ''
+                  className={`space-y-3 p-3 rounded bg-stone-100/60 dark:bg-[#15171E] animate-pulse ${
+                    i === 2 ? '-translate-y-4 shadow-xl bg-stone-200/60 dark:bg-[#1B1E28]' : ''
                   }`}
                 >
-                  <div className="aspect-[4/5] bg-stone-200 rounded-sm" />
+                  <div className="aspect-[4/5] bg-stone-200 dark:bg-[#242834] rounded-sm" />
                   <div className="space-y-1.5 pt-0.5">
-                    <div className="h-4 w-5/6 bg-stone-200 rounded" />
-                    <div className="h-3 w-3/4 bg-stone-200 rounded" />
-                    <div className="h-3 w-1/2 bg-stone-200 rounded" />
+                    <div className="h-4 w-5/6 bg-stone-200 dark:bg-[#242834] rounded" />
+                    <div className="h-3 w-3/4 bg-stone-200 dark:bg-[#242834] rounded" />
+                    <div className="h-3 w-1/2 bg-stone-200 dark:bg-[#242834] rounded" />
                   </div>
                 </div>
               ))}
@@ -170,7 +170,7 @@ export const HomePage: React.FC = () => {
                     <button
                       onClick={() => setCurrentPage((p) => Math.max(0, p - 1))}
                       disabled={currentPage === 0}
-                      className="p-1.5 rounded border border-stone-300 text-stone-700 hover:text-black hover:border-stone-900 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                      className="p-1.5 rounded border border-stone-300 dark:border-[#3A4154] text-stone-700 dark:text-[#CBC6BC] hover:text-black dark:hover:text-[#F3F1EC] hover:border-stone-900 dark:hover:border-[#7C8499] hover:bg-stone-100/70 dark:hover:bg-[#1F232D] disabled:opacity-30 disabled:pointer-events-none transition-colors"
                       aria-label="Previous showcase page"
                     >
                       <ChevronLeft className="w-4 h-4" />
@@ -178,7 +178,7 @@ export const HomePage: React.FC = () => {
                     <button
                       onClick={() => setCurrentPage((p) => Math.min(maxPages - 1, p + 1))}
                       disabled={currentPage >= maxPages - 1}
-                      className="p-1.5 rounded border border-stone-300 text-stone-700 hover:text-black hover:border-stone-900 disabled:opacity-30 disabled:pointer-events-none transition-colors"
+                      className="p-1.5 rounded border border-stone-300 dark:border-[#3A4154] text-stone-700 dark:text-[#CBC6BC] hover:text-black dark:hover:text-[#F3F1EC] hover:border-stone-900 dark:hover:border-[#7C8499] hover:bg-stone-100/70 dark:hover:bg-[#1F232D] disabled:opacity-30 disabled:pointer-events-none transition-colors"
                       aria-label="Next showcase page"
                     >
                       <ChevronRight className="w-4 h-4" />
@@ -199,7 +199,7 @@ export const HomePage: React.FC = () => {
         <section className="text-center pt-2 pb-2">
           <Link
             to="/events"
-            className="group inline-flex items-center gap-2 px-6 py-3 rounded-full border border-stone-300/80 bg-white/70 hover:bg-white text-stone-900 text-xs font-mono uppercase tracking-[0.18em] font-bold shadow-xs hover:shadow-md hover:border-stone-900 transition-all duration-300"
+            className="group inline-flex items-center gap-2 px-6 py-3 rounded-full border border-stone-300/80 dark:border-[#3A4154] bg-white/70 hover:bg-white dark:bg-[#15171E]/90 dark:hover:bg-[#242834] text-stone-900 dark:text-[#F3F1EC] text-xs font-mono uppercase tracking-[0.18em] font-bold shadow-xs hover:shadow-md hover:border-stone-900 dark:hover:border-[#7C8499] transition-all duration-300"
           >
             <span>
               View all events {data?.pagination?.total ? `(${data.pagination.total})` : ''}

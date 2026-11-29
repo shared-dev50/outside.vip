@@ -271,7 +271,7 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-900"
+            className="p-2 rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-900 dark:text-[#9B958C] dark:hover:bg-[#242834] dark:hover:text-[#F3F1EC] transition-colors"
             aria-label="Close refund modal"
           >
             <X className="w-5 h-5" />
@@ -487,7 +487,7 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
                         onChange={(e) =>
                           setFeeBearer(e.target.value as 'ORGANIZER' | 'PLATFORM' | 'SHARED')
                         }
-                        className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white text-stone-900"
+                        className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white dark:bg-[#12141A] dark:border-[#3A4154] text-stone-900 dark:text-[#F3F1EC]"
                       >
                         <option value="ORGANIZER">Organizer</option>
                         <option value="PLATFORM">Platform</option>

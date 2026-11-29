@@ -22,6 +22,7 @@ export interface OrganizerEventUiPermissions {
   canCancelSeries: boolean;
   canPreviewEvent: boolean;
   canPublishOrUnpublish: boolean;
+  canManageSoldOut: boolean;
   canDeleteEvent: boolean;
   canViewOrders: boolean;
   canAccessFinance: boolean;
@@ -53,6 +54,7 @@ export function resolveOrganizerEventUiPermissions(
       canCancelSeries: false,
       canPreviewEvent: true,
       canPublishOrUnpublish: true,
+      canManageSoldOut: true,
       canDeleteEvent: false,
       canViewOrders: true,
       canAccessFinance: true,
@@ -112,6 +114,7 @@ export function resolveOrganizerEventUiPermissions(
           perms?.canViewOrders
       ),
     canPublishOrUnpublish: hasFullAuthority,
+    canManageSoldOut: canManageTickets && event.status !== 'CANCELLED',
     canDeleteEvent,
     canViewOrders,
     canAccessFinance: isEventOwner,

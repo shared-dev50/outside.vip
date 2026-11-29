@@ -205,3 +205,62 @@ describe('Outside.vip Organizer API & Event Management', () => {
     expect(check.status).toBe(404);
   });
 });
+
+describe('Organizer Event Schema Gallery Image Limits', () => {
+  it('allows up to 10 gallery images and rejects 11 gallery images on create and update schemas', async () => {
+    const { createEventSchema, updateEventSchema } = await import(
+      '../modules/organizer/organizer.schema.js'
+    );
+
+    const makeGallery = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        imageUrl: `https://res.cloudinary.com/outside-vip/image/upload/v1/gallery-${idx}.webp`,
+        displayOrder: idx,
+      }));
+
+    const baseCreatePayload = {
+      title: 'Gallery Limit Test Event',
+      description: 'Testing aligned gallery image limit',
+      category: 'MUSIC',
+      coverImageUrl: 'https://res.cloudinary.com/outside-vip/image/upload/v1/cover.webp',
+      venueName: 'The Alchemist',
+      venueAddress: 'Parklands',
+      city: 'Nairobi',
+      country: 'Kenya',
+      startAt: '2027-01-10T18:00:00Z',
+      endAt: '2027-01-11T02:00:00Z',
+      ticketTiers: [
+        {
+          name: 'GA Pass',
+          displayPriceInCents: 2000,
+          currency: 'USD',
+          totalCapacity: 50,
+        },
+      ],
+    };
+
+    const createTen = createEventSchema.safeParse({
+      ...baseCreatePayload,
+      galleryImages: makeGallery(10),
+    });
+    expect(createTen.success).toBe(true);
+
+    const createEleven = createEventSchema.safeParse({
+      ...baseCreatePayload,
+      galleryImages: makeGallery(11),
+    });
+    expect(createEleven.success).toBe(false);
+    if (!createEleven.success) {
+      expect(createEleven.error.issues[0]?.message).toContain('Maximum 10 gallery images allowed');
+    }
+
+    const updateTen = updateEventSchema.safeParse({ galleryImages: makeGallery(10) });
+    expect(updateTen.success).toBe(true);
+
+    const updateEleven = updateEventSchema.safeParse({ galleryImages: makeGallery(11) });
+    expect(updateEleven.success).toBe(false);
+    if (!updateEleven.success) {
+      expect(updateEleven.error.issues[0]?.message).toContain('Maximum 10 gallery images allowed');
+    }
+  });
+});

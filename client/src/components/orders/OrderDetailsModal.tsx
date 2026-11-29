@@ -167,6 +167,9 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     if (ticketStats.totalCount === 0) {
       return 'No issued tickets are attached to this order.';
     }
+    if (refundSummary.allocationUnavailableReason) {
+      return refundSummary.allocationUnavailableReason;
+    }
     if (ticketStats.pendingCount > 0 && ticketStats.pendingCount + ticketStats.refundedCount + ticketStats.cancelledCount >= ticketStats.totalCount) {
       return 'All remaining active tickets already have a refund in progress.';
     }
@@ -220,7 +223,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-900 transition-colors"
+            className="p-2 rounded-lg text-stone-500 hover:bg-stone-100 hover:text-stone-900 dark:text-[#9B958C] dark:hover:bg-[#242834] dark:hover:text-[#F3F1EC] transition-colors"
             aria-label="Close order details dialog"
           >
             <X className="w-5 h-5" />
@@ -339,7 +342,26 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </h3>
             </div>
 
-            {!canManageRefunds && (
+            {canManageRefunds && refundSummaryError && (
+              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {(refundSummaryError as any)?.message ||
+                      'Unable to load ticket and refund details.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => refetchSummary()}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold text-rose-700 hover:bg-rose-100 dark:bg-[#1C1F28] dark:border-rose-500/40 dark:text-rose-300 dark:hover:bg-rose-500/20 shrink-0 transition-colors"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {(!canManageRefunds || refundSummaryError) && order.items.length > 0 && (
               <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl overflow-hidden">
                 {order.items.map((item) => (
                   <div
@@ -364,25 +386,6 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               <div className="flex items-center justify-center py-8 text-stone-500 gap-2 text-xs border border-stone-200 rounded-xl bg-stone-50/50">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 Loading ticket details and refund history...
-              </div>
-            )}
-
-            {canManageRefunds && refundSummaryError && (
-              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    {(refundSummaryError as any)?.message ||
-                      'Unable to load ticket and refund details.'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => refetchSummary()}
-                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold text-rose-700 hover:bg-rose-100 shrink-0"
-                >
-                  Retry
-                </button>
               </div>
             )}
 
