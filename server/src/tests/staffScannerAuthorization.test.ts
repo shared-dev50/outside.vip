@@ -181,9 +181,28 @@ describe('Staff Scanner Authorization & Dedicated Scanner Router API', () => {
       } as any);
 
       const mockTx = {
-        $queryRaw: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]),
+        $queryRaw: vi
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              status: OrderStatus.COMPLETED,
+              eventStatus: EventStatus.PUBLISHED,
+            },
+          ])
+          .mockResolvedValueOnce([{ status: EventStaffStatus.ACTIVE }])
+          .mockResolvedValueOnce([
+            {
+              id: mockAssignedTicket.id,
+              status: TicketStatus.ISSUED,
+              checkedInAt: null,
+              checkedInByUserId: null,
+            },
+          ]),
         ticket: {
-          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          update: vi.fn().mockResolvedValue({
+            ...mockAssignedTicket,
+            status: TicketStatus.CHECKED_IN,
+          }),
         },
         checkInLog: {
           create: vi.fn().mockResolvedValue({}),
@@ -206,11 +225,12 @@ describe('Staff Scanner Authorization & Dedicated Scanner Router API', () => {
       expect(res.body.data.ticket.attendeeName).toBe('Amina Mohamed');
 
       // Verify row lock was executed in tx
-      expect(mockTx.$queryRaw).toHaveBeenCalled();
+      expect(mockTx.$queryRaw).toHaveBeenCalledTimes(3);
 
       // Verify ticket update attributed to staff scanner
-      expect(mockTx.ticket.updateMany).toHaveBeenCalledWith(
+      expect(mockTx.ticket.update).toHaveBeenCalledWith(
         expect.objectContaining({
+          where: { id: mockAssignedTicket.id },
           data: expect.objectContaining({
             checkedInByUserId: staffUserId,
             status: 'CHECKED_IN',
@@ -356,8 +376,34 @@ describe('Staff Scanner Authorization & Dedicated Scanner Router API', () => {
 
     it('allows Organizer to check in tickets via /api/scanner/check-in', async () => {
       vi.spyOn(prisma.ticket, 'findUnique').mockResolvedValue(mockAssignedTicket as any);
-      vi.spyOn(prisma.ticket, 'updateMany').mockResolvedValue({ count: 1 });
-      vi.spyOn(prisma.checkInLog, 'create').mockResolvedValue({} as any);
+      const mockTx = {
+        $queryRaw: vi
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              status: OrderStatus.COMPLETED,
+              eventStatus: EventStatus.PUBLISHED,
+            },
+          ])
+          .mockResolvedValueOnce([
+            {
+              id: mockAssignedTicket.id,
+              status: TicketStatus.ISSUED,
+              checkedInAt: null,
+              checkedInByUserId: null,
+            },
+          ]),
+        ticket: {
+          update: vi.fn().mockResolvedValue({
+            ...mockAssignedTicket,
+            status: TicketStatus.CHECKED_IN,
+          }),
+        },
+        checkInLog: {
+          create: vi.fn().mockResolvedValue({}),
+        },
+      };
+      vi.spyOn(prisma, '$transaction').mockImplementation(async (cb: any) => cb(mockTx));
       vi.spyOn(prisma.ticket, 'count').mockResolvedValue(1);
 
       const res = await request(app)
@@ -559,8 +605,29 @@ describe('Staff Scanner Authorization & Dedicated Scanner Router API', () => {
         status: EventStaffStatus.ACTIVE,
       } as any);
       const mockTx = {
-        $queryRaw: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]),
-        ticket: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        $queryRaw: vi
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              status: OrderStatus.COMPLETED,
+              eventStatus: EventStatus.PUBLISHED,
+            },
+          ])
+          .mockResolvedValueOnce([{ status: EventStaffStatus.ACTIVE }])
+          .mockResolvedValueOnce([
+            {
+              id: mockAssignedTicket.id,
+              status: TicketStatus.ISSUED,
+              checkedInAt: null,
+              checkedInByUserId: null,
+            },
+          ]),
+        ticket: {
+          update: vi.fn().mockResolvedValue({
+            ...mockAssignedTicket,
+            status: TicketStatus.CHECKED_IN,
+          }),
+        },
         checkInLog: { create: vi.fn().mockResolvedValue({}) },
       };
       vi.spyOn(prisma, '$transaction').mockImplementationOnce(async (cb: any) => cb(mockTx));
@@ -673,8 +740,29 @@ describe('Staff Scanner Authorization & Dedicated Scanner Router API', () => {
       } as any);
 
       const mockTx = {
-        $queryRaw: vi.fn().mockResolvedValue([{ status: 'ACTIVE' }]),
-        ticket: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+        $queryRaw: vi
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              status: OrderStatus.COMPLETED,
+              eventStatus: EventStatus.PUBLISHED,
+            },
+          ])
+          .mockResolvedValueOnce([{ status: EventStaffStatus.ACTIVE }])
+          .mockResolvedValueOnce([
+            {
+              id: mockAssignedTicket.id,
+              status: TicketStatus.ISSUED,
+              checkedInAt: null,
+              checkedInByUserId: null,
+            },
+          ]),
+        ticket: {
+          update: vi.fn().mockResolvedValue({
+            ...mockAssignedTicket,
+            status: TicketStatus.CHECKED_IN,
+          }),
+        },
         checkInLog: { create: vi.fn().mockResolvedValue({}) },
       };
       vi.spyOn(prisma, '$transaction').mockImplementationOnce(async (cb: any) => cb(mockTx));
@@ -849,9 +937,20 @@ describe('Staff Scanner Authorization & Dedicated Scanner Router API', () => {
         60_000
       );
 
-      vi.spyOn(prisma.ticket, 'findUnique').mockResolvedValueOnce({
-        eventId: mockAssignedEvent.id,
-      } as any);
+      vi.spyOn(prisma.ticket, 'findUnique')
+        // 1. Legacy replay authorization ticketId -> eventId lookup
+        .mockResolvedValueOnce({
+          eventId: mockAssignedEvent.id,
+        } as any)
+        // 2. Replay eligibility check verifying ticket/event/order remain valid
+        .mockResolvedValueOnce({
+          id: mockAssignedTicket.id,
+          eventId: mockAssignedEvent.id,
+          ticketToken: mockAssignedTicket.ticketToken,
+          status: TicketStatus.CHECKED_IN,
+          event: { status: EventStatus.PUBLISHED },
+          order: { status: OrderStatus.COMPLETED },
+        } as any);
       vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
         id: mockAssignedEvent.id,
       } as any);
@@ -883,6 +982,15 @@ describe('Staff Scanner Authorization & Dedicated Scanner Router API', () => {
         }),
         60_000
       );
+
+      vi.spyOn(prisma.ticket, 'findUnique').mockResolvedValueOnce({
+        id: mockAssignedTicket.id,
+        eventId: mockAssignedEvent.id,
+        ticketToken: mockAssignedTicket.ticketToken,
+        status: TicketStatus.CHECKED_IN,
+        event: { status: EventStatus.PUBLISHED },
+        order: { status: OrderStatus.COMPLETED },
+      } as any);
 
       const adminRes = await request(app)
         .post('/api/scanner/check-in')
