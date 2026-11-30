@@ -177,16 +177,105 @@ export function calculateCombinedEarnings(
 }
 
 /**
+ * Normalizes a currency code, falling back safely to 'USD' when missing, empty, or malformed.
+ */
+export function normalizeCurrencyCode(
+  currency?: string | null,
+  fallback: string = 'USD'
+): string {
+  if (typeof currency !== 'string') return fallback;
+  const normalized = currency.trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(normalized) ? normalized : fallback;
+}
+
+/**
  * Formats an amount in integer cents to a standard currency string (e.g. $20.00).
  */
-export function formatCents(cents: number, currency: string = 'USD'): string {
+export function formatCents(cents: number, currency?: string | null): string {
   const safeCents = Number.isFinite(cents) ? cents : 0;
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(safeCents / 100);
+  const safeCurrency = normalizeCurrencyCode(currency);
+
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: safeCurrency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(safeCents / 100);
+  } catch {
+    return `${safeCurrency} ${(safeCents / 100).toFixed(2)}`;
+  }
+}
+
+export interface FormatPriceOptions {
+  minimumFractionDigits?: number;
+  maximumFractionDigits?: number;
+  hiddenLabel?: string;
+}
+
+/**
+ * Shared safe currency/price formatter for cards, detail views, and checkout summaries.
+ * - Explicit `null` (or non-finite numeric values) represent hidden/redacted pricing and
+ *   return `hiddenLabel` (default '—') rather than 'Free' or '$0'.
+ * - `0` or `undefined` return 'Free' (unless caller handles locked state separately).
+ * - Preserves valid ISO-4217 currency codes (e.g. KES, USD, EUR) while never throwing
+ *   RangeError on null, undefined, empty, or malformed currency codes.
+ */
+export function formatPrice(
+  cents?: number | null,
+  currency?: string | null,
+  options?: FormatPriceOptions
+): string {
+  const hiddenLabel = options?.hiddenLabel ?? '—';
+  if (cents === null) {
+    return hiddenLabel;
+  }
+  if (cents === undefined) {
+    return 'Free';
+  }
+  if (typeof cents !== 'number' || !Number.isFinite(cents)) {
+    return hiddenLabel;
+  }
+  if (cents === 0) {
+    return 'Free';
+  }
+
+  const safeCurrency = normalizeCurrencyCode(currency);
+  const maxDigits = options?.maximumFractionDigits ?? 0;
+  const minDigits = Math.min(options?.minimumFractionDigits ?? 0, maxDigits);
+
+  try {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: safeCurrency,
+      minimumFractionDigits: minDigits,
+      maximumFractionDigits: maxDigits,
+    }).format(cents / 100);
+  } catch {
+    return `${safeCurrency} ${(cents / 100).toFixed(maxDigits)}`;
+  }
+}
+
+/**
+ * Formats discovery/poster card price labels cleanly, keeping locked or redacted
+ * password-protected events labeled as 'Private' instead of 'Free' or crashing.
+ */
+export function formatDiscoveryPriceLabel(event: {
+  isSoldOut?: boolean | null;
+  isLocked?: boolean;
+  isPasswordProtected?: boolean;
+  minPriceInCents?: number | null;
+  currency?: string | null;
+}): string {
+  if (event.isSoldOut) {
+    return 'SOLD OUT';
+  }
+  if ((event.isLocked || event.isPasswordProtected) && event.minPriceInCents == null) {
+    return 'Private';
+  }
+  return formatPrice(event.minPriceInCents, event.currency, {
+    hiddenLabel: 'Private',
+  });
 }
 
 export interface CheckoutFeeBreakdown {

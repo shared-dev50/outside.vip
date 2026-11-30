@@ -5,6 +5,7 @@ import {
   generateEmailOutboxWorkerId,
   runEmailOutboxPass,
 } from './emailOutbox.service.js';
+import { summarizeSafeErrorForLog } from '../../utils/logRedaction.js';
 
 export const EMAIL_OUTBOX_POLL_INTERVAL_MS = 15_000;
 export const EMAIL_OUTBOX_STARTUP_DELAY_MS = 3_000;
@@ -65,7 +66,7 @@ export async function executeWorkerPass(): Promise<EmailOutboxPassStats | null> 
         }
       } while (rerunRequested && isWorkerStarted);
     } catch (err) {
-      console.error('[EmailOutboxWorker] Dispatch pass failed:', err);
+      console.error('[EmailOutboxWorker] Dispatch pass failed:', summarizeSafeErrorForLog(err));
     } finally {
       isPassRunning = false;
       activePassPromise = null;
@@ -101,7 +102,7 @@ export function triggerEmailOutboxDispatch(): void {
     wakeupTimer = null;
     if (!isWorkerStarted) return;
     executeWorkerPass().catch((err) => {
-      console.error('[EmailOutboxWorker] Wake-up dispatch error:', err);
+      console.error('[EmailOutboxWorker] Wake-up dispatch error:', summarizeSafeErrorForLog(err));
     });
   }, 10);
 

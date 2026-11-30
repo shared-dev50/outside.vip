@@ -21,6 +21,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatCents } from '../lib/fees';
 import { useOptionalAuth } from '../context/AuthContext';
 import {
   StripeConnectedAccountStatus,
@@ -68,20 +69,8 @@ function sanitizeClientErrorMessage(msg?: string): string {
   return clean;
 }
 
-function formatCurrency(amountInCents: number, currency: string = 'USD'): string {
-  const amount = amountInCents / 100;
-  const curr = currency.toUpperCase();
-
-  try {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: curr,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  } catch {
-    return `${curr} ${amount.toFixed(2)}`;
-  }
+function formatCurrency(amountInCents: number, currency?: string | null): string {
+  return formatCents(amountInCents, currency);
 }
 
 function formatDate(dateStr: string | null | undefined): string {

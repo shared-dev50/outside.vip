@@ -14,6 +14,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatPrice as formatSafePrice } from '../lib/fees';
 
 const TicketQrCode: React.FC<{ token: string; size?: number }> = ({ token, size = 112 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
@@ -86,15 +87,11 @@ export const OrderConfirmationPage: React.FC = () => {
     }).format(d);
   };
 
-  const formatPrice = (cents?: number, currency = 'USD') => {
-    if (cents === undefined || cents === 0) return 'Free';
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
+  const formatPrice = (cents?: number | null, currency?: string | null) =>
+    formatSafePrice(cents, currency, {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
-    }).format(cents / 100);
-  };
+    });
 
   const handleDownloadPdf = async (ticketId?: string) => {
     if (!order) return;

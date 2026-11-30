@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import request from 'supertest';
 import { nanoid } from 'nanoid';
 import sharp from 'sharp';
@@ -6,6 +7,10 @@ import { app } from '../app.js';
 import { prisma } from '../db/prisma.js';
 import { EventStatus, OrderStatus, TicketStatus, Role } from '@prisma/client';
 import { fulfillPaidOrder } from '../modules/webhooks/webhook.service.js';
+import {
+  resetSafeRemoteImageFetchDepsForTests,
+  setSafeRemoteImageFetchDepsForTests,
+} from '../utils/safeRemoteImageFetch.js';
 import {
   generateTicketsPdf,
   fetchImageBuffer,
@@ -697,7 +702,6 @@ describe('Ticket PDF Cover Orientation Preservation (Self-Contained)', () => {
       .jpeg()
       .toBuffer();
 
-    const originalFetch = globalThis.fetch;
     const cases: Array<{ name: string; url: string; body: Buffer; contentType: string }> = [
       {
         name: 'portrait-webp',
@@ -720,30 +724,40 @@ describe('Ticket PDF Cover Orientation Preservation (Self-Contained)', () => {
     ];
 
     for (const testCase of cases) {
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (url: any) => {
-        if (typeof url === 'string' && url.includes('cloudinary.com')) {
-          return {
-            ok: true,
-            headers: new Headers({ 'content-type': testCase.contentType }),
-            arrayBuffer: async () =>
-              testCase.body.buffer.slice(
-                testCase.body.byteOffset,
-                testCase.body.byteOffset + testCase.body.byteLength
-              ),
-          } as any;
-        }
-        return originalFetch(url);
+      setSafeRemoteImageFetchDepsForTests({
+        lookup: async () => [{ address: '151.101.1.195', family: 4 }],
+        httpsRequest: ((_opts: any, cb: any) => {
+          const req = new EventEmitter() as any;
+          req.destroy = () => {};
+          req.end = () => {
+            const res = new EventEmitter() as any;
+            res.statusCode = 200;
+            res.headers = {
+              'content-type': testCase.contentType,
+              'content-length': String(testCase.body.length),
+            };
+            res.resume = () => {};
+            res.destroy = () => {};
+            cb(res);
+            res.emit('data', testCase.body);
+            res.emit('end');
+          };
+          return req;
+        }) as any,
       });
 
-      const pdfBuffer = await generateTicketsPdf({
-        ...sampleOrderFixture,
-        event: { ...sampleOrderFixture.event, coverImageUrl: testCase.url },
-      });
+      try {
+        const pdfBuffer = await generateTicketsPdf({
+          ...sampleOrderFixture,
+          event: { ...sampleOrderFixture.event, coverImageUrl: testCase.url },
+        });
 
-      expect(pdfBuffer, testCase.name).toBeInstanceOf(Buffer);
-      expect(pdfBuffer.length).toBeGreaterThan(1000);
-      expect(pdfBuffer.slice(0, 5).toString('ascii')).toBe('%PDF-');
-      fetchSpy.mockRestore();
+        expect(pdfBuffer, testCase.name).toBeInstanceOf(Buffer);
+        expect(pdfBuffer.length).toBeGreaterThan(1000);
+        expect(pdfBuffer.slice(0, 5).toString('ascii')).toBe('%PDF-');
+      } finally {
+        resetSafeRemoteImageFetchDepsForTests();
+      }
     }
   });
 });

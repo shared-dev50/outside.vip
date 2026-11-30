@@ -596,6 +596,9 @@ export const api = {
           apiKey: string;
           timestamp: number;
           folder: string;
+          publicId?: string;
+          uploadPreset?: string;
+          uploadParams?: Record<string, string | number>;
           signature: string;
           uploadUrl: string;
         }>('/organizer/upload/sign', {
@@ -606,9 +609,24 @@ export const api = {
         const formData = new FormData();
         formData.append('file', file);
         formData.append('api_key', signData.apiKey);
-        formData.append('timestamp', signData.timestamp.toString());
         formData.append('signature', signData.signature);
-        formData.append('folder', signData.folder);
+
+        if (signData.uploadParams && typeof signData.uploadParams === 'object') {
+          for (const [key, val] of Object.entries(signData.uploadParams)) {
+            if (val !== undefined && val !== null && String(val) !== '') {
+              formData.append(key, String(val));
+            }
+          }
+        } else {
+          formData.append('timestamp', signData.timestamp.toString());
+          formData.append('folder', signData.folder);
+          if (signData.publicId) {
+            formData.append('public_id', signData.publicId);
+          }
+          if (signData.uploadPreset) {
+            formData.append('upload_preset', signData.uploadPreset);
+          }
+        }
 
         if (typeof XMLHttpRequest !== 'undefined') {
           const cldJson = await xhrPost<any>(signData.uploadUrl, formData, {}, onProgress, signal);
@@ -661,6 +679,15 @@ export const api = {
       } catch (directUploadErr: any) {
         if (signal?.aborted) {
           throw new Error('Upload was cancelled.');
+        }
+
+        if (
+          directUploadErr instanceof ApiError &&
+          (directUploadErr.statusCode === 401 ||
+            directUploadErr.statusCode === 403 ||
+            directUploadErr.statusCode === 429)
+        ) {
+          throw directUploadErr;
         }
 
         // Fallback: upload via server

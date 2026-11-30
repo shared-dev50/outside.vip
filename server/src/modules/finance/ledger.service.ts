@@ -57,8 +57,178 @@ export interface RecordDisputeParams {
   stripeChargeId?: string;
   orderId?: string;
   amountInCents: number;
-  status: 'needs_response' | 'under_review' | 'won' | 'lost' | 'warning_needs_response';
+  currency?: string;
+  status:
+    | 'needs_response'
+    | 'under_review'
+    | 'won'
+    | 'lost'
+    | 'warning_needs_response'
+    | 'warning_under_review'
+    | 'warning_closed';
   reason?: string;
+}
+
+export interface OpenDisputeHoldSummary {
+  totalOpenDisputeHoldInCents: number;
+  openHoldByEventId: Map<string, number>;
+  openHoldByDisputeId: Map<string, number>;
+}
+
+interface DisputeLedgerEntryLike {
+  id?: string;
+  type: LedgerEntryType;
+  amountInCents: number;
+  eventId?: string | null;
+  stripeReferenceId?: string | null;
+  metadata?: Prisma.JsonValue | Record<string, unknown> | null;
+}
+
+/**
+ * Computes active (unresolved) dispute hold liability directly from financial ledger entries.
+ * - Prefers signed ledger amounts (-held on DISPUTE_HOLD).
+ * - Falls back to legacy metadata.organizerLiabilityInCents ONLY when a dispute's hold row
+ *   predates SEC-03 (amountInCents === 0) so legacy open disputes are also protected.
+ * - Any dispute with a DISPUTE_WON or DISPUTE_LOST closing entry has zero open hold remaining.
+ */
+export function computeOpenDisputeSummaryFromEntries(
+  entries: DisputeLedgerEntryLike[]
+): OpenDisputeHoldSummary {
+  const closedDisputeIds = new Set<string>();
+  const disputeState = new Map<
+    string,
+    {
+      ledgerHeldInCents: number;
+      hasNonZeroLedgerHold: boolean;
+      legacyMetadataHoldInCents: number;
+      eventId: string | null;
+    }
+  >();
+
+  for (const entry of entries) {
+    if (
+      entry.type !== LedgerEntryType.DISPUTE_HOLD &&
+      entry.type !== LedgerEntryType.DISPUTE_WON &&
+      entry.type !== LedgerEntryType.DISPUTE_LOST
+    ) {
+      continue;
+    }
+
+    const key = entry.stripeReferenceId?.trim() || entry.id || '';
+    if (!key) {
+      continue;
+    }
+
+    if (entry.type === LedgerEntryType.DISPUTE_WON || entry.type === LedgerEntryType.DISPUTE_LOST) {
+      closedDisputeIds.add(key);
+      continue;
+    }
+
+    const current = disputeState.get(key) ?? {
+      ledgerHeldInCents: 0,
+      hasNonZeroLedgerHold: false,
+      legacyMetadataHoldInCents: 0,
+      eventId: entry.eventId ?? null,
+    };
+    if (!current.eventId && entry.eventId) {
+      current.eventId = entry.eventId;
+    }
+    if (entry.amountInCents !== 0) {
+      current.ledgerHeldInCents += -entry.amountInCents;
+      current.hasNonZeroLedgerHold = true;
+    } else if (
+      entry.metadata &&
+      typeof entry.metadata === 'object' &&
+      !Array.isArray(entry.metadata)
+    ) {
+      const metaAmt = Number((entry.metadata as Record<string, unknown>).organizerLiabilityInCents);
+      if (Number.isFinite(metaAmt) && metaAmt > 0) {
+        current.legacyMetadataHoldInCents = Math.max(
+          current.legacyMetadataHoldInCents,
+          Math.trunc(metaAmt)
+        );
+      }
+    }
+    disputeState.set(key, current);
+  }
+
+  let totalOpenDisputeHoldInCents = 0;
+  const openHoldByEventId = new Map<string, number>();
+  const openHoldByDisputeId = new Map<string, number>();
+
+  for (const [disputeKey, state] of disputeState.entries()) {
+    if (closedDisputeIds.has(disputeKey)) {
+      continue;
+    }
+    const held = state.hasNonZeroLedgerHold
+      ? Math.max(0, state.ledgerHeldInCents)
+      : Math.max(0, state.legacyMetadataHoldInCents);
+    if (held <= 0) {
+      continue;
+    }
+    totalOpenDisputeHoldInCents += held;
+    openHoldByDisputeId.set(disputeKey, held);
+    if (state.eventId) {
+      openHoldByEventId.set(
+        state.eventId,
+        (openHoldByEventId.get(state.eventId) ?? 0) + held
+      );
+    }
+  }
+
+  return {
+    totalOpenDisputeHoldInCents,
+    openHoldByEventId,
+    openHoldByDisputeId,
+  };
+}
+
+/**
+ * Loads dispute ledger entries for an organizer and computes active dispute holds.
+ */
+export async function computeOpenDisputeHoldSummary(
+  db: Prisma.TransactionClient | typeof prisma,
+  organizerId: string
+): Promise<OpenDisputeHoldSummary> {
+  if (typeof (db as any)?.financialLedgerEntry?.findMany !== 'function') {
+    return {
+      totalOpenDisputeHoldInCents: 0,
+      openHoldByEventId: new Map(),
+      openHoldByDisputeId: new Map(),
+    };
+  }
+
+  const entries = await db.financialLedgerEntry.findMany({
+    where: {
+      organizerId,
+      type: {
+        in: [
+          LedgerEntryType.DISPUTE_HOLD,
+          LedgerEntryType.DISPUTE_WON,
+          LedgerEntryType.DISPUTE_LOST,
+        ],
+      },
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: {
+      id: true,
+      type: true,
+      amountInCents: true,
+      eventId: true,
+      stripeReferenceId: true,
+      metadata: true,
+    },
+  });
+
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return {
+      totalOpenDisputeHoldInCents: 0,
+      openHoldByEventId: new Map(),
+      openHoldByDisputeId: new Map(),
+    };
+  }
+
+  return computeOpenDisputeSummaryFromEntries(entries);
 }
 
 /**
@@ -1371,138 +1541,652 @@ export async function recordTicketRefundLedgerInTx(
   return { recorded: true, duplicate: false };
 }
 
+export interface RecordDisputeResult {
+  recorded: boolean;
+  unlinkedManualReview: boolean;
+  orderId: string | null;
+  eventId: string | null;
+  organizerId: string | null;
+}
+
 /**
- * Records disputes (opened, won, lost) in the financial ledger.
+ * Records disputes (opened, updated, won, lost) in the financial ledger under the canonical
+ * Event (FOR SHARE) -> Order (FOR UPDATE) -> OrganizerBalance (FOR UPDATE) row-level lock order,
+ * preventing deadlocks against Event cancellation (Event FOR UPDATE -> Order -> OrganizerBalance)
+ * while remaining compatible with withdrawals (Event FOR SHARE -> OrganizerBalance FOR UPDATE) and
+ * FinancialLedgerEntry's implicit Event FK FOR KEY SHARE lock.
  */
 export async function recordDisputeLedger(
   tx: Prisma.TransactionClient,
   params: RecordDisputeParams
-): Promise<void> {
-  const { stripeDisputeId, stripeChargeId, orderId, amountInCents, status, reason } = params;
-  let organizerId: string | null = null;
-  let eventId: string | null = null;
-  let resolvedOrderId: string | null = orderId || null;
+): Promise<RecordDisputeResult> {
+  const { stripeDisputeId, stripeChargeId, orderId, amountInCents, currency, status, reason } =
+    params;
 
-  if (resolvedOrderId) {
-    const order = await tx.order.findUnique({
-      where: { id: resolvedOrderId },
-      include: { event: true },
+  const cleanDisputeId = typeof stripeDisputeId === 'string' ? stripeDisputeId.trim() : '';
+  if (!cleanDisputeId) {
+    console.error('[StripeDispute][CRITICAL]', {
+      code: 'MALFORMED_DISPUTE_ID',
+      stripeChargeId: stripeChargeId || null,
+      orderId: orderId || null,
+      status,
     });
-    if (order) {
-      organizerId = order.event.organizerId;
-      eventId = order.eventId;
+    throw new BadRequestError('Dispute ID is required to record dispute ledger.', 'MALFORMED_DISPUTE');
+  }
+
+  const normalizedIncomingCurrency = currency ? currency.trim().toUpperCase() : null;
+  if (normalizedIncomingCurrency && !isSupportedPlatformCurrency(normalizedIncomingCurrency)) {
+    console.error('[StripeDispute][CRITICAL]', {
+      code: 'UNSUPPORTED_DISPUTE_CURRENCY',
+      stripeDisputeId: cleanDisputeId,
+      currency: normalizedIncomingCurrency,
+    });
+    throw new BadRequestError(
+      `Unsupported dispute currency '${normalizedIncomingCurrency}'. Only USD is supported.`,
+      'UNSUPPORTED_DISPUTE_CURRENCY'
+    );
+  }
+
+  const isCloseWithoutLoss = status === 'won' || status === 'warning_closed';
+  const isLost = status === 'lost';
+  if (
+    !isCloseWithoutLoss &&
+    (typeof amountInCents !== 'number' || !Number.isInteger(amountInCents) || amountInCents <= 0)
+  ) {
+    console.error('[StripeDispute][CRITICAL]', {
+      code: 'INVALID_DISPUTE_AMOUNT',
+      stripeDisputeId: cleanDisputeId,
+      stripeChargeId: stripeChargeId || null,
+      orderId: orderId || null,
+      amountInCents,
+      status,
+    });
+    throw new BadRequestError(
+      'Dispute amount must be a positive integer in cents.',
+      'INVALID_DISPUTE_AMOUNT'
+    );
+  }
+
+  // Non-locking discovery phase: resolve authoritative candidate Order and Event IDs BEFORE acquiring any row locks
+  const chargeEntry = stripeChargeId
+    ? await tx.financialLedgerEntry.findFirst({
+        where: { stripeReferenceId: stripeChargeId },
+        select: { organizerId: true, eventId: true, orderId: true },
+      })
+    : null;
+
+  const existingEntriesForDispute = await tx.financialLedgerEntry.findMany({
+    where: {
+      stripeReferenceId: cleanDisputeId,
+      type: {
+        in: [
+          LedgerEntryType.DISPUTE_HOLD,
+          LedgerEntryType.DISPUTE_WON,
+          LedgerEntryType.DISPUTE_LOST,
+        ],
+      },
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+
+  const existingOrderIdFromDispute =
+    existingEntriesForDispute.find((e) => Boolean(e.orderId))?.orderId ?? null;
+  const candidateOrderId: string | null =
+    orderId || chargeEntry?.orderId || existingOrderIdFromDispute || null;
+
+  const candidateOrder = candidateOrderId
+    ? await tx.order.findUnique({
+        where: { id: candidateOrderId },
+        select: {
+          id: true,
+          eventId: true,
+          event: { select: { id: true, organizerId: true } },
+        },
+      })
+    : null;
+
+  const preLockOrganizerFromOrder = candidateOrder?.event?.organizerId ?? null;
+  const preLockOrganizerFromCharge = chargeEntry?.organizerId ?? null;
+  const preLockOrganizerFromExistingDispute =
+    existingEntriesForDispute.find((e) => Boolean(e.organizerId))?.organizerId ?? null;
+
+  const distinctPreLockOrganizers = new Set(
+    [
+      preLockOrganizerFromOrder,
+      preLockOrganizerFromCharge,
+      preLockOrganizerFromExistingDispute,
+    ].filter((id): id is string => typeof id === 'string' && id.length > 0)
+  );
+  if (distinctPreLockOrganizers.size > 1) {
+    console.error('[StripeDispute][CRITICAL]', {
+      code: 'DISPUTE_OWNERSHIP_MISMATCH',
+      stripeDisputeId: cleanDisputeId,
+      stripeChargeId: stripeChargeId || null,
+      orderId: candidateOrderId,
+      organizerFromOrder: preLockOrganizerFromOrder,
+      organizerFromCharge: preLockOrganizerFromCharge,
+      organizerFromExistingDispute: preLockOrganizerFromExistingDispute,
+    });
+    throw new BadRequestError(
+      'Dispute ownership verification failed due to conflicting organizer attribution.',
+      'DISPUTE_OWNERSHIP_MISMATCH'
+    );
+  }
+
+  const eventFromOrder = candidateOrder?.eventId ?? null;
+  const eventFromCharge = chargeEntry?.eventId ?? null;
+  const eventFromExistingDispute =
+    existingEntriesForDispute.find((e) => Boolean(e.eventId))?.eventId ?? null;
+
+  const distinctCandidateEventIds = new Set(
+    [eventFromOrder, eventFromCharge, eventFromExistingDispute].filter(
+      (id): id is string => typeof id === 'string' && id.length > 0
+    )
+  );
+  if (distinctCandidateEventIds.size > 1) {
+    console.error('[StripeDispute][CRITICAL]', {
+      code: 'DISPUTE_EVENT_MISMATCH',
+      stripeDisputeId: cleanDisputeId,
+      stripeChargeId: stripeChargeId || null,
+      orderId: candidateOrderId,
+      eventFromOrder,
+      eventFromCharge,
+      eventFromExistingDispute,
+    });
+    throw new BadRequestError(
+      'Dispute event verification failed due to conflicting event attribution.',
+      'DISPUTE_EVENT_MISMATCH'
+    );
+  }
+
+  const authoritativeEventId =
+    eventFromOrder ?? eventFromCharge ?? eventFromExistingDispute ?? null;
+
+  // Canonical Lock Step 1: Acquire Event FOR SHARE BEFORE locking Order (FOR UPDATE) or OrganizerBalance (FOR UPDATE).
+  // FOR SHARE serializes cleanly against Event FOR UPDATE cancellation and is compatible with
+  // FinancialLedgerEntry's implicit Event FK FOR KEY SHARE and executeWithdrawal's Event FOR SHARE.
+  let lockedEvent: { id: string; organizerId?: string } | null = null;
+  if (authoritativeEventId) {
+    const lockedEvents = await tx.$queryRaw<Array<{ id: string; organizerId?: string }>>`
+      SELECT id, "organizerId"
+      FROM "Event"
+      WHERE id = ${authoritativeEventId}
+      FOR SHARE
+    `;
+    lockedEvent = lockedEvents[0] ?? null;
+
+    if (candidateOrder && !lockedEvent) {
+      console.error('[StripeDispute][CRITICAL]', {
+        code: 'DISPUTE_EVENT_MISSING',
+        stripeDisputeId: cleanDisputeId,
+        stripeChargeId: stripeChargeId || null,
+        orderId: candidateOrder.id,
+        eventId: authoritativeEventId,
+      });
+      throw new BadRequestError(
+        'Dispute order references a missing event record.',
+        'DISPUTE_EVENT_MISSING'
+      );
     }
   }
 
-  if (!organizerId && stripeChargeId) {
-    const entry = await tx.financialLedgerEntry.findFirst({
-      where: { stripeReferenceId: stripeChargeId },
+  // Canonical Lock Step 2: Lock Order FOR UPDATE AFTER Event FOR SHARE
+  let resolvedOrderId: string | null = candidateOrder ? candidateOrder.id : null;
+  let orderFromId: {
+    id: string;
+    eventId: string;
+    organizerNetInCents: number;
+    totalInCents: number;
+    currency: string;
+    event: { organizerId: string };
+  } | null = null;
+
+  if (resolvedOrderId) {
+    const lockedOrders = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "Order" WHERE id = ${resolvedOrderId} FOR UPDATE
+    `;
+    if (lockedOrders.length > 0) {
+      orderFromId = await tx.order.findUnique({
+        where: { id: resolvedOrderId },
+        include: { event: { select: { organizerId: true } } },
+      });
+    }
+    if (!orderFromId) {
+      resolvedOrderId = null;
+    } else if (authoritativeEventId && orderFromId.eventId !== authoritativeEventId) {
+      console.error('[StripeDispute][CRITICAL]', {
+        code: 'DISPUTE_EVENT_MISMATCH',
+        stripeDisputeId: cleanDisputeId,
+        stripeChargeId: stripeChargeId || null,
+        orderId: orderFromId.id,
+        expectedEventId: authoritativeEventId,
+        actualEventId: orderFromId.eventId,
+      });
+      throw new BadRequestError(
+        'Dispute event verification failed due to conflicting event attribution.',
+        'DISPUTE_EVENT_MISMATCH'
+      );
+    }
+  }
+
+  const organizerFromEvent = lockedEvent?.organizerId ?? null;
+  const organizerFromOrder = orderFromId?.event?.organizerId ?? null;
+  const organizerFromCharge = chargeEntry?.organizerId ?? null;
+  const organizerFromExistingDispute =
+    existingEntriesForDispute.find((e) => Boolean(e.organizerId))?.organizerId ?? null;
+
+  const distinctOrganizers = new Set(
+    [
+      organizerFromEvent,
+      organizerFromOrder,
+      organizerFromCharge,
+      organizerFromExistingDispute,
+    ].filter((id): id is string => typeof id === 'string' && id.length > 0)
+  );
+  if (distinctOrganizers.size > 1) {
+    console.error('[StripeDispute][CRITICAL]', {
+      code: 'DISPUTE_OWNERSHIP_MISMATCH',
+      stripeDisputeId: cleanDisputeId,
+      stripeChargeId: stripeChargeId || null,
+      orderId: resolvedOrderId,
+      organizerFromEvent,
+      organizerFromOrder,
+      organizerFromCharge,
+      organizerFromExistingDispute,
     });
-    if (entry) {
-      organizerId = entry.organizerId;
-      eventId = entry.eventId;
-      if (!resolvedOrderId && entry.orderId) {
-        resolvedOrderId = entry.orderId;
+    throw new BadRequestError(
+      'Dispute ownership verification failed due to conflicting organizer attribution.',
+      'DISPUTE_OWNERSHIP_MISMATCH'
+    );
+  }
+
+  const organizerId =
+    organizerFromOrder ??
+    organizerFromEvent ??
+    organizerFromCharge ??
+    organizerFromExistingDispute ??
+    null;
+  const eventId = orderFromId?.eventId ?? (lockedEvent ? authoritativeEventId : null);
+
+  if (!organizerId) {
+    if (typeof (tx as any)?.$executeRaw === 'function') {
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(
+          hashtext('UNLINKED_DISPUTE_MANUAL_REVIEW'),
+          hashtext(${cleanDisputeId})
+        )
+      `;
+    }
+
+    const nowIso = new Date().toISOString();
+    const numericAmount =
+      typeof amountInCents === 'number' && Number.isFinite(amountInCents) ? amountInCents : 0;
+    const effectiveAuditCurrency = normalizedIncomingCurrency || 'USD';
+
+    console.error('[StripeDispute][CRITICAL]', {
+      code: 'UNLINKED_DISPUTE_MANUAL_REVIEW',
+      financiallyProtected: false,
+      manualReviewRequired: true,
+      stripeDisputeId: cleanDisputeId,
+      stripeChargeId: stripeChargeId || null,
+      orderId: resolvedOrderId,
+      eventId,
+      amountInCents: numericAmount,
+      currency: effectiveAuditCurrency,
+      status,
+    });
+
+    if (
+      typeof (tx as any)?.adminAuditLog?.findFirst === 'function' &&
+      typeof (tx as any)?.adminAuditLog?.create === 'function'
+    ) {
+      const existingReview = await tx.adminAuditLog.findFirst({
+        where: {
+          action: 'UNLINKED_DISPUTE_MANUAL_REVIEW',
+          targetType: 'StripeDispute',
+          targetId: cleanDisputeId,
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      if (existingReview && typeof (tx as any)?.adminAuditLog?.update === 'function') {
+        const prevMeta =
+          existingReview.metadata &&
+          typeof existingReview.metadata === 'object' &&
+          !Array.isArray(existingReview.metadata)
+            ? (existingReview.metadata as Record<string, unknown>)
+            : {};
+        const prevCount = Number(prevMeta.occurrenceCount);
+        const occurrenceCount =
+          Number.isFinite(prevCount) && prevCount >= 1 ? Math.trunc(prevCount) + 1 : 2;
+
+        await tx.adminAuditLog.update({
+          where: { id: existingReview.id },
+          data: {
+            metadata: {
+              ...prevMeta,
+              code: 'UNLINKED_DISPUTE_MANUAL_REVIEW',
+              manualReviewRequired: true,
+              financiallyProtected: false,
+              stripeDisputeId: cleanDisputeId,
+              stripeChargeId: stripeChargeId || (prevMeta.stripeChargeId as string | null) || null,
+              orderId: resolvedOrderId,
+              eventId,
+              lastAmountInCents: numericAmount,
+              currency: effectiveAuditCurrency,
+              lastSeenStatus: status,
+              reason: reason ?? (prevMeta.reason as string | null) ?? null,
+              occurrenceCount,
+              lastSeenAt: nowIso,
+            },
+          },
+        });
+      } else if (!existingReview) {
+        await tx.adminAuditLog.create({
+          data: {
+            actorUserId: null,
+            actorEmail: 'system@outside.vip',
+            action: 'UNLINKED_DISPUTE_MANUAL_REVIEW',
+            targetType: 'StripeDispute',
+            targetId: cleanDisputeId,
+            metadata: {
+              code: 'UNLINKED_DISPUTE_MANUAL_REVIEW',
+              manualReviewRequired: true,
+              financiallyProtected: false,
+              stripeDisputeId: cleanDisputeId,
+              stripeChargeId: stripeChargeId || null,
+              orderId: resolvedOrderId,
+              eventId,
+              amountInCents: numericAmount,
+              currency: effectiveAuditCurrency,
+              firstSeenStatus: status,
+              lastSeenStatus: status,
+              reason: reason ?? null,
+              occurrenceCount: 1,
+              firstSeenAt: nowIso,
+              lastSeenAt: nowIso,
+            },
+          },
+        });
+      }
+    }
+
+    return {
+      recorded: false,
+      unlinkedManualReview: true,
+      orderId: resolvedOrderId,
+      eventId,
+      organizerId: null,
+    };
+  }
+
+  const effectiveCurrency = (
+    orderFromId?.currency ||
+    normalizedIncomingCurrency ||
+    'USD'
+  ).toUpperCase();
+  if (normalizedIncomingCurrency && effectiveCurrency !== normalizedIncomingCurrency) {
+    console.error('[StripeDispute][CRITICAL]', {
+      code: 'DISPUTE_CURRENCY_MISMATCH',
+      stripeDisputeId: cleanDisputeId,
+      expectedCurrency: effectiveCurrency,
+      receivedCurrency: normalizedIncomingCurrency,
+      organizerId,
+      orderId: resolvedOrderId,
+    });
+    throw new BadRequestError(
+      `Dispute currency mismatch: expected ${effectiveCurrency}, got ${normalizedIncomingCurrency}.`,
+      'DISPUTE_CURRENCY_MISMATCH'
+    );
+  }
+
+  // Canonical lock step: acquire OrganizerBalance FOR UPDATE BEFORE reading or writing holds/liabilities
+  // so concurrent executeWithdrawal and dispute updates serialize strictly on the organizer's balance row.
+  await getOrCreateOrganizerBalance(tx, organizerId, effectiveCurrency);
+
+  // Re-read dispute ledger entries after locking OrganizerBalance to eliminate stale reads
+  const lockedDisputeEntries = await tx.financialLedgerEntry.findMany({
+    where: {
+      organizerId,
+      stripeReferenceId: cleanDisputeId,
+      type: {
+        in: [
+          LedgerEntryType.DISPUTE_HOLD,
+          LedgerEntryType.DISPUTE_WON,
+          LedgerEntryType.DISPUTE_LOST,
+        ],
+      },
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+
+  const alreadyClosed = lockedDisputeEntries.some(
+    (e) => e.type === LedgerEntryType.DISPUTE_WON || e.type === LedgerEntryType.DISPUTE_LOST
+  );
+
+  let currentLedgerHeld = 0;
+  let hasAnyHoldEntry = false;
+  let hasNonZeroHoldEntry = false;
+  let legacyMetadataHeld = 0;
+  for (const entry of lockedDisputeEntries) {
+    if (entry.type === LedgerEntryType.DISPUTE_HOLD) {
+      hasAnyHoldEntry = true;
+      if (entry.amountInCents !== 0) {
+        currentLedgerHeld += -entry.amountInCents;
+        hasNonZeroHoldEntry = true;
+      } else if (
+        entry.metadata &&
+        typeof entry.metadata === 'object' &&
+        !Array.isArray(entry.metadata)
+      ) {
+        const metaVal = Number((entry.metadata as Record<string, unknown>).organizerLiabilityInCents);
+        if (Number.isFinite(metaVal) && metaVal > 0) {
+          legacyMetadataHeld = Math.max(legacyMetadataHeld, Math.trunc(metaVal));
+        }
       }
     }
   }
-
-  if (!organizerId) {
-    console.warn('[StripeWebhook][UnlinkedDispute]', {
-      stripeDisputeId,
-      stripeChargeId: stripeChargeId || null,
-      orderId: resolvedOrderId,
-      status,
-    });
-    return;
-  }
+  const normalizedLedgerHeld = Math.max(0, currentLedgerHeld);
+  const effectiveCurrentHeld = hasNonZeroHoldEntry ? normalizedLedgerHeld : legacyMetadataHeld;
 
   let entryType: LedgerEntryType = LedgerEntryType.DISPUTE_HOLD;
-  if (status === 'won') {
+  if (isCloseWithoutLoss) {
     entryType = LedgerEntryType.DISPUTE_WON;
-  } else if (status === 'lost') {
+  } else if (isLost) {
     entryType = LedgerEntryType.DISPUTE_LOST;
   }
 
-  // Idempotency: do not re-record if this exact dispute event type has already been logged for this dispute
-  const existingDisputeEntry = await tx.financialLedgerEntry.findFirst({
-    where: {
-      stripeReferenceId: stripeDisputeId,
-      type: entryType,
-    },
-  });
-  if (existingDisputeEntry) {
-    return;
+  // Idempotency and out-of-order closed protection
+  if (alreadyClosed) {
+    return {
+      recorded: true,
+      unlinkedManualReview: false,
+      orderId: resolvedOrderId,
+      eventId,
+      organizerId,
+    };
   }
 
-  // Out-of-order protection: if dispute is already closed (won or lost), do not accept an older hold
-  if (entryType === LedgerEntryType.DISPUTE_HOLD) {
-    const alreadyClosed = await tx.financialLedgerEntry.findFirst({
-      where: {
-        stripeReferenceId: stripeDisputeId,
-        type: { in: [LedgerEntryType.DISPUTE_WON, LedgerEntryType.DISPUTE_LOST] },
+  if (entryType === LedgerEntryType.DISPUTE_WON) {
+    await tx.financialLedgerEntry.create({
+      data: {
+        type: LedgerEntryType.DISPUTE_WON,
+        balanceType: LedgerBalanceType.AVAILABLE,
+        amountInCents: normalizedLedgerHeld,
+        currency: effectiveCurrency,
+        organizerId,
+        eventId,
+        orderId: resolvedOrderId,
+        stripeReferenceId: cleanDisputeId,
+        description: `Dispute ${status} (${cleanDisputeId})${reason ? `: ${reason}` : ''}`,
+        metadata: {
+          stripeChargeId: stripeChargeId || null,
+          disputeStatus: status,
+          disputeAmountInCents: typeof amountInCents === 'number' ? amountInCents : 0,
+          releasedHoldInCents: normalizedLedgerHeld,
+          reason,
+        },
       },
     });
-    if (alreadyClosed) {
-      return;
-    }
+    return {
+      recorded: true,
+      unlinkedManualReview: false,
+      orderId: resolvedOrderId,
+      eventId,
+      organizerId,
+    };
   }
 
-  // Calculate organizer's net liability:
-  // The organizer is only liable up to their net ticket earnings on the order (less any already-refunded amounts)
+  // Calculate organizer's net liability capped at remaining unrefunded/unlost net order entitlement
   let organizerLiability = amountInCents;
-  if (resolvedOrderId) {
-    const order = await tx.order.findUnique({ where: { id: resolvedOrderId } });
-    if (order) {
-      const previousDeductions = await tx.financialLedgerEntry.findMany({
+  if (resolvedOrderId && orderFromId) {
+    const previousDeductions = await tx.financialLedgerEntry.findMany({
+      where: {
+        orderId: orderFromId.id,
+        type: {
+          in: [
+            LedgerEntryType.REFUND_PENDING,
+            LedgerEntryType.REFUND_CLEARED,
+            LedgerEntryType.REFUND_POST_TRANSFER,
+            LedgerEntryType.DISPUTE_LOST,
+          ],
+        },
+      },
+    });
+    const totalPrevious = previousDeductions.reduce(
+      (sum, e) => sum + Math.abs(e.amountInCents),
+      0
+    );
+
+    // Exclude already-committed open holds from OTHER disputes on the same order when holding
+    let otherOpenDisputesOnOrder = 0;
+    if (entryType === LedgerEntryType.DISPUTE_HOLD) {
+      const orderDisputeEntries = await tx.financialLedgerEntry.findMany({
         where: {
-          orderId: order.id,
+          orderId: orderFromId.id,
           type: {
             in: [
-              LedgerEntryType.REFUND_PENDING,
-              LedgerEntryType.REFUND_CLEARED,
-              LedgerEntryType.REFUND_POST_TRANSFER,
+              LedgerEntryType.DISPUTE_HOLD,
+              LedgerEntryType.DISPUTE_WON,
               LedgerEntryType.DISPUTE_LOST,
             ],
           },
         },
+        select: {
+          id: true,
+          type: true,
+          amountInCents: true,
+          eventId: true,
+          stripeReferenceId: true,
+          metadata: true,
+        },
       });
-      const totalPrevious = previousDeductions.reduce(
-        (sum, e) => sum + Math.abs(e.amountInCents),
-        0
+      const orderHoldSummary = computeOpenDisputeSummaryFromEntries(
+        Array.isArray(orderDisputeEntries) ? orderDisputeEntries : []
       );
-      const remainingEntitlement = Math.max(0, order.organizerNetInCents - totalPrevious);
-      const proportionalLiability =
-        order.totalInCents > 0
-          ? Math.min(
-              order.organizerNetInCents,
-              Math.round((amountInCents / order.totalInCents) * order.organizerNetInCents)
-            )
-          : 0;
-      organizerLiability = Math.min(remainingEntitlement, proportionalLiability);
+      for (const [dKey, amt] of orderHoldSummary.openHoldByDisputeId.entries()) {
+        if (dKey !== cleanDisputeId) {
+          otherOpenDisputesOnOrder += amt;
+        }
+      }
     }
+
+    const remainingEntitlement = Math.max(
+      0,
+      orderFromId.organizerNetInCents - totalPrevious - otherOpenDisputesOnOrder
+    );
+    const proportionalLiability =
+      orderFromId.totalInCents > 0
+        ? Math.min(
+            orderFromId.organizerNetInCents,
+            Math.round((amountInCents / orderFromId.totalInCents) * orderFromId.organizerNetInCents)
+          )
+        : 0;
+    organizerLiability = Math.min(remainingEntitlement, proportionalLiability);
+  }
+
+  if (entryType === LedgerEntryType.DISPUTE_LOST) {
+    await tx.financialLedgerEntry.create({
+      data: {
+        type: LedgerEntryType.DISPUTE_LOST,
+        balanceType: LedgerBalanceType.RECOVERABLE,
+        amountInCents: -organizerLiability,
+        currency: effectiveCurrency,
+        organizerId,
+        eventId,
+        orderId: resolvedOrderId,
+        stripeReferenceId: cleanDisputeId,
+        description: `Dispute ${status} (${cleanDisputeId})${reason ? `: ${reason}` : ''}`,
+        metadata: {
+          stripeChargeId: stripeChargeId || null,
+          disputeStatus: status,
+          disputeAmountInCents: amountInCents,
+          organizerLiabilityInCents: organizerLiability,
+          releasedHoldInCents: normalizedLedgerHeld,
+          reason,
+        },
+      },
+    });
+    return {
+      recorded: true,
+      unlinkedManualReview: false,
+      orderId: resolvedOrderId,
+      eventId,
+      organizerId,
+    };
+  }
+
+  // DISPUTE_HOLD: idempotent when held liability matches; otherwise record exact signed delta (-delta)
+  if (hasAnyHoldEntry && organizerLiability === effectiveCurrentHeld) {
+    return {
+      recorded: true,
+      unlinkedManualReview: false,
+      orderId: resolvedOrderId,
+      eventId,
+      organizerId,
+    };
+  }
+
+  const holdDeltaInCents = organizerLiability - normalizedLedgerHeld;
+  if (hasAnyHoldEntry && holdDeltaInCents === 0) {
+    return {
+      recorded: true,
+      unlinkedManualReview: false,
+      orderId: resolvedOrderId,
+      eventId,
+      organizerId,
+    };
   }
 
   await tx.financialLedgerEntry.create({
     data: {
-      type: entryType,
-      balanceType: entryType === LedgerEntryType.DISPUTE_LOST ? LedgerBalanceType.RECOVERABLE : LedgerBalanceType.AVAILABLE,
-      amountInCents: entryType === LedgerEntryType.DISPUTE_LOST ? -organizerLiability : 0,
-      currency: 'USD',
+      type: LedgerEntryType.DISPUTE_HOLD,
+      balanceType: LedgerBalanceType.AVAILABLE,
+      amountInCents: -holdDeltaInCents,
+      currency: effectiveCurrency,
       organizerId,
       eventId,
       orderId: resolvedOrderId,
-      stripeReferenceId: stripeDisputeId,
-      description: `Dispute ${status} (${stripeDisputeId})${reason ? `: ${reason}` : ''}`,
+      stripeReferenceId: cleanDisputeId,
+      description: `Dispute ${status} (${cleanDisputeId})${reason ? `: ${reason}` : ''}`,
       metadata: {
         stripeChargeId: stripeChargeId || null,
         disputeStatus: status,
         disputeAmountInCents: amountInCents,
         organizerLiabilityInCents: organizerLiability,
+        holdDeltaInCents,
         reason,
       },
     },
   });
+
+  return {
+    recorded: true,
+    unlinkedManualReview: false,
+    orderId: resolvedOrderId,
+    eventId,
+    organizerId,
+  };
 }
 
 const UNATTRIBUTED_POOL_KEY = '__unattributed__';
@@ -1667,6 +2351,8 @@ export async function computeCancelledEventHeldAvailableInCents(
       amountInCents: true,
       eventId: true,
       transferId: true,
+      stripeReferenceId: true,
+      metadata: true,
       createdAt: true,
     },
   });
@@ -1674,6 +2360,8 @@ export async function computeCancelledEventHeldAvailableInCents(
   if (!Array.isArray(ledgerEntries) || ledgerEntries.length === 0) {
     return 0;
   }
+
+  const openDisputeSummary = computeOpenDisputeSummaryFromEntries(ledgerEntries);
 
   const hasExplicitTimestamps = ledgerEntries.some(
     (e) => (e as { createdAt?: Date | string | null }).createdAt != null
@@ -1839,7 +2527,16 @@ export async function computeCancelledEventHeldAvailableInCents(
       continue;
     }
 
-    // Event-attributed AVAILABLE inflows/outflows (TICKET_SALE_CLEARED, REFUND_CLEARED, DISPUTE_HOLD/WON)
+    if (
+      entry.type === LedgerEntryType.DISPUTE_HOLD ||
+      entry.type === LedgerEntryType.DISPUTE_WON
+    ) {
+      // Contingent dispute hold/release markers restrict net withdrawable funds separately
+      // without mutating settled AVAILABLE cash pools until DISPUTE_LOST recovery runs.
+      continue;
+    }
+
+    // Event-attributed AVAILABLE inflows/outflows (TICKET_SALE_CLEARED, REFUND_CLEARED)
     if (entry.eventId) {
       if (entry.amountInCents >= 0) {
         addToPool(entry.eventId, entry.amountInCents);
@@ -1932,7 +2629,8 @@ export async function computeCancelledEventHeldAvailableInCents(
   for (const cancelledId of cancelledCutoffByEventId.keys()) {
     const availablePool = Math.max(0, eventPools.get(cancelledId) ?? 0);
     const shadowedByRecoverable = outstandingLiabilityByEvent.get(cancelledId) ?? 0;
-    const netHold = Math.max(0, availablePool - shadowedByRecoverable);
+    const shadowedByOpenDisputes = openDisputeSummary.openHoldByEventId.get(cancelledId) ?? 0;
+    const netHold = Math.max(0, availablePool - shadowedByRecoverable - shadowedByOpenDisputes);
     totalHold += netHold;
   }
   return totalHold;
@@ -1987,6 +2685,9 @@ export async function getOrganizerFinancialSummary(userId: string) {
     }
   }
 
+  const { totalOpenDisputeHoldInCents: disputeHoldInCents } =
+    await computeOpenDisputeHoldSummary(prisma, userId);
+
   if (!balance) {
     return {
       currency: 'USD',
@@ -1994,6 +2695,7 @@ export async function getOrganizerFinancialSummary(userId: string) {
       availableInCents: 0,
       netAvailableInCents: 0,
       cancelledEventHoldInCents,
+      disputeHoldInCents,
       transferredInCents: 0,
       lifetimeEarningsInCents,
       recoverableInCents: totalRecoverableInCents,
@@ -2003,7 +2705,10 @@ export async function getOrganizerFinancialSummary(userId: string) {
 
   const netAvailableInCents = Math.max(
     0,
-    balance.availableBalanceInCents - totalRecoverableInCents - cancelledEventHoldInCents
+    balance.availableBalanceInCents -
+      totalRecoverableInCents -
+      cancelledEventHoldInCents -
+      disputeHoldInCents
   );
 
   return {
@@ -2012,6 +2717,7 @@ export async function getOrganizerFinancialSummary(userId: string) {
     availableInCents: balance.availableBalanceInCents,
     netAvailableInCents,
     cancelledEventHoldInCents,
+    disputeHoldInCents,
     transferredInCents: balance.transferredBalanceInCents,
     lifetimeEarningsInCents,
     recoverableInCents: totalRecoverableInCents,
@@ -2104,7 +2810,12 @@ export async function reconcileOrganizerFinance(userId: string) {
     if (entry.balanceType === LedgerBalanceType.PENDING) {
       calculatedPending += entry.amountInCents;
     } else if (entry.balanceType === LedgerBalanceType.AVAILABLE) {
-      calculatedAvailable += entry.amountInCents;
+      if (
+        entry.type !== LedgerEntryType.DISPUTE_HOLD &&
+        entry.type !== LedgerEntryType.DISPUTE_WON
+      ) {
+        calculatedAvailable += entry.amountInCents;
+      }
     } else if (entry.balanceType === LedgerBalanceType.TRANSFERRED) {
       calculatedTransferred += entry.amountInCents;
     } else if (entry.balanceType === LedgerBalanceType.RECOVERABLE) {
@@ -2116,6 +2827,8 @@ export async function reconcileOrganizerFinance(userId: string) {
     }
   }
   const calculatedRecoverable = Math.max(0, -signedRecoverable);
+  const { totalOpenDisputeHoldInCents: calculatedDisputeHold } =
+    computeOpenDisputeSummaryFromEntries(ledgerEntries);
 
   const discrepancies: string[] = [];
   if (balance) {
@@ -2151,6 +2864,7 @@ export async function reconcileOrganizerFinance(userId: string) {
       availableInCents: calculatedAvailable,
       transferredInCents: calculatedTransferred,
       recoverableInCents: calculatedRecoverable,
+      disputeHoldInCents: calculatedDisputeHold,
       platformRevenueInCents: calculatedPlatformRevenue,
       platformExpenseInCents: calculatedPlatformExpense,
       totalEntries: ledgerEntries.length,

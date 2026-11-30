@@ -28,7 +28,16 @@ return count
 
 export const SADD_WITH_TTL_LUA = `
 redis.call('SADD', KEYS[1], ARGV[1])
-redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
+local requestedTtl = tonumber(ARGV[2])
+if not requestedTtl or requestedTtl < 1 then
+  requestedTtl = 1
+else
+  requestedTtl = math.floor(requestedTtl)
+end
+local currentPttl = redis.call('PTTL', KEYS[1])
+if currentPttl < 0 or currentPttl < requestedTtl then
+  redis.call('PEXPIRE', KEYS[1], requestedTtl)
+end
 return 1
 `;
 
@@ -37,7 +46,14 @@ local current = redis.call('GET', KEYS[1])
 if not current then
   return 0
 end
-if string.find(current, ARGV[1], 1, true) then
+local matched = (current == ARGV[1])
+if not matched then
+  local ok, decoded = pcall(cjson.decode, current)
+  if ok and type(decoded) == 'table' and type(decoded.lockId) == 'string' and decoded.lockId == ARGV[1] then
+    matched = true
+  end
+end
+if matched then
   return redis.call('DEL', KEYS[1])
 else
   return 0
@@ -63,7 +79,14 @@ local current = redis.call('GET', KEYS[1])
 if not current then
   return 0
 end
-if string.find(current, ARGV[1], 1, true) then
+local matched = (current == ARGV[1])
+if not matched then
+  local ok, decoded = pcall(cjson.decode, current)
+  if ok and type(decoded) == 'table' and type(decoded.lockId) == 'string' and decoded.lockId == ARGV[1] then
+    matched = true
+  end
+end
+if matched then
   redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
   return 1
 else
@@ -278,6 +301,7 @@ export interface RedisStoreClient {
   ): Promise<SlidingWindowRateLimitResult>;
   delByPrefixForTests?(prefix: string): Promise<number>;
   flushAllForTests?(): Promise<void>;
+  addUnboundedSetMemberForTests?(key: string, member: string): Promise<void>;
 }
 
 let simulatedRedisFailure = false;
@@ -644,6 +668,14 @@ export class IoRedisStoreAdapter implements RedisStoreClient {
       await this.client.quit();
     }
   }
+
+  async addUnboundedSetMemberForTests(key: string, member: string): Promise<void> {
+    if ((process.env.NODE_ENV || env.NODE_ENV) === 'production') {
+      throw new Error('addUnboundedSetMemberForTests is not permitted in production');
+    }
+    assertRedisAvailable();
+    await this.client.sadd(key, member);
+  }
 }
 
 interface MemoryZSetEntry {
@@ -732,11 +764,27 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
     return true;
   }
 
+  private isExactLockTokenMatch(storedValue: string, lockId: string): boolean {
+    if (!lockId) return false;
+    if (storedValue === lockId) return true;
+    try {
+      const decoded = JSON.parse(storedValue);
+      return Boolean(
+        decoded &&
+          typeof decoded === 'object' &&
+          typeof decoded.lockId === 'string' &&
+          decoded.lockId === lockId
+      );
+    } catch {
+      return false;
+    }
+  }
+
   async delLockIfMatches(key: string, lockId: string): Promise<boolean> {
     assertRedisAvailable();
     const entry = this.getValidStringEntry(key);
     if (!entry) return false;
-    if (entry.value.includes(lockId)) {
+    if (this.isExactLockTokenMatch(entry.value, lockId)) {
       this.kv.delete(key);
       return true;
     }
@@ -751,7 +799,7 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
   ): Promise<boolean> {
     assertRedisAvailable();
     const entry = this.getValidStringEntry(key);
-    if (!entry || entry.value.includes(lockId)) {
+    if (!entry || this.isExactLockTokenMatch(entry.value, lockId)) {
       this.kv.set(key, {
         value: completedJson,
         expiresAt: Date.now() + Math.max(1, Math.floor(ttlMs)),
@@ -764,7 +812,7 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
   async extendLockIfMatches(key: string, lockId: string, ttlMs: number): Promise<boolean> {
     assertRedisAvailable();
     const entry = this.getValidStringEntry(key);
-    if (entry && entry.value.includes(lockId)) {
+    if (entry && this.isExactLockTokenMatch(entry.value, lockId)) {
       this.kv.set(key, {
         value: entry.value,
         expiresAt: Date.now() + Math.max(1, Math.floor(ttlMs)),
@@ -949,17 +997,20 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
 
   async saddWithTtl(key: string, member: string, ttlMs: number): Promise<void> {
     assertRedisAvailable();
-    const expiresAt = Date.now() + Math.max(1, Math.floor(ttlMs));
+    const requestedExpiresAt = Date.now() + Math.max(1, Math.floor(ttlMs));
     const existing = this.getValidSetEntry(key);
     if (!existing) {
       this.sets.set(key, {
         members: new Set([member]),
-        expiresAt,
+        expiresAt: requestedExpiresAt,
       });
       return;
     }
     existing.members.add(member);
-    existing.expiresAt = expiresAt;
+    // Preserve longer existing TTLs while ensuring keys without an expiry get bounded.
+    if (existing.expiresAt === null || existing.expiresAt < requestedExpiresAt) {
+      existing.expiresAt = requestedExpiresAt;
+    }
   }
 
   async srem(key: string, ...members: string[]): Promise<number> {
@@ -1110,6 +1161,22 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
     this.kv.clear();
     this.sets.clear();
     this.zsets.clear();
+  }
+
+  async addUnboundedSetMemberForTests(key: string, member: string): Promise<void> {
+    if ((process.env.NODE_ENV || env.NODE_ENV) === 'production') {
+      throw new Error('addUnboundedSetMemberForTests is not permitted in production');
+    }
+    assertRedisAvailable();
+    const existing = this.getValidSetEntry(key);
+    if (!existing) {
+      this.sets.set(key, {
+        members: new Set([member]),
+        expiresAt: null,
+      });
+      return;
+    }
+    existing.members.add(member);
   }
 }
 

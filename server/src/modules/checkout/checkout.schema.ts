@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { normalizePhoneNumber } from '../../utils/phone.js';
+import { boundedArray } from '../../utils/boundedZodArray.js';
 
 export const checkoutItemSchema = z.object({
   ticketTierId: z.string().min(1, 'Ticket tier ID is required'),
@@ -12,9 +13,12 @@ export const checkoutItemSchema = z.object({
 
 export const createCheckoutSessionSchema = z.object({
   eventId: z.string().min(1, 'Event ID is required'),
-  items: z
-    .array(checkoutItemSchema)
-    .min(1, 'At least one ticket tier must be selected'),
+  items: boundedArray(checkoutItemSchema, {
+    min: 1,
+    minMessage: 'At least one ticket tier must be selected',
+    max: 50,
+    maxMessage: 'Cannot exceed 50 ticket tier line items in a single checkout',
+  }),
   customerEmail: z.string().email('A valid email address is required'),
   customerName: z.string().trim().min(1, 'Full name is required').max(100),
   customerPhone: z

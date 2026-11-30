@@ -1,8 +1,9 @@
-import express from 'express';
+import express, { Request } from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
 import { env } from './config/env.js';
+import { sanitizeUrlForLog } from './utils/logRedaction.js';
 import { corsOptions } from './config/cors.js';
 import { authenticateUser } from './middleware/auth.js';
 import { securityHeaders } from './middleware/securityHeaders.js';
@@ -36,8 +37,17 @@ app.use(securityHeaders);
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 
-if (env.NODE_ENV !== 'test') {
-  app.use(morgan('dev'));
+morgan.token('safe-url', (req) => {
+  const expressReq = req as Partial<Request>;
+  return sanitizeUrlForLog(expressReq.originalUrl || expressReq.url || '/');
+});
+
+export function createHttpRequestLogger(options?: morgan.Options<any, any>) {
+  return morgan(':method :safe-url :status :res[content-length] - :response-time ms', options);
+}
+
+if ((process.env.NODE_ENV || env.NODE_ENV) !== 'test') {
+  app.use(createHttpRequestLogger());
 }
 
 // Preserve raw body for webhook verification with headroom for large Stripe payloads

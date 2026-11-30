@@ -10,6 +10,7 @@ import { runWaitlistMaintenancePass } from './waitlistWorker.js';
 import { joinWaitlistSchema } from './waitlist.schema.js';
 import { NotFoundError, ForbiddenError } from '../../utils/errors.js';
 import { verifyEventAccessToken } from '../events/passwordAccess.service.js';
+import { isEventPubliclyPublished } from '../events/eventMetadata.service.js';
 
 export async function handleJoinWaitlist(
   req: Request,
@@ -26,11 +27,12 @@ export async function handleJoinWaitlist(
         id: true,
         slug: true,
         isPasswordProtected: true,
+        passwordHash: true,
         status: true,
       },
     });
 
-    if (!event) {
+    if (!event || !isEventPubliclyPublished(event)) {
       throw new NotFoundError(`Event with slug '${slug}' was not found`);
     }
 
@@ -42,7 +44,7 @@ export async function handleJoinWaitlist(
           : undefined);
 
       const hasAccess = accessToken
-        ? verifyEventAccessToken(accessToken, event.id)
+        ? verifyEventAccessToken(accessToken, event.id, event.passwordHash)
         : false;
 
       if (!hasAccess) {

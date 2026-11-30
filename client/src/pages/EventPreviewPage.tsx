@@ -6,8 +6,9 @@ import { useOptionalAuth } from '../context/AuthContext';
 import { resolveOrganizerEventUiPermissions } from '../lib/eventPermissions';
 import { invalidateEventAvailabilityQueries } from '../lib/queryCache';
 import { TicketTier, User } from '../types';
-import { calculateDisplayPriceFromGross, calculateCheckoutFeeBreakdown } from '../lib/fees';
+import { calculateDisplayPriceFromGross, calculateCheckoutFeeBreakdown, formatPrice as formatSafePrice } from '../lib/fees';
 import { EventCoverImage } from '../components/events/EventCoverImage';
+import { sanitizeExternalHttpUrl } from '../lib/utils';
 import {
   Calendar,
   MapPin,
@@ -86,14 +87,8 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
     });
   };
 
-  const formatPrice = (cents?: number, currency = 'USD') => {
-    if (cents === undefined || cents === 0) return 'Free';
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
-      maximumFractionDigits: 0,
-    }).format(cents / 100);
-  };
+  const formatPrice = (cents?: number | null, currency?: string | null) =>
+    formatSafePrice(cents, currency);
 
   if (isLoading) {
     return (
@@ -341,9 +336,9 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                     Venue
                   </span>
                   <a
-                    href={mapSearchUrl}
+                    href={sanitizeExternalHttpUrl(mapSearchUrl) ?? undefined}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-gray-600 hover:text-black hover:underline flex items-center gap-0.5"
                   >
                     <span>Google Maps</span>

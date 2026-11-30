@@ -167,9 +167,13 @@ describe('Automatic Ticket Waitlist System', () => {
     occurrenceATierId = occATiers[0].id;
     occurrenceBTierId = occBTiers[0].id;
 
-    // Mark both occurrence tiers as sold out
+    // Mark both occurrence tiers as sold out and publish the series so public waitlist routes can resolve them
     await prisma.ticketTier.update({ where: { id: occurrenceATierId }, data: { soldQuantity: 2 } });
     await prisma.ticketTier.update({ where: { id: occurrenceBTierId }, data: { soldQuantity: 2 } });
+    const publishSeriesRes = await request(app)
+      .post(`/api/organizer/events/${occurrenceAId}/publish?publishSeries=true`)
+      .set('Authorization', `Bearer ${organizerToken}`);
+    expect(publishSeriesRes.status).toBe(200);
   });
 
   afterAll(async () => {

@@ -1,6 +1,7 @@
 import { env } from '../../config/env.js';
 import { BadRequestError } from '../../utils/errors.js';
 import { inferTimezoneFromLocation } from '../../utils/timezone.js';
+import { redactLogString } from '../../utils/logRedaction.js';
 
 export interface PlaceSuggestion {
   placeId: string;
@@ -33,6 +34,14 @@ export interface PlaceDetailsResponse {
   details: PlaceDetailsResult | null;
 }
 
+export const MIN_PLACES_INPUT_LENGTH = 2;
+export const MAX_PLACES_INPUT_LENGTH = 120;
+export const MAX_PLACES_SUGGESTIONS = 8;
+export const PLACES_SESSION_TOKEN_REGEX = /^[A-Za-z0-9_-]{8,128}$/;
+export const PLACE_ID_REGEX = /^[A-Za-z0-9_-]{8,256}$/;
+export const PLACES_COUNTRY_CODE_REGEX = /^[A-Z]{2}$/;
+export const PLACES_WORLDWIDE_CODES = new Set(['ALL', 'GLOBAL', 'WORLDWIDE']);
+
 export function getGoogleApiKey(): string {
   return env.GOOGLE_PLACES_API_KEY || env.GOOGLE_MAPS_API_KEY || '';
 }
@@ -49,7 +58,7 @@ export async function getAutocompleteSuggestions(params: {
   sessionToken?: string;
   countryCode?: string;
 }): Promise<AutocompleteResponse> {
-  const apiKey = getGoogleApiKey();
+  const apiKey = getGoogleApiKey().trim();
   if (!apiKey) {
     return {
       configured: false,
@@ -57,12 +66,18 @@ export async function getAutocompleteSuggestions(params: {
     };
   }
 
-  const trimmedInput = params.input.trim();
-  if (!trimmedInput) {
+  const trimmedInput = (params.input || '').trim();
+  if (trimmedInput.length < MIN_PLACES_INPUT_LENGTH) {
     return {
       configured: true,
       suggestions: [],
     };
+  }
+  if (trimmedInput.length > MAX_PLACES_INPUT_LENGTH || /[\x00-\x1F\x7F]/.test(trimmedInput)) {
+    throw new BadRequestError(
+      `Search input must be at most ${MAX_PLACES_INPUT_LENGTH} printable characters.`,
+      'INVALID_PLACES_INPUT'
+    );
   }
 
   // Configurable default country (defaults to US)
@@ -70,7 +85,13 @@ export async function getAutocompleteSuggestions(params: {
   const requestedCountry = params.countryCode !== undefined ? params.countryCode.trim().toUpperCase() : defaultCountry;
 
   // Support international / worldwide searching when requested or configured as ALL/GLOBAL
-  const isWorldwide = !requestedCountry || requestedCountry === 'ALL' || requestedCountry === 'GLOBAL' || requestedCountry === 'WORLDWIDE';
+  const isWorldwide = !requestedCountry || PLACES_WORLDWIDE_CODES.has(requestedCountry);
+  if (!isWorldwide && !PLACES_COUNTRY_CODE_REGEX.test(requestedCountry)) {
+    throw new BadRequestError(
+      'countryCode must be a 2-letter ISO code or ALL/GLOBAL/WORLDWIDE.',
+      'INVALID_PLACES_COUNTRY_CODE'
+    );
+  }
 
   const requestBody: Record<string, any> = {
     input: trimmedInput,
@@ -80,8 +101,14 @@ export async function getAutocompleteSuggestions(params: {
     requestBody.includedRegionCodes = [requestedCountry];
   }
 
-  if (params.sessionToken && params.sessionToken.trim()) {
-    requestBody.sessionToken = params.sessionToken.trim();
+  if (params.sessionToken !== undefined) {
+    const trimmedToken = params.sessionToken.trim();
+    if (trimmedToken) {
+      if (!PLACES_SESSION_TOKEN_REGEX.test(trimmedToken)) {
+        throw new BadRequestError('Invalid Places session token format.', 'INVALID_PLACES_SESSION_TOKEN');
+      }
+      requestBody.sessionToken = trimmedToken;
+    }
   }
 
   try {
@@ -90,6 +117,8 @@ export async function getAutocompleteSuggestions(params: {
       headers: {
         'Content-Type': 'application/json',
         'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask':
+          'suggestions.placePrediction.placeId,suggestions.placePrediction.place,suggestions.placePrediction.text.text,suggestions.placePrediction.structuredFormat,suggestions.placePrediction.types',
       },
       body: JSON.stringify(requestBody),
       signal: AbortSignal.timeout(6000),
@@ -97,7 +126,7 @@ export async function getAutocompleteSuggestions(params: {
 
     if (!response.ok) {
       const errText = await response.text();
-      console.error(`Google Places Autocomplete HTTP ${response.status}:`, errText);
+      console.error(`Google Places Autocomplete HTTP ${response.status}:`, redactLogString(errText, [apiKey]));
       return {
         configured: true,
         suggestions: [],
@@ -105,26 +134,30 @@ export async function getAutocompleteSuggestions(params: {
     }
 
     const data: any = await response.json();
-    const rawSuggestions = data.suggestions || [];
+    const rawSuggestions = Array.isArray(data?.suggestions)
+      ? data.suggestions.slice(0, MAX_PLACES_SUGGESTIONS)
+      : [];
 
     const suggestions: PlaceSuggestion[] = rawSuggestions
       .map((s: any) => {
         const pred = s.placePrediction;
         if (!pred) return null;
 
-        const rawPlaceId = pred.placeId || (pred.place ? pred.place.replace(/^places\//, '') : '');
-        if (!rawPlaceId) return null;
+        const rawPlaceId = String(pred.placeId || (pred.place ? String(pred.place).replace(/^places\//, '') : '')).trim();
+        if (!rawPlaceId || !PLACE_ID_REGEX.test(rawPlaceId)) return null;
 
-        const mainText = pred.structuredFormat?.mainText?.text || pred.text?.text || '';
-        const secondaryText = pred.structuredFormat?.secondaryText?.text || '';
-        const text = pred.text?.text || `${mainText}${secondaryText ? `, ${secondaryText}` : ''}`;
+        const mainText = String(pred.structuredFormat?.mainText?.text || pred.text?.text || '').slice(0, 200);
+        const secondaryText = String(pred.structuredFormat?.secondaryText?.text || '').slice(0, 250);
+        const text = String(pred.text?.text || `${mainText}${secondaryText ? `, ${secondaryText}` : ''}`).slice(0, 300);
 
         return {
           placeId: rawPlaceId,
           text,
           mainText,
           secondaryText,
-          types: pred.types || [],
+          types: Array.isArray(pred.types)
+            ? pred.types.slice(0, 10).map((t: unknown) => String(t).slice(0, 64))
+            : [],
         };
       })
       .filter((s: PlaceSuggestion | null): s is PlaceSuggestion => s !== null);
@@ -134,7 +167,10 @@ export async function getAutocompleteSuggestions(params: {
       suggestions,
     };
   } catch (error: any) {
-    console.error('Error fetching Google Places autocomplete suggestions:', error.message);
+    console.error(
+      'Error fetching Google Places autocomplete suggestions:',
+      redactLogString(String(error?.message || 'Unknown error'), [apiKey])
+    );
     return {
       configured: true,
       suggestions: [],
@@ -150,11 +186,12 @@ export async function getPlaceDetails(params: {
   sessionToken?: string;
 }): Promise<PlaceDetailsResponse> {
   const rawPlaceId = (params.placeId || '').trim();
-  if (!rawPlaceId) {
-    throw new BadRequestError('Place ID is required');
+  const cleanPlaceId = rawPlaceId.replace(/^places\//, '');
+  if (!cleanPlaceId || !PLACE_ID_REGEX.test(cleanPlaceId)) {
+    throw new BadRequestError('Valid Google Place ID is required.', 'INVALID_PLACE_ID');
   }
 
-  const apiKey = getGoogleApiKey();
+  const apiKey = getGoogleApiKey().trim();
   if (!apiKey) {
     return {
       configured: false,
@@ -162,11 +199,16 @@ export async function getPlaceDetails(params: {
     };
   }
 
-  const cleanPlaceId = rawPlaceId.replace(/^places\//, '');
   const url = new URL(`https://places.googleapis.com/v1/places/${encodeURIComponent(cleanPlaceId)}`);
-  
-  if (params.sessionToken && params.sessionToken.trim()) {
-    url.searchParams.set('sessionToken', params.sessionToken.trim());
+
+  if (params.sessionToken !== undefined) {
+    const trimmedToken = params.sessionToken.trim();
+    if (trimmedToken) {
+      if (!PLACES_SESSION_TOKEN_REGEX.test(trimmedToken)) {
+        throw new BadRequestError('Invalid Places session token format.', 'INVALID_PLACES_SESSION_TOKEN');
+      }
+      url.searchParams.set('sessionToken', trimmedToken);
+    }
   }
 
   try {
@@ -182,9 +224,9 @@ export async function getPlaceDetails(params: {
 
     if (!response.ok) {
       const errText = await response.text();
-      console.error(`Google Places Details HTTP ${response.status}:`, errText);
+      console.error(`Google Places Details HTTP ${response.status}:`, redactLogString(errText, [apiKey]));
       if (response.status === 404 || response.status === 400) {
-        throw new BadRequestError(`Invalid or unrecognized Google Place ID: ${cleanPlaceId}`);
+        throw new BadRequestError('Invalid or unrecognized Google Place ID.', 'INVALID_PLACE_ID');
       }
       return {
         configured: true,
@@ -256,7 +298,7 @@ export async function getPlaceDetails(params: {
     if (error instanceof BadRequestError) {
       throw error;
     }
-    console.error('Error fetching Google Place details:', error.message);
+    console.error('Error fetching Google Place details:', redactLogString(String(error?.message || 'Unknown error')));
     throw new BadRequestError(`Failed to fetch details for Place ID: ${cleanPlaceId}`);
   }
 }

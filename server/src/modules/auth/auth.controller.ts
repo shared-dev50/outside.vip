@@ -40,6 +40,17 @@ import {
 } from '../../lib/email.service.js';
 import { recordAdminAuditLog } from '../../lib/auditLogger.js';
 import { getRedisClient } from '../../lib/redis.js';
+import { sanitizePublicUser } from '../../lib/responseSanitizers.js';
+
+function sanitizeUserResponseUrls<
+  T extends {
+    avatarUrl?: string | null;
+    organizer?: { websiteUrl?: string | null; logoUrl?: string | null; [key: string]: any } | null;
+    [key: string]: any;
+  } | null | undefined,
+>(user: T): T {
+  return sanitizePublicUser(user) as T;
+}
 import {
   createSession,
   rotateSession,
@@ -52,11 +63,14 @@ import {
   getUserAuthCacheVersion,
   populateUserAuthCacheAtomically,
   recordDurableSessionInvalidationTx,
+  finalizeStrictSessionInvalidation,
   recordEmergencySessionVersionFloor,
   setCachedUserSessionVersion,
   checkRedisRateLimit,
   checkRedisRateLimitWithRetryAfter,
   checkRedisSlidingWindowRateLimit,
+  enforceRedisSlidingWindowLimit,
+  extractClientIpForRateLimit,
   resetSlidingWindowRateLimitsByPrefixForTests,
   acquireOwnedRedisCooldown,
   releaseOwnedRedisCooldown,
@@ -83,6 +97,12 @@ export const LOGIN_OTP_REQUEST_IP_SUSTAINED_MAX = 30;
 export const LOGIN_OTP_REQUEST_EMAIL_MAX = 5;
 export const LOGIN_OTP_VERIFY_IP_MAX = 15;
 export const LOGIN_OTP_VERIFY_EMAIL_MAX = 8;
+
+export const REGISTER_IP_BURST_MAX = 8;
+export const REGISTER_IP_BURST_WINDOW_MS = 60 * 1000;
+export const REGISTER_IP_SUSTAINED_MAX = 20;
+export const REGISTER_EMAIL_MAX = 4;
+export const REGISTER_RATE_LIMIT_WINDOW_MS = RATE_LIMIT_WINDOW_MS;
 
 const UNIFORM_LOGIN_OTP_REQUEST_MESSAGE =
   'If an eligible passwordless account exists for this email, a 6-digit sign-in code has been sent.';
@@ -119,10 +139,24 @@ function wrapOtpRedisError(err: unknown): never {
 
 const OTP_VERIFY_RATE_LIMIT_PREFIX = 'otp_verify:';
 const OTP_RESEND_RATE_LIMIT_PREFIX = 'otp_resend:';
+const REGISTER_IP_BURST_PREFIX = 'auth_register_ip_burst:';
+const REGISTER_IP_PREFIX = 'auth_register_ip:';
+const REGISTER_EMAIL_PREFIX = 'auth_register_email:';
+
+export async function resetRegistrationRateLimits(): Promise<void> {
+  await Promise.all([
+    resetSlidingWindowRateLimitsByPrefixForTests(REGISTER_IP_BURST_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(REGISTER_IP_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(REGISTER_EMAIL_PREFIX),
+  ]);
+}
 
 export async function resetVerificationRateLimits(): Promise<void> {
-  await resetSlidingWindowRateLimitsByPrefixForTests(OTP_VERIFY_RATE_LIMIT_PREFIX);
-  await resetSlidingWindowRateLimitsByPrefixForTests(OTP_RESEND_RATE_LIMIT_PREFIX);
+  await Promise.all([
+    resetSlidingWindowRateLimitsByPrefixForTests(OTP_VERIFY_RATE_LIMIT_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(OTP_RESEND_RATE_LIMIT_PREFIX),
+    resetRegistrationRateLimits(),
+  ]);
 }
 
 export { resetPasswordResetRateLimits };
@@ -244,6 +278,27 @@ export async function getCsrfToken(req: Request, res: Response, next: NextFuncti
 
 export async function register(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
+    const clientIp = extractClientIpForRateLimit(req);
+    const ipHash = hashRateLimitIdentifier(clientIp);
+
+    // 1. Enforce Redis-backed IP burst and sustained registration limits before
+    // audit writes, DB lookups, or password hashing.
+    await enforceRedisSlidingWindowLimit({
+      key: `${REGISTER_IP_BURST_PREFIX}${ipHash}`,
+      maxRequests: REGISTER_IP_BURST_MAX,
+      windowMs: REGISTER_IP_BURST_WINDOW_MS,
+      message: 'Too many registration attempts. Please try again later.',
+      code: 'REGISTER_RATE_LIMIT',
+    });
+
+    await enforceRedisSlidingWindowLimit({
+      key: `${REGISTER_IP_PREFIX}${ipHash}`,
+      maxRequests: REGISTER_IP_SUSTAINED_MAX,
+      windowMs: REGISTER_RATE_LIMIT_WINDOW_MS,
+      message: 'Too many registration attempts. Please try again later.',
+      code: 'REGISTER_RATE_LIMIT',
+    });
+
     // Reject any attempt to self-assign ADMIN during registration
     if (
       req.body &&
@@ -262,6 +317,17 @@ export async function register(req: Request, res: Response, next: NextFunction):
 
     const input = registerSchema.parse(req.body);
     const normalizedEmail = normalizeEmail(input.email);
+    const emailHash = hashRateLimitIdentifier(normalizedEmail);
+
+    // 2. Enforce normalized-email registration rate limit BEFORE checking user existence
+    // or running bcrypt so repeated probes cannot enumerate existing accounts or exhaust CPU.
+    await enforceRedisSlidingWindowLimit({
+      key: `${REGISTER_EMAIL_PREFIX}${emailHash}`,
+      maxRequests: REGISTER_EMAIL_MAX,
+      windowMs: REGISTER_RATE_LIMIT_WINDOW_MS,
+      message: 'Too many registration attempts. Please try again later.',
+      code: 'REGISTER_RATE_LIMIT',
+    });
 
     const existingUser = await prisma.user.findUnique({
       where: { email: normalizedEmail },
@@ -333,7 +399,7 @@ export async function register(req: Request, res: Response, next: NextFunction):
     res.status(201).json({
       success: true,
       data: {
-        user,
+        user: sanitizeUserResponseUrls(user),
         csrfToken: issuedSession.csrfToken,
         ...(activeNodeEnv !== 'production' ? { token: issuedSession.rawCookieValue } : {}),
         verificationRequired: true,
@@ -537,7 +603,7 @@ export async function verifyEmail(req: Request, res: Response, next: NextFunctio
     res.json({
       success: true,
       data: {
-        user: updatedUser,
+        user: sanitizeUserResponseUrls(updatedUser),
         csrfToken: rotatedSession.csrfToken,
         ...(activeNodeEnv !== 'production' ? { token: rotatedSession.rawCookieValue } : {}),
       },
@@ -706,8 +772,9 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
       );
     }
 
+    const clientIp = extractClientIpForRateLimit(req);
     const loginRateAllowed = await checkRedisRateLimit(
-      `login:${normalizedEmail}:${req.ip || 'unknown'}`,
+      `login:${normalizedEmail}:${clientIp}`,
       MAX_LOGIN_ATTEMPTS_PER_WINDOW,
       RATE_LIMIT_WINDOW_MS
     );
@@ -789,7 +856,7 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
     res.json({
       success: true,
       data: {
-        user: {
+        user: sanitizeUserResponseUrls({
           id: user.id,
           email: user.email,
           name: user.name,
@@ -799,7 +866,7 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
           emailVerifiedAt: user.emailVerifiedAt,
           avatarUrl: user.avatarUrl,
           organizer: user.organizer,
-        },
+        }),
         csrfToken: issuedSession.csrfToken,
         ...(activeNodeEnv !== 'production' ? { token: issuedSession.rawCookieValue } : {}),
       },
@@ -823,7 +890,7 @@ export async function requestLoginOtp(
   try {
     const input = requestLoginOtpSchema.parse(req.body);
     const normalizedEmail = normalizeEmail(input.email);
-    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const clientIp = extractClientIpForRateLimit(req);
     const ipHash = hashRateLimitIdentifier(clientIp);
     const emailHash = hashRateLimitIdentifier(normalizedEmail);
 
@@ -1004,7 +1071,7 @@ export async function verifyLoginOtp(
   try {
     const input = verifyLoginOtpSchema.parse(req.body);
     const normalizedEmail = normalizeEmail(input.email);
-    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const clientIp = extractClientIpForRateLimit(req);
     const ipHash = hashRateLimitIdentifier(clientIp);
     const emailHash = hashRateLimitIdentifier(normalizedEmail);
 
@@ -1151,7 +1218,7 @@ export async function verifyLoginOtp(
     res.json({
       success: true,
       data: {
-        user: {
+        user: sanitizeUserResponseUrls({
           id: user.id,
           email: user.email,
           name: user.name,
@@ -1161,7 +1228,7 @@ export async function verifyLoginOtp(
           emailVerifiedAt: user.emailVerifiedAt,
           avatarUrl: user.avatarUrl,
           organizer: user.organizer,
-        },
+        }),
         csrfToken: issuedSession.csrfToken,
         ...(activeNodeEnv !== 'production' ? { token: issuedSession.rawCookieValue } : {}),
       },
@@ -1195,7 +1262,21 @@ export async function logoutAll(req: Request, res: Response, next: NextFunction)
       throw new UnauthorizedError('Not authenticated');
     }
 
-    const revokedCount = await revokeAllUserSessions(req.user.userId);
+    const userId = req.user.userId;
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      const nextUser = await tx.user.update({
+        where: { id: userId },
+        data: { sessionVersion: { increment: 1 } },
+        select: { id: true, sessionVersion: true },
+      });
+      await recordDurableSessionInvalidationTx(tx, userId, nextUser.sessionVersion);
+      return nextUser;
+    });
+
+    const revokedCount = await finalizeStrictSessionInvalidation(
+      userId,
+      updatedUser.sessionVersion
+    );
     clearSessionCookie(res);
 
     res.json({
@@ -1396,23 +1477,41 @@ export async function updateUserStatus(
       throw new NotFoundError('Target user account not found.');
     }
 
-    const updatedUser = await prisma.user.update({
-      where: { id: targetUserId },
-      data: {
-        status: input.status as AccountStatus,
-      },
-      select: USER_PUBLIC_SELECT,
+    const nextStatus = input.status as AccountStatus;
+    const isDeactivating = nextStatus !== AccountStatus.ACTIVE;
+
+    const updatedUserWithVersion = await prisma.$transaction(async (tx) => {
+      const nextUser = await tx.user.update({
+        where: { id: targetUserId },
+        data: {
+          status: nextStatus,
+          ...(isDeactivating ? { sessionVersion: { increment: 1 } } : {}),
+        },
+        select: {
+          ...USER_PUBLIC_SELECT,
+          sessionVersion: true,
+        },
+      });
+
+      if (isDeactivating) {
+        await recordDurableSessionInvalidationTx(tx, targetUserId, nextUser.sessionVersion);
+      }
+
+      return nextUser;
     });
 
-    // Immediately invalidate the Redis user authorization cache
-    await invalidateUserAuthCache(targetUserId);
+    const { sessionVersion: nextSessionVersion, ...updatedUser } = updatedUserWithVersion;
 
-    // If account is suspended or disabled, immediately revoke all active sessions
+    // Immediately invalidate auth cache and, when suspending/disabling, durably revoke all sessions.
     let revokedSessions = 0;
-    if (updatedUser.status !== AccountStatus.ACTIVE) {
-      revokedSessions = await revokeAllUserSessions(targetUserId);
+    if (isDeactivating) {
+      revokedSessions = await finalizeStrictSessionInvalidation(targetUserId, nextSessionVersion);
     } else {
-      await syncUserToAuthCache(updatedUser);
+      await invalidateUserAuthCache(targetUserId);
+      await syncUserToAuthCache({
+        ...updatedUser,
+        sessionVersion: nextSessionVersion,
+      });
     }
 
     await recordAdminAuditLog({
@@ -1433,7 +1532,7 @@ export async function updateUserStatus(
     res.json({
       success: true,
       data: {
-        user: updatedUser,
+        user: sanitizeUserResponseUrls(updatedUser),
         revokedSessions,
       },
     });
@@ -1527,7 +1626,7 @@ export async function getCurrentUser(
     res.json({
       success: true,
       data: {
-        user,
+        user: sanitizeUserResponseUrls(user),
         ...(activeCsrfToken ? { csrfToken: activeCsrfToken } : {}),
       },
     });
@@ -1582,7 +1681,7 @@ export async function updateProfile(
 
     res.json({
       success: true,
-      data: { user: updatedUser },
+      data: { user: sanitizeUserResponseUrls(updatedUser) },
     });
   } catch (error) {
     next(error);
@@ -1629,7 +1728,7 @@ export async function forgotPassword(
     const input = forgotPasswordSchema.parse(req.body);
     const result = await requestPasswordReset({
       email: input.email,
-      ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
+      ipAddress: extractClientIpForRateLimit(req),
     });
 
     res.json({
@@ -1650,7 +1749,7 @@ export async function validateResetToken(
     const input = validateResetTokenSchema.parse(req.body);
     const result = await inspectPasswordResetToken({
       rawToken: input.token,
-      ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
+      ipAddress: extractClientIpForRateLimit(req),
     });
 
     res.json({
@@ -1672,7 +1771,7 @@ export async function resetPassword(
     const result = await completePasswordReset({
       rawToken: input.token,
       newPassword: input.newPassword,
-      ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
+      ipAddress: extractClientIpForRateLimit(req),
     });
 
     clearSessionCookie(res);

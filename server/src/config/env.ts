@@ -28,6 +28,7 @@ const envSchema = z.object({
     .default('30000')
     .transform((val) => parseInt(val, 10)),
   ALLOW_VERCEL_PREVIEW_ORIGINS: z.string().default('false'),
+  TRUSTED_PROXY_SHARED_SECRET: z.string().default(''),
   CLIENT_URL: z.string().default('http://localhost:5173'),
   ALLOWED_ORIGINS: z.string().default(''),
   STRIPE_SECRET_KEY: z.string().default('sk_test_placeholder'),

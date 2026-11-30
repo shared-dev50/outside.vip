@@ -21,7 +21,10 @@ import {
   TEAM_INVITE_INSPECT_IP_SUSTAINED_MAX,
   MAX_HISTORICAL_SLUG_ALIASES_PER_LINK,
 } from '../modules/promotions/promotions.constants.js';
-import { deriveCanonicalVisitorId } from '../modules/promotions/promotions.service.js';
+import {
+  deriveCanonicalVisitorId,
+  generateVisitorToken,
+} from '../modules/promotions/promotions.service.js';
 import {
   DEFAULT_ADMIN_PERMISSIONS,
   parseAdminPermissions,
@@ -2846,7 +2849,7 @@ describe('Event Teams, Invitations & Host Promotional Tools (Stage 2)', () => {
           .expect(201);
 
         const sec08LinkId = createLinkRes.body.link.id;
-        const rawVid = `vid_sec08_${testRunId}_123456`;
+        const rawVid = generateVisitorToken();
         const canonicalId = deriveCanonicalVisitorId(rawVid);
         const todayUtc = new Date(
           Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
@@ -3103,7 +3106,7 @@ describe('Event Teams, Invitations & Host Promotional Tools (Stage 2)', () => {
             startAt: new Date(Date.now() + 86400000 * 20),
             endAt: new Date(Date.now() + 86400000 * 21),
             coverImageUrl: 'https://outside.vip/sec11.jpg',
-            status: 'DRAFT',
+            status: 'PUBLISHED',
           },
         });
         createdEventIds.push(eventWithPromos.id);

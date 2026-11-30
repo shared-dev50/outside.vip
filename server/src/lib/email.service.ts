@@ -2,11 +2,13 @@ import crypto from 'crypto';
 import { Resend } from 'resend';
 import { env, normalizeEmail } from '../config/env.js';
 import { ServiceUnavailableError } from '../utils/errors.js';
+import { redactLogString } from '../utils/logRedaction.js';
 
 export const DEFAULT_EMAIL_FROM = 'Outside.vip <no-reply@out-side.vip>';
 export const DEFAULT_EMAIL_TIMEOUT_MS = 10_000;
 export const DEFAULT_EMAIL_RETRY_DELAY_MS = 150;
 export const DEFAULT_EMAIL_MAX_RETRIES = 1;
+export const MAX_CAPTURED_EMAILS = 200;
 
 export interface VerificationEmailMessage {
   to: string;
@@ -345,6 +347,26 @@ function getActiveNodeEnv(): string {
   return (process.env.NODE_ENV || env.NODE_ENV || 'development').trim().toLowerCase();
 }
 
+function isTestCaptureActive(): boolean {
+  if (env.NODE_ENV === 'production') {
+    return false;
+  }
+  if (getActiveNodeEnv() !== 'test') {
+    return false;
+  }
+  return !testOptions.useResendInTest;
+}
+
+function recordCapturedEmail<T>(bucket: T[], item: T): void {
+  if (!isTestCaptureActive()) {
+    return;
+  }
+  while (bucket.length >= MAX_CAPTURED_EMAILS) {
+    bucket.shift();
+  }
+  bucket.push(item);
+}
+
 export function resetSentVerificationEmails(): void {
   sentVerificationEmails.length = 0;
 }
@@ -487,18 +509,8 @@ function sanitizeHeaderField(value: string): string {
 }
 
 export function sanitizeEmailLogMessage(raw: string, sensitiveValues: string[] = []): string {
-  let clean = raw || 'Unknown error';
-  for (const secret of sensitiveValues) {
-    if (secret && secret.length >= 4) {
-      clean = clean.split(secret).join('[REDACTED]');
-    }
-  }
-  clean = clean.replace(/\bre_[A-Za-z0-9_-]{6,}\b/g, '[REDACTED_API_KEY]');
-  clean = clean.replace(/\bBearer\s+[A-Za-z0-9._-]+\b/gi, 'Bearer [REDACTED]');
-  clean = clean.replace(/\boat_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_ORDER_TOKEN]');
-  clean = clean.replace(/\btkt_sec_[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_TICKET_TOKEN]');
-  clean = clean.replace(/([?&]token=)[^&\s"']+/gi, '$1[REDACTED]');
-  return clean.slice(0, 300);
+  const clean = redactLogString(raw || 'Unknown error', sensitiveValues);
+  return (clean || 'Unknown error').slice(0, 300);
 }
 
 export function maskEmailForLog(email: string): string {
@@ -815,7 +827,7 @@ export async function sendVerificationOtpEmail(params: {
       expiresInMinutes,
       sentAt,
     };
-    sentVerificationEmails.push(message);
+    recordCapturedEmail(sentVerificationEmails, message);
     return {
       sent: true,
       status: 'recorded',
@@ -1002,7 +1014,7 @@ export async function sendStaffInvitationEmail(params: {
       expiresInDays,
       sentAt,
     };
-    sentStaffInvitationEmails.push(message);
+    recordCapturedEmail(sentStaffInvitationEmails, message);
     return {
       sent: true,
       status: 'recorded',
@@ -1150,7 +1162,7 @@ export async function sendStaffOtpEmail(params: {
       expiresInMinutes,
       sentAt,
     };
-    sentStaffOtpEmails.push(message);
+    recordCapturedEmail(sentStaffOtpEmails, message);
     return {
       sent: true,
       status: 'recorded',
@@ -1335,7 +1347,7 @@ export async function sendTeamInvitationEmail(params: {
       expiresInDays,
       sentAt,
     };
-    sentTeamInvitationEmails.push(message);
+    recordCapturedEmail(sentTeamInvitationEmails, message);
     return {
       sent: true,
       status: 'recorded',
@@ -1482,7 +1494,7 @@ export async function sendLoginOtpEmail(params: {
       expiresInMinutes,
       sentAt,
     };
-    sentLoginOtpEmails.push(message);
+    recordCapturedEmail(sentLoginOtpEmails, message);
     return {
       sent: true,
       status: 'recorded',
@@ -1948,7 +1960,7 @@ export async function sendOrderConfirmationEmail(params: {
       templateVersion: params.snapshot.templateVersion,
       sentAt,
     };
-    sentOrderConfirmationEmails.push(message);
+    recordCapturedEmail(sentOrderConfirmationEmails, message);
     return {
       sent: true,
       status: 'recorded',
@@ -2187,8 +2199,8 @@ export async function sendLatePaymentRefundEmail(params: {
   const activeNodeEnv = getActiveNodeEnv();
   const shouldUseResendInTest = env.NODE_ENV === 'test' && Boolean(testOptions.useResendInTest);
 
-  if (activeNodeEnv === 'test' && !shouldUseResendInTest) {
-    sentLatePaymentRefundEmails.push({
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentLatePaymentRefundEmails, {
       kind: params.kind,
       to: rendered.to,
       from: rendered.from,
@@ -2409,8 +2421,8 @@ export async function sendBuyerRefundEmail(params: {
   const activeNodeEnv = getActiveNodeEnv();
   const shouldUseResendInTest = env.NODE_ENV === 'test' && Boolean(testOptions.useResendInTest);
 
-  if (activeNodeEnv === 'test' && !shouldUseResendInTest) {
-    sentBuyerRefundEmails.push({
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentBuyerRefundEmails, {
       kind: params.kind,
       to: rendered.to,
       from: rendered.from,
@@ -2595,8 +2607,8 @@ export async function sendEventCancelledBuyerEmail(params: {
   const activeNodeEnv = getActiveNodeEnv();
   const shouldUseResendInTest = env.NODE_ENV === 'test' && Boolean(testOptions.useResendInTest);
 
-  if (activeNodeEnv === 'test' && !shouldUseResendInTest) {
-    sentEventCancelledBuyerEmails.push({
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentEventCancelledBuyerEmails, {
       to: rendered.to,
       from: rendered.from,
       subject: rendered.subject,
@@ -2774,8 +2786,8 @@ export async function sendEventCancelledOrganizerEmail(params: {
   const activeNodeEnv = getActiveNodeEnv();
   const shouldUseResendInTest = env.NODE_ENV === 'test' && Boolean(testOptions.useResendInTest);
 
-  if (activeNodeEnv === 'test' && !shouldUseResendInTest) {
-    sentEventCancelledOrganizerEmails.push({
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentEventCancelledOrganizerEmails, {
       to: rendered.to,
       from: rendered.from,
       subject: rendered.subject,
@@ -2980,8 +2992,8 @@ export async function sendPasswordResetEmail(params: {
   const activeNodeEnv = getActiveNodeEnv();
   const shouldUseResendInTest = env.NODE_ENV === 'test' && Boolean(testOptions.useResendInTest);
 
-  if (activeNodeEnv === 'test' && !shouldUseResendInTest) {
-    sentPasswordResetEmails.push({
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentPasswordResetEmails, {
       to: rendered.to,
       from: rendered.from,
       subject: rendered.subject,

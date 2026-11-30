@@ -1,4 +1,9 @@
+import crypto from 'crypto';
 import { env } from '../../config/env.js';
+import { sanitizeUrlForLog, summarizeSafeErrorForLog } from '../../utils/logRedaction.js';
+import { maskEmailForLog } from '../../lib/email.service.js';
+
+export const MAX_CAPTURED_WAITLIST_EMAILS = 200;
 
 export interface WaitlistOfferEmailPayload {
   to: string;
@@ -24,58 +29,66 @@ export interface SentEmailRecord {
   sentAt: Date;
 }
 
-// In-memory log of sent emails for testing and fallback observation
+// Non-production bounded capture of waitlist emails for automated test inspection.
 export const sentWaitlistEmails: SentEmailRecord[] = [];
 
 export function resetSentWaitlistEmails(): void {
   sentWaitlistEmails.length = 0;
 }
 
+function isWaitlistEmailCaptureEnabled(): boolean {
+  if (env.NODE_ENV === 'production') {
+    return false;
+  }
+  const activeNodeEnv = (process.env.NODE_ENV || env.NODE_ENV || 'development').trim().toLowerCase();
+  return activeNodeEnv === 'test' || activeNodeEnv === 'development';
+}
+
 export async function sendWaitlistOfferEmail(
   payload: WaitlistOfferEmailPayload
 ): Promise<{ success: boolean; messageId?: string; error?: string }> {
   try {
-    const expiresAtFormatted = payload.expiresAt.toLocaleString('en-US', {
-      timeZone: 'UTC',
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    }) + ' UTC';
+    const expiresAtIso = payload.expiresAt.toISOString();
+    const messageId = `mail_wlot_${crypto.randomUUID()}`;
 
-    const emailRecord: SentEmailRecord = {
-      id: `mail_wlot_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-      to: payload.to,
-      customerName: payload.customerName,
-      eventTitle: payload.eventTitle,
-      tierName: payload.tierName,
-      quantity: payload.quantity,
-      claimUrl: payload.claimUrl,
-      expiresAt: payload.expiresAt,
-      sentAt: new Date(),
-    };
+    if (isWaitlistEmailCaptureEnabled()) {
+      const emailRecord: SentEmailRecord = {
+        id: messageId,
+        to: payload.to,
+        customerName: payload.customerName,
+        eventTitle: payload.eventTitle,
+        tierName: payload.tierName,
+        quantity: payload.quantity,
+        claimUrl: payload.claimUrl,
+        expiresAt: payload.expiresAt,
+        sentAt: new Date(),
+      };
+      while (sentWaitlistEmails.length >= MAX_CAPTURED_WAITLIST_EMAILS) {
+        sentWaitlistEmails.shift();
+      }
+      sentWaitlistEmails.push(emailRecord);
+    }
 
-    sentWaitlistEmails.push(emailRecord);
-
-    // If an external SMTP or email API (e.g. Resend) is configured in future environments,
-    // dispatch here. In current environment, record structured log and track in sentWaitlistEmails.
-    if (process.env.NODE_ENV !== 'test') {
-      console.log(
-        `[WaitlistEmail] 🎟️ Ticket offer email dispatched from ${env.EMAIL_FROM} to ${payload.to}:\n` +
-        `  Event: ${payload.eventTitle}\n` +
-        `  Tier: ${payload.quantity}x ${payload.tierName}\n` +
-        `  Claim URL: ${payload.claimUrl}\n` +
-        `  Expires: ${expiresAtFormatted}`
+    const activeNodeEnv = (process.env.NODE_ENV || env.NODE_ENV || 'development').trim().toLowerCase();
+    if (activeNodeEnv !== 'test') {
+      console.info(
+        `[WaitlistEmail] Dispatched waitlist offer id=${messageId} event=${payload.eventSlug} tier="${payload.tierName}" qty=${payload.quantity} recipient=${maskEmailForLog(payload.to)} claimPath=${sanitizeUrlForLog(payload.claimUrl)} expiresAt=${expiresAtIso}`
       );
     }
 
     return {
       success: true,
-      messageId: emailRecord.id,
+      messageId,
     };
-  } catch (error: any) {
-    console.error(`[WaitlistEmail] Failed to dispatch email to ${payload.to}:`, error);
+  } catch (error: unknown) {
+    const safeError = summarizeSafeErrorForLog(error, [payload.claimUrl, payload.declineUrl]);
+    console.error(
+      `[WaitlistEmail] Failed to dispatch waitlist offer email recipient=${maskEmailForLog(payload.to)}:`,
+      safeError
+    );
     return {
       success: false,
-      error: error?.message || 'Failed to dispatch waitlist notification email',
+      error: safeError.message || 'Failed to dispatch waitlist notification email',
     };
   }
 }

@@ -19,6 +19,8 @@ import {
 } from '../../utils/errors.js';
 import { sendWaitlistOfferEmail } from './waitlistEmail.service.js';
 import { isTicketTierHidden, isTicketTierSalesDisabled } from '../../utils/ticketTierState.js';
+import { isEventPubliclyPublished } from '../events/eventMetadata.service.js';
+import { summarizeSafeErrorForLog } from '../../utils/logRedaction.js';
 
 export const OFFER_EXPIRY_MINUTES = 30;
 
@@ -95,6 +97,10 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
     throw new BadRequestError('Cannot join waitlist for a cancelled event');
   }
 
+  if (!isEventPubliclyPublished(tier.event)) {
+    throw new NotFoundError('Event not found');
+  }
+
   if (new Date(tier.event.endAt) < new Date()) {
     throw new BadRequestError('This event has already ended');
   }
@@ -143,7 +149,7 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
 
   // Check if available inventory can satisfy the queue immediately
   await processWaitlistForTier(tier.id).catch((err) => {
-    console.error(`Error processing waitlist immediately after join for tier ${tier.id}:`, err);
+    console.error(`Error processing waitlist immediately after join for tier ${tier.id}:`, summarizeSafeErrorForLog(err));
   });
 
   const position = await prisma.ticketWaitlistEntry.count({
@@ -418,7 +424,7 @@ export async function processWaitlistForTier(
         }).catch(() => { });
       }
     } catch (err: any) {
-      console.error(`Error sending waitlist offer email for offer ${item.offerId}:`, err);
+      console.error(`Error sending waitlist offer email for offer ${item.offerId}:`, summarizeSafeErrorForLog(err));
     }
   }
 
@@ -483,6 +489,11 @@ export async function lookupWaitlistOffer(rawToken: string) {
   });
 
   if (!offer) {
+    throw new NotFoundError('Waitlist offer not found or invalid token');
+  }
+
+  // Never expose DRAFT or ARCHIVED events through public waitlist offer lookups
+  if (offer.event.status === EventStatus.DRAFT || offer.event.status === EventStatus.ARCHIVED) {
     throw new NotFoundError('Waitlist offer not found or invalid token');
   }
 
@@ -892,7 +903,7 @@ export async function sweepExpiredOffers(options?: {
         advancedCount++;
       }
     } catch (err) {
-      console.error(`Error advancing waitlist for tier ${tierId}:`, err);
+      console.error(`Error advancing waitlist for tier ${tierId}:`, summarizeSafeErrorForLog(err));
     }
   }
 

@@ -108,6 +108,7 @@ export interface TicketTier {
   reservedQuantity: number;
   soldQuantity: number;
   remainingCapacity?: number;
+  isSoldOut?: boolean;
   minPerOrder: number;
   maxPerOrder: number;
   salesStartAt?: string | null;
@@ -189,6 +190,7 @@ export interface Event {
   hideGuestCount?: boolean;
   guestCount?: number | null;
   isPasswordProtected?: boolean;
+  isLocked?: boolean;
   hasAccess?: boolean;
   youtubeVideoId?: string | null;
   youtubeVideoUrl?: string | null;
@@ -200,9 +202,9 @@ export interface Event {
   occurrenceIndex?: number | null;
   isCustomized?: boolean;
   series?: EventSeriesSummary | null;
-  minPriceInCents?: number;
-  currency?: string;
-  isSoldOut?: boolean;
+  minPriceInCents?: number | null;
+  currency?: string | null;
+  isSoldOut?: boolean | null;
   isManuallySoldOut?: boolean;
   manuallySoldOutAt?: string | null;
   createdAt?: string;

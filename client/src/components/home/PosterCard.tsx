@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Event } from '../../types';
 import { EventCoverImage } from '../events/EventCoverImage';
+import { formatDiscoveryPriceLabel } from '../../lib/fees';
 
 interface PosterCardProps {
   event: Event;
@@ -25,15 +26,6 @@ export const PosterCard: React.FC<PosterCardProps> = ({
     const month = d.toLocaleDateString('en-US', { month: 'long' }).toUpperCase();
     const year = d.getFullYear();
     return `${day} ${month} || ${year}`;
-  };
-
-  const formatPrice = (cents?: number, currency = 'USD') => {
-    if (cents === undefined || cents === 0) return 'Free';
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
-      maximumFractionDigits: 0,
-    }).format(cents / 100);
   };
 
   const venueLabel = event.venueName ? event.venueName.split(',')[0].toUpperCase() : event.city.toUpperCase();
@@ -91,7 +83,7 @@ export const PosterCard: React.FC<PosterCardProps> = ({
           <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-widest text-stone-600 dark:text-[#CBC6BC] font-bold truncate pt-0.5">
             <span className="truncate max-w-[170px]">{venueLabel}</span>
             <span className="text-[10px] text-stone-500 dark:text-[#9B958C] font-normal">
-              {event.isSoldOut ? 'SOLD OUT' : formatPrice(event.minPriceInCents, event.currency)}
+              {formatDiscoveryPriceLabel(event)}
             </span>
           </div>
         </div>

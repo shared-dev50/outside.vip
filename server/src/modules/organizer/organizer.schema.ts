@@ -3,15 +3,17 @@ import { EventCategory, EventStatus, TicketTierStatus, RecurrenceFrequency, Even
 import { extractYouTubeVideoId } from '../../utils/youtube.js';
 import { validateAndResolveTicketTierPricing } from '../checkout/checkout.financials.js';
 import { isSupportedPlatformCurrency } from '../finance/stripeCountries.js';
+import {
+  optionalSafeHttpUrlSchema,
+  requiredSafeHttpUrlSchema,
+} from '../../utils/safeUrl.js';
+import { boundedArray } from '../../utils/boundedZodArray.js';
 
 export const galleryImageInputSchema = z.object({
   id: z.string().optional(),
-  imageUrl: z
-    .string()
-    .min(1, 'Image URL is required')
-    .refine((url) => !url.startsWith('data:image/'), {
-      message: 'Base64 image data is not permitted',
-    }),
+  imageUrl: requiredSafeHttpUrlSchema('Gallery image URL', 2000, {
+    base64RejectionMessage: 'Base64 image data is not permitted',
+  }),
   publicId: z.string().optional().nullable(),
   displayOrder: z.number().int().min(0).default(0),
 });
@@ -22,13 +24,9 @@ export const eventFeatureInputSchema = z.object({
   id: z.string().optional(),
   name: z.string().trim().min(1, 'Feature name is required').max(150),
   type: z.nativeEnum(EventFeatureType).default(EventFeatureType.PERFORMER),
-  imageUrl: z
-    .string()
-    .optional()
-    .nullable()
-    .refine((url) => !url || !url.startsWith('data:image/'), {
-      message: 'Base64 image data is not permitted',
-    }),
+  imageUrl: optionalSafeHttpUrlSchema('Feature image URL', 2000, {
+    base64RejectionMessage: 'Base64 image data is not permitted',
+  }),
   imagePublicId: z.string().optional().nullable(),
   description: z.string().trim().max(500).optional().nullable(),
   displayOrder: z.number().int().min(0).default(0),
@@ -163,7 +161,12 @@ export const recurrenceRuleInputSchema = z
   .object({
     frequency: z.nativeEnum(RecurrenceFrequency),
     interval: z.number().int().min(1).max(12).default(1),
-    byWeekday: z.array(z.number().int().min(0).max(6)).optional().default([]),
+    byWeekday: boundedArray(z.number().int().min(0).max(6), {
+      max: 7,
+      maxMessage: 'At most 7 weekdays may be selected',
+    })
+      .optional()
+      .default([]),
     endDate: z.string().datetime().optional().nullable(),
     count: z.number().int().min(1).max(52).optional().nullable(),
   })
@@ -180,14 +183,12 @@ export const createEventSchema = z
     tagline: z.string().max(300).optional().nullable(),
     description: z.string().default(''),
     category: z.nativeEnum(EventCategory).default(EventCategory.MUSIC),
-    coverImageUrl: z
-      .string()
-      .min(1, 'Cover image URL is required')
-      .refine((url) => !url.startsWith('data:image/'), {
-        message: 'Base64 image data is not permitted. Please upload your image to obtain a Cloudinary URL.',
-      }),
+    coverImageUrl: requiredSafeHttpUrlSchema('Cover image URL', 2000, {
+      base64RejectionMessage:
+        'Base64 image data is not permitted. Please upload your image to obtain a Cloudinary URL.',
+    }),
     coverImagePublicId: z.string().optional().nullable(),
-    thumbnailUrl: z.string().optional().nullable(),
+    thumbnailUrl: optionalSafeHttpUrlSchema('Thumbnail URL', 2000),
     venueName: z.string().default(''),
     venueAddress: z.string().default(''),
     city: z.string().default('New York'),
@@ -201,7 +202,10 @@ export const createEventSchema = z
     ageRestriction: z.string().optional().nullable().default('18+'),
     dressCode: z.string().optional().nullable(),
     status: z.nativeEnum(EventStatus).default(EventStatus.DRAFT),
-    ticketTiers: z.array(ticketTierInputSchema).default([]),
+    ticketTiers: boundedArray(ticketTierInputSchema, {
+      max: 50,
+      maxMessage: 'Maximum 50 ticket tiers allowed per event',
+    }).default([]),
     payoutDetails: payoutDetailsInputSchema.optional().nullable(),
     recurrence: recurrenceRuleInputSchema.optional().nullable(),
     youtubeVideoUrl: z
@@ -219,8 +223,14 @@ export const createEventSchema = z
     hideGuestCount: z.boolean().default(false),
     isPasswordProtected: z.boolean().default(false),
     password: z.string().min(4, 'Password must be at least 4 characters').max(100).optional().nullable(),
-    galleryImages: z.array(galleryImageInputSchema).max(10, 'Maximum 10 gallery images allowed').default([]),
-    features: z.array(eventFeatureInputSchema).max(30, 'Maximum 30 features allowed').default([]),
+    galleryImages: boundedArray(galleryImageInputSchema, {
+      max: 10,
+      maxMessage: 'Maximum 10 gallery images allowed',
+    }).default([]),
+    features: boundedArray(eventFeatureInputSchema, {
+      max: 30,
+      maxMessage: 'Maximum 30 features allowed',
+    }).default([]),
   })
   .superRefine((data, ctx) => {
     if (new Date(data.endAt).getTime() <= new Date(data.startAt).getTime()) {
@@ -245,9 +255,12 @@ export const updateEventSchema = z.object({
   tagline: z.string().max(300).optional().nullable(),
   description: z.string().optional(),
   category: z.nativeEnum(EventCategory).optional(),
-  coverImageUrl: z.string().optional(),
+  coverImageUrl: requiredSafeHttpUrlSchema('Cover image URL', 2000, {
+    base64RejectionMessage:
+      'Base64 image data is not permitted. Please upload your image to obtain a Cloudinary URL.',
+  }).optional(),
   coverImagePublicId: z.string().optional().nullable(),
-  thumbnailUrl: z.string().optional().nullable(),
+  thumbnailUrl: optionalSafeHttpUrlSchema('Thumbnail URL', 2000),
   venueName: z.string().optional(),
   venueAddress: z.string().optional(),
   city: z.string().optional(),
@@ -261,7 +274,10 @@ export const updateEventSchema = z.object({
   ageRestriction: z.string().optional().nullable(),
   dressCode: z.string().optional().nullable(),
   status: z.nativeEnum(EventStatus).optional(),
-  ticketTiers: z.array(ticketTierInputSchema).optional(),
+  ticketTiers: boundedArray(ticketTierInputSchema, {
+    max: 50,
+    maxMessage: 'Maximum 50 ticket tiers allowed per event',
+  }).optional(),
   payoutDetails: payoutDetailsInputSchema.optional().nullable(),
   recurrence: recurrenceRuleInputSchema.optional().nullable(),
   applyToFuture: z.boolean().optional().default(false),
@@ -280,8 +296,14 @@ export const updateEventSchema = z.object({
   hideGuestCount: z.boolean().optional(),
   isPasswordProtected: z.boolean().optional(),
   password: z.string().min(4, 'Password must be at least 4 characters').max(100).optional().nullable(),
-  galleryImages: z.array(galleryImageInputSchema).max(10, 'Maximum 10 gallery images allowed').optional(),
-  features: z.array(eventFeatureInputSchema).max(30).optional(),
+  galleryImages: boundedArray(galleryImageInputSchema, {
+    max: 10,
+    maxMessage: 'Maximum 10 gallery images allowed',
+  }).optional(),
+  features: boundedArray(eventFeatureInputSchema, {
+    max: 30,
+    maxMessage: 'Maximum 30 features allowed',
+  }).optional(),
 });
 
 export type CreateEventInput = z.infer<typeof createEventSchema>;
@@ -292,14 +314,18 @@ export const cancelEventBodySchema = z.object({
 });
 
 export const earningsPreviewInputSchema = z.object({
-  tiers: z
-    .array(
-      z.object({
-        priceInCents: z.number().int().min(0, 'Price must be 0 or greater'),
-        capacity: z.number().int().min(1, 'Capacity must be at least 1').default(1),
-      })
-    )
-    .min(1, 'At least one tier is required'),
+  tiers: boundedArray(
+    z.object({
+      priceInCents: z.number().int().min(0, 'Price must be 0 or greater'),
+      capacity: z.number().int().min(1, 'Capacity must be at least 1').default(1),
+    }),
+    {
+      min: 1,
+      minMessage: 'At least one tier is required',
+      max: 50,
+      maxMessage: 'Maximum 50 ticket tiers allowed',
+    }
+  ),
 });
 
 export type EarningsPreviewInput = z.infer<typeof earningsPreviewInputSchema>;
@@ -311,10 +337,10 @@ export const organizerWorkspaceSchema = z.object({
     .min(2, 'Organizer or collective name must be at least 2 characters')
     .max(150),
   bio: z.string().trim().max(2000).optional().nullable(),
-  websiteUrl: z.string().trim().max(500).optional().nullable(),
+  websiteUrl: optionalSafeHttpUrlSchema('Website URL', 500),
   instagramHandle: z.string().trim().max(100).optional().nullable(),
   twitterHandle: z.string().trim().max(100).optional().nullable(),
-  logoUrl: z.string().trim().max(1000).optional().nullable(),
+  logoUrl: optionalSafeHttpUrlSchema('Logo URL', 1000),
 });
 
 export type OrganizerWorkspaceInput = z.infer<typeof organizerWorkspaceSchema>;
@@ -330,11 +356,27 @@ export const STATUS_ALIAS_MAP: Record<string, OrderStatus> = {
 
 export const organizerOrdersQuerySchema = z.object({
   status: z
-    .union([z.string(), z.array(z.string())])
+    .union([
+      z.string().max(500, 'Status filter parameter is too long'),
+      boundedArray(z.string().max(50), {
+        max: 20,
+        maxMessage: 'Too many status filters',
+      }),
+    ])
     .optional()
     .transform((val, ctx) => {
       if (!val) return undefined;
       const rawList = Array.isArray(val) ? val : val.split(',');
+      if (rawList.length > 20) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.too_big,
+          maximum: 20,
+          type: 'array',
+          inclusive: true,
+          message: 'Too many status filters',
+        });
+        return z.NEVER;
+      }
       const normalized: OrderStatus[] = [];
       for (const item of rawList) {
         const trimmed = item.trim().toUpperCase();

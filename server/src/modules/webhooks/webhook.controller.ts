@@ -3,14 +3,15 @@ import Stripe from 'stripe';
 import { stripe } from '../../lib/stripe.js';
 import { env } from '../../config/env.js';
 import { redactSensitiveData } from '../finance/stripeError.js';
-import { processStripeWebhookEvent } from './webhook.service.js';
+import { processStripeWebhookEvent, StripeWebhookScope, WebhookScopeError } from './webhook.service.js';
 
 async function verifyAndDispatchStripeWebhook(
   req: Request,
   res: Response,
-  options?: { requireConnectScope?: boolean }
+  options: { scope: StripeWebhookScope }
 ): Promise<void> {
-  const requireConnectScope = Boolean(options?.requireConnectScope);
+  const expectedScope: StripeWebhookScope = options.scope;
+  const requireConnectScope = expectedScope === 'connect';
   const signature = req.headers['stripe-signature'];
 
   if (!signature || typeof signature !== 'string') {
@@ -73,9 +74,45 @@ async function verifyAndDispatchStripeWebhook(
     return;
   }
 
+  if (
+    parsedEnvelope?.account !== undefined &&
+    parsedEnvelope?.account !== null &&
+    typeof parsedEnvelope.account !== 'string'
+  ) {
+    console.warn('[StripeWebhook][ScopeMismatch]', {
+      endpoint: req.path,
+      expectedScope,
+      reason: 'MALFORMED_ACCOUNT_FIELD',
+    });
+    res.status(400).json({
+      success: false,
+      error: {
+        message: 'Webhook signature verification failed: malformed event account field',
+        statusCode: 400,
+      },
+    });
+    return;
+  }
+
   const envelopeAccount =
     typeof parsedEnvelope?.account === 'string' ? parsedEnvelope.account.trim() : '';
   const isConnectScopedEvent = envelopeAccount.length > 0;
+
+  if (!requireConnectScope && isConnectScopedEvent) {
+    console.warn('[StripeWebhook][ScopeMismatch]', {
+      endpoint: req.path,
+      expectedScope: 'platform',
+      observedScope: 'connect',
+    });
+    res.status(400).json({
+      success: false,
+      error: {
+        message: 'Webhook signature verification failed: Platform endpoint does not accept connected-account events',
+        statusCode: 400,
+      },
+    });
+    return;
+  }
 
   if (requireConnectScope && !isConnectScopedEvent) {
     console.warn('[StripeWebhook][ScopeMismatch]', {
@@ -96,8 +133,8 @@ async function verifyAndDispatchStripeWebhook(
   let event: Stripe.Event | null = null;
   let lastErrorMessage = 'Invalid signature';
 
-  if (requireConnectScope || isConnectScopedEvent) {
-    // Connected-account events MUST ONLY be verified using an independent STRIPE_CONNECT_WEBHOOK_SECRET.
+  if (requireConnectScope) {
+    // Connected-account events on /stripe/connect MUST ONLY be verified using an independent STRIPE_CONNECT_WEBHOOK_SECRET.
     if (!connectSecret || connectSecret === 'whsec_placeholder') {
       console.error('[StripeWebhook][ConfigUnavailable]', {
         endpoint: req.path,
@@ -121,7 +158,7 @@ async function verifyAndDispatchStripeWebhook(
       lastErrorMessage = connectErr?.message || 'Signature verification failed';
     }
   } else {
-    // Platform events (!event.account) MUST ONLY be verified using STRIPE_WEBHOOK_SECRET.
+    // Platform events (!event.account) on /stripe MUST ONLY be verified using STRIPE_WEBHOOK_SECRET.
     const canVerifyPlatformInCurrentEnv =
       Boolean(platformSecret) &&
       (platformSecret !== 'whsec_placeholder' || process.env.NODE_ENV === 'test');
@@ -152,7 +189,7 @@ async function verifyAndDispatchStripeWebhook(
   if (!event) {
     console.warn('[StripeWebhook][InvalidSignature]', {
       endpoint: req.path,
-      scope: requireConnectScope || isConnectScopedEvent ? 'connect' : 'platform',
+      scope: expectedScope,
       reason: redactSensitiveData(lastErrorMessage),
     });
 
@@ -166,12 +203,18 @@ async function verifyAndDispatchStripeWebhook(
     return;
   }
 
+  const verifiedRawAccount = (event as { account?: unknown }).account;
   const verifiedAccount =
-    typeof (event as any).account === 'string' ? (event as any).account.trim() : '';
+    typeof verifiedRawAccount === 'string' ? verifiedRawAccount.trim() : '';
   const verifiedIsConnectEvent = verifiedAccount.length > 0;
-  if (verifiedIsConnectEvent !== isConnectScopedEvent || (requireConnectScope && !verifiedIsConnectEvent)) {
+  if (
+    (verifiedRawAccount !== undefined && verifiedRawAccount !== null && typeof verifiedRawAccount !== 'string') ||
+    verifiedIsConnectEvent !== requireConnectScope
+  ) {
     console.warn('[StripeWebhook][ScopeMismatch]', {
       endpoint: req.path,
+      expectedScope,
+      observedScope: verifiedIsConnectEvent ? 'connect' : 'platform',
       eventId: event.id,
       eventType: event.type,
     });
@@ -186,14 +229,33 @@ async function verifyAndDispatchStripeWebhook(
   }
 
   try {
-    const result = await processStripeWebhookEvent(event);
+    const result = await processStripeWebhookEvent(event, { scope: expectedScope });
     res.status(200).json({ received: true, ...result });
   } catch (error: any) {
+    if (error instanceof WebhookScopeError) {
+      console.warn('[StripeWebhook][ScopeBoundaryRejected]', {
+        endpoint: req.path,
+        expectedScope,
+        eventId: event.id,
+        eventType: event.type,
+        code: error.code,
+      });
+      res.status(error.statusCode).json({
+        success: false,
+        error: {
+          message: error.message,
+          statusCode: error.statusCode,
+          code: error.code,
+        },
+      });
+      return;
+    }
+
     console.error('[StripeWebhook][ProcessingFailed]', {
       endpoint: req.path,
       eventId: event.id,
       eventType: event.type,
-      scope: verifiedIsConnectEvent ? 'connect' : 'platform',
+      scope: expectedScope,
       errorCode: error?.code || error?.anomalyCode || null,
       message: redactSensitiveData(error?.message || 'Webhook processing error'),
     });
@@ -208,9 +270,9 @@ async function verifyAndDispatchStripeWebhook(
 }
 
 export async function handleStripeWebhook(req: Request, res: Response): Promise<void> {
-  await verifyAndDispatchStripeWebhook(req, res, { requireConnectScope: false });
+  await verifyAndDispatchStripeWebhook(req, res, { scope: 'platform' });
 }
 
 export async function handleStripeConnectWebhook(req: Request, res: Response): Promise<void> {
-  await verifyAndDispatchStripeWebhook(req, res, { requireConnectScope: true });
+  await verifyAndDispatchStripeWebhook(req, res, { scope: 'connect' });
 }

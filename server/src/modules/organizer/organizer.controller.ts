@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
-import { EventStatus, TicketTierStatus, OrderStatus, TicketStatus, RecurrenceFrequency, Role, EventStaffStatus, Prisma } from '@prisma/client';
+import { AccountStatus, EventStatus, TicketTierStatus, OrderStatus, TicketStatus, RecurrenceFrequency, Role, EventStaffStatus, EventTeamRole, TeamMemberStatus, Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import {
   createEventSchema,
@@ -21,9 +21,12 @@ import {
   executeEventCancellationInTx,
 } from '../events/eventCancellation.service.js';
 import { triggerEmailOutboxDispatch } from '../notifications/emailOutboxWorker.js';
-import { NotFoundError, ForbiddenError, BadRequestError, ConflictError, UnauthorizedError } from '../../utils/errors.js';
+import { NotFoundError, ForbiddenError, BadRequestError, ConflictError, UnauthorizedError, TooManyRequestsError } from '../../utils/errors.js';
 import { getRedisClient } from '../../lib/redis.js';
-import { invalidateUserAuthCache } from '../../lib/session.service.js';
+import {
+  checkRedisSlidingWindowRateLimit,
+  invalidateUserAuthCache,
+} from '../../lib/session.service.js';
 import { calculateOccurrences, formatOccurrenceSlugSuffix } from '../events/recurrence.service.js';
 import { assertStripeReadyForPaidPublishing } from '../finance/finance.service.js';
 import { recordAdminAuditLog } from '../../lib/auditLogger.js';
@@ -31,9 +34,16 @@ import {
   isCloudinaryConfigured,
   generateSignedUploadParams,
   uploadImageBuffer,
-  deleteCloudinaryAsset,
   generateThumbnailUrl,
+  getOrganizerCloudinaryFolder,
 } from '../../lib/cloudinary.js';
+import {
+  acquireCloudinaryAssetLocksInTx,
+  cleanupOrphanedCloudinaryAssets,
+  normalizePublicIdValue,
+  validateEventAssetPublicIds,
+  withCloudinaryAssetAttachLocks,
+} from '../../lib/cloudinaryCleanup.js';
 import {
   maskAccountNumber,
   getAccountNumberLast4,
@@ -42,6 +52,23 @@ import {
 } from '../../lib/payoutCrypto.js';
 import { extractYouTubeVideoId, normalizeYouTubeUrl } from '../../utils/youtube.js';
 import { hashEventPassword } from '../events/passwordAccess.service.js';
+import { sanitizePersistedHttpUrl } from '../../utils/safeUrl.js';
+import { omitSecretFieldsFromEvent, sanitizePublicUser } from '../../lib/responseSanitizers.js';
+
+function sanitizeOrganizerProfileUrls<
+  T extends { websiteUrl?: string | null; logoUrl?: string | null; [key: string]: any } | null | undefined,
+>(profile: T): T {
+  if (!profile) return profile;
+  return {
+    ...profile,
+    ...(profile.websiteUrl !== undefined && {
+      websiteUrl: sanitizePersistedHttpUrl(profile.websiteUrl),
+    }),
+    ...(profile.logoUrl !== undefined && {
+      logoUrl: sanitizePersistedHttpUrl(profile.logoUrl),
+    }),
+  };
+}
 import {
   isTicketTierHidden,
   isTicketTierSalesDisabled,
@@ -213,7 +240,7 @@ export async function getOrganizerWorkspace(
     res.json({
       success: true,
       data: {
-        organizer: profile,
+        organizer: sanitizeOrganizerProfileUrls(profile),
       },
     });
   } catch (error) {
@@ -292,7 +319,7 @@ export async function upsertOrganizerWorkspace(
     res.status(existing ? 200 : 201).json({
       success: true,
       data: {
-        organizer: profile,
+        organizer: sanitizeOrganizerProfileUrls(profile),
       },
     });
   } catch (error) {
@@ -437,6 +464,8 @@ export async function listOrganizerEvents(req: Request, res: Response, next: Nex
       const accessRole: 'OWNER' | 'ADMIN' = isOwner ? 'OWNER' : 'ADMIN';
       enhanced.push({
         ...rest,
+        coverImageUrl: sanitizePersistedHttpUrl(rest.coverImageUrl) ?? '',
+        thumbnailUrl: sanitizePersistedHttpUrl(rest.thumbnailUrl),
         isOwner,
         accessRole,
         permissions: isOwner ? null : (adminPerms ?? null),
@@ -541,9 +570,12 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
 
     const effectivePayout = isOwner ? (event.payoutDetails || event.organizer?.payoutDetails || null) : null;
     const sanitizedPayout = isOwner ? sanitizePayoutDetails(effectivePayout) : null;
+    const safeOrganizerUser = sanitizePublicUser(event.organizer);
     const sanitizedOrganizer = {
-      ...event.organizer,
-      payoutDetails: isOwner ? sanitizePayoutDetails(event.organizer?.payoutDetails) : null,
+      ...safeOrganizerUser,
+      avatarUrl: sanitizePersistedHttpUrl(safeOrganizerUser?.avatarUrl),
+      organizer: sanitizeOrganizerProfileUrls(safeOrganizerUser?.organizer),
+      payoutDetails: isOwner ? sanitizePayoutDetails(safeOrganizerUser?.payoutDetails) : null,
     };
 
     const tierIds = event.ticketTiers.map((t) => t.id);
@@ -581,15 +613,25 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
       waitlistOfferedCount: waitlistStats[tier.id]?.offered ?? 0,
     }));
 
+    const { passwordHash: _passwordHash, ...eventWithoutSecret } = event;
     const sanitizedEvent = {
-      ...event,
+      ...eventWithoutSecret,
+      coverImageUrl: sanitizePersistedHttpUrl(event.coverImageUrl) ?? '',
+      thumbnailUrl: sanitizePersistedHttpUrl(event.thumbnailUrl),
+      galleryImages: event.galleryImages.map((img) => ({
+        ...img,
+        imageUrl: sanitizePersistedHttpUrl(img.imageUrl) ?? '',
+      })),
+      features: event.features.map((feat) => ({
+        ...feat,
+        imageUrl: sanitizePersistedHttpUrl(feat.imageUrl),
+      })),
       isOwner,
       accessRole: (isOwner ? 'OWNER' : 'ADMIN') as 'OWNER' | 'ADMIN',
       permissions: isOwner ? null : adminPermissions,
       isSoldOut: computeEffectiveSoldOut(event),
       isManuallySoldOut: Boolean(event.isManuallySoldOut),
       ticketTiers: enrichedTicketTiers,
-      passwordHash: undefined,
       payoutDetails: sanitizedPayout,
       payoutDetailsId: isOwner ? event.payoutDetailsId : null,
       organizer: sanitizedOrganizer,
@@ -606,15 +648,152 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
   }
 }
 
+export const UPLOAD_SIGN_BURST_MAX = 25;
+export const UPLOAD_SIGN_BURST_WINDOW_MS = 5 * 60 * 1000;
+export const UPLOAD_SIGN_HOURLY_MAX = 60;
+export const UPLOAD_SIGN_HOURLY_WINDOW_MS = 60 * 60 * 1000;
+
+export const UPLOAD_DIRECT_BURST_MAX = 15;
+export const UPLOAD_DIRECT_BURST_WINDOW_MS = 5 * 60 * 1000;
+export const UPLOAD_DIRECT_HOURLY_MAX = 40;
+export const UPLOAD_DIRECT_HOURLY_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * Authorizes organizer-studio media uploads exclusively for active, email-verified:
+ * - ORGANIZER / platform ADMIN accounts
+ * - Delegated EventTeamMember ADMIN accounts holding `canEditDetails` permission
+ * Ordinary ATTENDEE accounts, HOSTs, and ticket-only Event Admins are rejected (403).
+ */
+export async function requireUploadAuthorization(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user?.userId) {
+      throw new UnauthorizedError('Authentication required to upload event media.');
+    }
+
+    if (req.user.accountStatus && req.user.accountStatus !== AccountStatus.ACTIVE) {
+      throw new ForbiddenError('Account is suspended or inactive.');
+    }
+
+    if (!req.user.emailVerified) {
+      throw new ForbiddenError('Verified email address is required to upload event media.');
+    }
+
+    if (req.user.role === Role.ORGANIZER || req.user.role === Role.ADMIN) {
+      next();
+      return;
+    }
+
+    if (prisma.eventTeamMember && typeof prisma.eventTeamMember.findMany === 'function') {
+      const adminMemberships = await prisma.eventTeamMember.findMany({
+        where: {
+          userId: req.user.userId,
+          role: EventTeamRole.ADMIN,
+          status: TeamMemberStatus.ACTIVE,
+        },
+        select: { permissions: true },
+      });
+
+      const hasEditableEventAdminAccess = adminMemberships.some(
+        (m) => parseAdminPermissions(m.permissions).canEditDetails
+      );
+      if (hasEditableEventAdminAccess) {
+        next();
+        return;
+      }
+    }
+
+    throw new ForbiddenError(
+      'Access denied. Organizer or authorized Event Admin privileges are required to upload event media.'
+    );
+  } catch (error) {
+    next(error);
+  }
+}
+
+function createUploadRateLimitMiddleware(params: {
+  scope: string;
+  burstMax: number;
+  burstWindowMs: number;
+  hourlyMax: number;
+  hourlyWindowMs: number;
+  actionLabel: string;
+}) {
+  return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = req.user?.userId;
+      if (!userId) {
+        throw new UnauthorizedError('Authentication required to upload event media.');
+      }
+
+      const burstLimit = await checkRedisSlidingWindowRateLimit(
+        `${params.scope}:burst:user:${userId}`,
+        params.burstMax,
+        params.burstWindowMs
+      );
+      if (!burstLimit.allowed) {
+        throw new TooManyRequestsError(
+          `Too many ${params.actionLabel} requests. Please try again in ${burstLimit.retryAfterSeconds} seconds.`,
+          'UPLOAD_RATE_LIMIT_EXCEEDED',
+          burstLimit.retryAfterSeconds
+        );
+      }
+
+      const hourlyLimit = await checkRedisSlidingWindowRateLimit(
+        `${params.scope}:hourly:user:${userId}`,
+        params.hourlyMax,
+        params.hourlyWindowMs
+      );
+      if (!hourlyLimit.allowed) {
+        throw new TooManyRequestsError(
+          `Hourly ${params.actionLabel} limit exceeded. Please try again in ${hourlyLimit.retryAfterSeconds} seconds.`,
+          'UPLOAD_RATE_LIMIT_EXCEEDED',
+          hourlyLimit.retryAfterSeconds
+        );
+      }
+
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+export const enforceUploadSignRateLimit = createUploadRateLimitMiddleware({
+  scope: 'upload_sign',
+  burstMax: UPLOAD_SIGN_BURST_MAX,
+  burstWindowMs: UPLOAD_SIGN_BURST_WINDOW_MS,
+  hourlyMax: UPLOAD_SIGN_HOURLY_MAX,
+  hourlyWindowMs: UPLOAD_SIGN_HOURLY_WINDOW_MS,
+  actionLabel: 'upload signature',
+});
+
+export const enforceDirectUploadRateLimit = createUploadRateLimitMiddleware({
+  scope: 'upload_direct',
+  burstMax: UPLOAD_DIRECT_BURST_MAX,
+  burstWindowMs: UPLOAD_DIRECT_BURST_WINDOW_MS,
+  hourlyMax: UPLOAD_DIRECT_HOURLY_MAX,
+  hourlyWindowMs: UPLOAD_DIRECT_HOURLY_WINDOW_MS,
+  actionLabel: 'image upload',
+});
+
 export async function getUploadSignature(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
+    if (req.body && typeof req.body === 'object' && typeof req.body.eventId === 'string' && req.body.eventId.trim()) {
+      await resolveEventAuthorization(req.body.eventId.trim(), req.user!, 'canEditDetails');
+    }
+
     if (!isCloudinaryConfigured()) {
       throw new BadRequestError(
         'Cloudinary is not configured on the server. Please configure CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET.'
       );
     }
 
-    const signParams = generateSignedUploadParams();
+    const userFolder = getOrganizerCloudinaryFolder(req.user!.userId);
+    const signParams = generateSignedUploadParams(userFolder);
     res.json({
       success: true,
       data: signParams,
@@ -626,6 +805,10 @@ export async function getUploadSignature(req: Request, res: Response, next: Next
 
 export async function handleDirectUpload(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
+    if (req.body && typeof req.body === 'object' && typeof req.body.eventId === 'string' && req.body.eventId.trim()) {
+      await resolveEventAuthorization(req.body.eventId.trim(), req.user!, 'canEditDetails');
+    }
+
     if (!req.file || !req.file.buffer) {
       throw new BadRequestError('No image file uploaded.');
     }
@@ -636,7 +819,8 @@ export async function handleDirectUpload(req: Request, res: Response, next: Next
       );
     }
 
-    const uploadResult = await uploadImageBuffer(req.file.buffer);
+    const userFolder = getOrganizerCloudinaryFolder(req.user!.userId);
+    const uploadResult = await uploadImageBuffer(req.file.buffer, userFolder);
 
     res.json({
       success: true,
@@ -658,6 +842,32 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
   try {
     const organizerId = req.user!.userId;
     const input = createEventSchema.parse(req.body);
+
+    const normalizedCoverPublicId = normalizePublicIdValue(input.coverImagePublicId) ?? null;
+    const normalizedGalleryImages = (input.galleryImages || []).map((img, i) => ({
+      imageUrl: img.imageUrl,
+      publicId: normalizePublicIdValue(img.publicId) ?? null,
+      displayOrder: img.displayOrder !== undefined ? img.displayOrder : i,
+    }));
+    const normalizedFeatures = (input.features || []).map((feat, i) => ({
+      name: feat.name,
+      type: feat.type,
+      imageUrl: feat.imageUrl || null,
+      imagePublicId: normalizePublicIdValue(feat.imagePublicId) ?? null,
+      description: feat.description || null,
+      displayOrder: feat.displayOrder !== undefined ? feat.displayOrder : i,
+    }));
+
+    const attachedAssetIds: Array<string | null> = [
+      normalizedCoverPublicId,
+      ...normalizedGalleryImages.map((g) => g.publicId),
+      ...normalizedFeatures.map((f) => f.imagePublicId),
+    ];
+
+    validateEventAssetPublicIds({
+      actorUserId: organizerId,
+      publicIds: attachedAssetIds,
+    });
 
     await ensureOrganizerWorkspaceForUser(organizerId);
 
@@ -729,11 +939,10 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
         res.status(200).json({
           success: true,
           data: {
-            event: {
+            event: omitSecretFieldsFromEvent({
               ...recentDuplicate,
               ticketTiers: recentDuplicate.ticketTiers.map(normalizeTicketTierFlags),
-              passwordHash: undefined,
-            },
+            }),
           },
         });
         return;
@@ -748,7 +957,181 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
         rule: input.recurrence,
       });
 
-      const result = await prisma.$transaction(async (tx) => {
+      const result = await withCloudinaryAssetAttachLocks(attachedAssetIds, () =>
+        prisma.$transaction(async (tx) => {
+          await acquireCloudinaryAssetLocksInTx(tx, attachedAssetIds);
+
+          let payoutDetailsId: string | null = null;
+          if (input.payoutDetails) {
+            const savedPayout = await saveOrganizerPayoutDetails(tx, organizerId, input.payoutDetails);
+            payoutDetailsId = savedPayout.id;
+          } else {
+            const existingPayout = await tx.organizerPayoutDetails.findUnique({
+              where: { userId: organizerId },
+            });
+            if (existingPayout) {
+              payoutDetailsId = existingPayout.id;
+            }
+          }
+
+          const series = await tx.eventSeries.create({
+            data: {
+              organizerId,
+              title: input.title,
+              frequency: input.recurrence!.frequency,
+              interval: input.recurrence!.interval ?? 1,
+              byWeekday: input.recurrence!.byWeekday ?? [],
+              startDate: new Date(input.startAt),
+              endDate: input.recurrence!.endDate ? new Date(input.recurrence!.endDate) : null,
+              count: input.recurrence!.count ?? occurrences.length,
+              timezone: input.timezone,
+              showOnExplore: input.showOnExplore,
+              hideGuestCount: input.hideGuestCount,
+              isPasswordProtected: input.isPasswordProtected,
+              passwordHash,
+              youtubeVideoId,
+              youtubeVideoUrl,
+            },
+          });
+
+          const createdEvents = [];
+          for (const occ of occurrences) {
+            const occSuffix = occ.occurrenceIndex === 1 ? '' : `-${formatOccurrenceSlugSuffix(occ.startAt, input.timezone)}`;
+            const candidateBaseSlug = `${baseSlug}${occSuffix}`;
+            let occSlug = candidateBaseSlug;
+            let counter = 1;
+            while (await tx.event.findUnique({ where: { slug: occSlug } })) {
+              counter++;
+              occSlug = `${candidateBaseSlug}-${counter}`;
+            }
+
+            const created = await tx.event.create({
+              data: {
+                slug: occSlug,
+                seriesId: series.id,
+                occurrenceIndex: occ.occurrenceIndex,
+                isCustomized: false,
+                organizerId,
+                title: input.title,
+                tagline: input.tagline,
+                description: input.description,
+                category: input.category,
+                status: input.status,
+                coverImageUrl: input.coverImageUrl,
+                coverImagePublicId: normalizedCoverPublicId,
+                thumbnailUrl:
+                  input.thumbnailUrl ||
+                  (normalizedCoverPublicId ? generateThumbnailUrl(input.coverImageUrl) : null),
+                venueName: normalizedLocation.venueName,
+                venueAddress: normalizedLocation.venueAddress,
+                city: normalizedLocation.city,
+                country: normalizedLocation.country,
+                latitude: normalizedLocation.latitude,
+                longitude: normalizedLocation.longitude,
+                placeId: normalizedLocation.placeId,
+                startAt: occ.startAt,
+                endAt: occ.endAt,
+                timezone: input.timezone,
+                ageRestriction: input.ageRestriction,
+                dressCode: input.dressCode,
+                showOnExplore: input.showOnExplore,
+                hideGuestCount: input.hideGuestCount,
+                isPasswordProtected: input.isPasswordProtected,
+                passwordHash,
+                youtubeVideoId,
+                youtubeVideoUrl,
+                payoutDetailsId,
+                galleryImages: {
+                  create: normalizedGalleryImages,
+                },
+                features: {
+                  create: normalizedFeatures,
+                },
+                ticketTiers: {
+                  create: input.ticketTiers.map((tier) => {
+                    const shiftMs = occ.startAt.getTime() - occurrences[0].startAt.getTime();
+                    const tierState = resolveTicketTierPersistenceState(tier);
+                    return {
+                      name: tier.name,
+                      description: tier.description,
+                      priceInCents: tier.priceInCents,
+                      currency: tier.currency,
+                      totalCapacity: tier.totalCapacity,
+                      minPerOrder: tier.minPerOrder,
+                      maxPerOrder: tier.maxPerOrder,
+                      salesStartAt: tier.salesStartAt
+                        ? new Date(new Date(tier.salesStartAt).getTime() + shiftMs)
+                        : null,
+                      salesEndAt: tier.salesEndAt
+                        ? new Date(new Date(tier.salesEndAt).getTime() + shiftMs)
+                        : null,
+                      validityStartAt: tier.validityStartAt
+                        ? new Date(new Date(tier.validityStartAt).getTime() + shiftMs)
+                        : null,
+                      validityEndAt: tier.validityEndAt
+                        ? new Date(new Date(tier.validityEndAt).getTime() + shiftMs)
+                        : null,
+                      status: tierState.status,
+                      isHidden: tierState.isHidden,
+                      salesDisabled: tierState.salesDisabled,
+                      waitlistEnabled: tier.waitlistEnabled ?? false,
+                    };
+                  }),
+                },
+              },
+              include: {
+                ticketTiers: true,
+                galleryImages: { orderBy: { displayOrder: 'asc' } },
+                features: { orderBy: { displayOrder: 'asc' } },
+                payoutDetails: true,
+              },
+            });
+            createdEvents.push(created);
+          }
+
+          return {
+            primaryEvent: createdEvents[0],
+            series,
+            occurrences: createdEvents,
+          };
+        })
+      );
+
+      res.status(201).json({
+        success: true,
+        data: {
+          event: omitSecretFieldsFromEvent({
+            ...result.primaryEvent,
+            ticketTiers: result.primaryEvent.ticketTiers.map(normalizeTicketTierFlags),
+            series: omitSecretFieldsFromEvent({
+              ...result.series,
+              occurrencesCount: result.occurrences.length,
+              occurrences: result.occurrences.map((e) => ({
+                id: e.id,
+                slug: e.slug,
+                startAt: e.startAt,
+                endAt: e.endAt,
+                occurrenceIndex: e.occurrenceIndex,
+                status: e.status,
+              })),
+            }),
+          }),
+        },
+      });
+      return;
+    }
+
+    let slug = baseSlug;
+    let counter = 1;
+    while (await prisma.event.findUnique({ where: { slug } })) {
+      counter++;
+      slug = `${baseSlug}-${counter}`;
+    }
+
+    const event = await withCloudinaryAssetAttachLocks(attachedAssetIds, () =>
+      prisma.$transaction(async (tx) => {
+        await acquireCloudinaryAssetLocksInTx(tx, attachedAssetIds);
+
         let payoutDetailsId: string | null = null;
         if (input.payoutDetails) {
           const savedPayout = await saveOrganizerPayoutDetails(tx, organizerId, input.payoutDetails);
@@ -762,286 +1145,88 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
           }
         }
 
-        const series = await tx.eventSeries.create({
+        return tx.event.create({
           data: {
+            slug,
             organizerId,
             title: input.title,
-            frequency: input.recurrence!.frequency,
-            interval: input.recurrence!.interval ?? 1,
-            byWeekday: input.recurrence!.byWeekday ?? [],
-            startDate: new Date(input.startAt),
-            endDate: input.recurrence!.endDate ? new Date(input.recurrence!.endDate) : null,
-            count: input.recurrence!.count ?? occurrences.length,
+            tagline: input.tagline,
+            description: input.description,
+            category: input.category,
+            status: input.status,
+            coverImageUrl: input.coverImageUrl,
+            coverImagePublicId: normalizedCoverPublicId,
+            thumbnailUrl:
+              input.thumbnailUrl ||
+              (normalizedCoverPublicId ? generateThumbnailUrl(input.coverImageUrl) : null),
+            venueName: normalizedLocation.venueName,
+            venueAddress: normalizedLocation.venueAddress,
+            city: normalizedLocation.city,
+            country: normalizedLocation.country,
+            latitude: normalizedLocation.latitude,
+            longitude: normalizedLocation.longitude,
+            placeId: normalizedLocation.placeId,
+            startAt: new Date(input.startAt),
+            endAt: new Date(input.endAt),
             timezone: input.timezone,
+            ageRestriction: input.ageRestriction,
+            dressCode: input.dressCode,
             showOnExplore: input.showOnExplore,
             hideGuestCount: input.hideGuestCount,
             isPasswordProtected: input.isPasswordProtected,
             passwordHash,
             youtubeVideoId,
             youtubeVideoUrl,
+            payoutDetailsId,
+            galleryImages: {
+              create: normalizedGalleryImages,
+            },
+            features: {
+              create: normalizedFeatures,
+            },
+            ticketTiers: {
+              create: input.ticketTiers.map((tier) => {
+                const tierState = resolveTicketTierPersistenceState(tier);
+                return {
+                  name: tier.name,
+                  description: tier.description,
+                  priceInCents: tier.priceInCents,
+                  currency: tier.currency,
+                  totalCapacity: tier.totalCapacity,
+                  minPerOrder: tier.minPerOrder,
+                  maxPerOrder: tier.maxPerOrder,
+                  salesStartAt: tier.salesStartAt ? new Date(tier.salesStartAt) : null,
+                  salesEndAt: tier.salesEndAt ? new Date(tier.salesEndAt) : null,
+                  validityStartAt: tier.validityStartAt ? new Date(tier.validityStartAt) : null,
+                  validityEndAt: tier.validityEndAt ? new Date(tier.validityEndAt) : null,
+                  status: tierState.status,
+                  isHidden: tierState.isHidden,
+                  salesDisabled: tierState.salesDisabled,
+                  waitlistEnabled: tier.waitlistEnabled ?? false,
+                };
+              }),
+            },
+          },
+          include: {
+            ticketTiers: true,
+            galleryImages: { orderBy: { displayOrder: 'asc' } },
+            features: { orderBy: { displayOrder: 'asc' } },
+            payoutDetails: true,
           },
         });
-
-        const createdEvents = [];
-        for (const occ of occurrences) {
-          const occSuffix = occ.occurrenceIndex === 1 ? '' : `-${formatOccurrenceSlugSuffix(occ.startAt, input.timezone)}`;
-          const candidateBaseSlug = `${baseSlug}${occSuffix}`;
-          let occSlug = candidateBaseSlug;
-          let counter = 1;
-          while (await tx.event.findUnique({ where: { slug: occSlug } })) {
-            counter++;
-            occSlug = `${candidateBaseSlug}-${counter}`;
-          }
-
-          const created = await tx.event.create({
-            data: {
-              slug: occSlug,
-              seriesId: series.id,
-              occurrenceIndex: occ.occurrenceIndex,
-              isCustomized: false,
-              organizerId,
-              title: input.title,
-              tagline: input.tagline,
-              description: input.description,
-              category: input.category,
-              status: input.status,
-              coverImageUrl: input.coverImageUrl,
-              coverImagePublicId: input.coverImagePublicId || null,
-              thumbnailUrl:
-                input.thumbnailUrl ||
-                (input.coverImagePublicId ? generateThumbnailUrl(input.coverImageUrl) : null),
-              venueName: normalizedLocation.venueName,
-              venueAddress: normalizedLocation.venueAddress,
-              city: normalizedLocation.city,
-              country: normalizedLocation.country,
-              latitude: normalizedLocation.latitude,
-              longitude: normalizedLocation.longitude,
-              placeId: normalizedLocation.placeId,
-              startAt: occ.startAt,
-              endAt: occ.endAt,
-              timezone: input.timezone,
-              ageRestriction: input.ageRestriction,
-              dressCode: input.dressCode,
-              showOnExplore: input.showOnExplore,
-              hideGuestCount: input.hideGuestCount,
-              isPasswordProtected: input.isPasswordProtected,
-              passwordHash,
-              youtubeVideoId,
-              youtubeVideoUrl,
-              payoutDetailsId,
-              galleryImages: {
-                create: (input.galleryImages || []).map((img, i) => ({
-                  imageUrl: img.imageUrl,
-                  publicId: img.publicId || null,
-                  displayOrder: img.displayOrder !== undefined ? img.displayOrder : i,
-                })),
-              },
-              features: {
-                create: (input.features || []).map((feat, i) => ({
-                  name: feat.name,
-                  type: feat.type,
-                  imageUrl: feat.imageUrl || null,
-                  imagePublicId: feat.imagePublicId || null,
-                  description: feat.description || null,
-                  displayOrder: feat.displayOrder !== undefined ? feat.displayOrder : i,
-                })),
-              },
-              ticketTiers: {
-                create: input.ticketTiers.map((tier) => {
-                  const shiftMs = occ.startAt.getTime() - occurrences[0].startAt.getTime();
-                  const tierState = resolveTicketTierPersistenceState(tier);
-                  return {
-                    name: tier.name,
-                    description: tier.description,
-                    priceInCents: tier.priceInCents,
-                    currency: tier.currency,
-                    totalCapacity: tier.totalCapacity,
-                    minPerOrder: tier.minPerOrder,
-                    maxPerOrder: tier.maxPerOrder,
-                    salesStartAt: tier.salesStartAt
-                      ? new Date(new Date(tier.salesStartAt).getTime() + shiftMs)
-                      : null,
-                    salesEndAt: tier.salesEndAt
-                      ? new Date(new Date(tier.salesEndAt).getTime() + shiftMs)
-                      : null,
-                    validityStartAt: tier.validityStartAt
-                      ? new Date(new Date(tier.validityStartAt).getTime() + shiftMs)
-                      : null,
-                    validityEndAt: tier.validityEndAt
-                      ? new Date(new Date(tier.validityEndAt).getTime() + shiftMs)
-                      : null,
-                    status: tierState.status,
-                    isHidden: tierState.isHidden,
-                    salesDisabled: tierState.salesDisabled,
-                    waitlistEnabled: tier.waitlistEnabled ?? false,
-                  };
-                }),
-              },
-            },
-            include: {
-              ticketTiers: true,
-              galleryImages: { orderBy: { displayOrder: 'asc' } },
-              features: { orderBy: { displayOrder: 'asc' } },
-              payoutDetails: true,
-            },
-          });
-          createdEvents.push(created);
-        }
-
-        return {
-          primaryEvent: createdEvents[0],
-          series,
-          occurrences: createdEvents,
-        };
-      });
-
-      res.status(201).json({
-        success: true,
-        data: {
-          event: {
-            ...result.primaryEvent,
-            ticketTiers: result.primaryEvent.ticketTiers.map(normalizeTicketTierFlags),
-            passwordHash: undefined,
-            payoutDetails: sanitizePayoutDetails(result.primaryEvent.payoutDetails),
-            series: {
-              ...result.series,
-              passwordHash: undefined,
-              occurrencesCount: result.occurrences.length,
-              occurrences: result.occurrences.map((e) => ({
-                id: e.id,
-                slug: e.slug,
-                startAt: e.startAt,
-                endAt: e.endAt,
-                occurrenceIndex: e.occurrenceIndex,
-                status: e.status,
-              })),
-            },
-          },
-        },
-      });
-      return;
-    }
-
-    let slug = baseSlug;
-    let counter = 1;
-    while (await prisma.event.findUnique({ where: { slug } })) {
-      counter++;
-      slug = `${baseSlug}-${counter}`;
-    }
-
-    const event = await prisma.$transaction(async (tx) => {
-      let payoutDetailsId: string | null = null;
-      if (input.payoutDetails) {
-        const savedPayout = await saveOrganizerPayoutDetails(tx, organizerId, input.payoutDetails);
-        payoutDetailsId = savedPayout.id;
-      } else {
-        const existingPayout = await tx.organizerPayoutDetails.findUnique({
-          where: { userId: organizerId },
-        });
-        if (existingPayout) {
-          payoutDetailsId = existingPayout.id;
-        }
-      }
-
-      return tx.event.create({
-        data: {
-          slug,
-          organizerId,
-          title: input.title,
-          tagline: input.tagline,
-          description: input.description,
-          category: input.category,
-          status: input.status,
-          coverImageUrl: input.coverImageUrl,
-          coverImagePublicId: input.coverImagePublicId || null,
-          thumbnailUrl:
-            input.thumbnailUrl ||
-            (input.coverImagePublicId ? generateThumbnailUrl(input.coverImageUrl) : null),
-          venueName: normalizedLocation.venueName,
-          venueAddress: normalizedLocation.venueAddress,
-          city: normalizedLocation.city,
-          country: normalizedLocation.country,
-          latitude: normalizedLocation.latitude,
-          longitude: normalizedLocation.longitude,
-          placeId: normalizedLocation.placeId,
-          startAt: new Date(input.startAt),
-          endAt: new Date(input.endAt),
-          timezone: input.timezone,
-          ageRestriction: input.ageRestriction,
-          dressCode: input.dressCode,
-          showOnExplore: input.showOnExplore,
-          hideGuestCount: input.hideGuestCount,
-          isPasswordProtected: input.isPasswordProtected,
-          passwordHash,
-          youtubeVideoId,
-          youtubeVideoUrl,
-          payoutDetailsId,
-          galleryImages: {
-            create: (input.galleryImages || []).map((img, i) => ({
-              imageUrl: img.imageUrl,
-              publicId: img.publicId || null,
-              displayOrder: img.displayOrder !== undefined ? img.displayOrder : i,
-            })),
-          },
-          features: {
-            create: (input.features || []).map((feat, i) => ({
-              name: feat.name,
-              type: feat.type,
-              imageUrl: feat.imageUrl || null,
-              imagePublicId: feat.imagePublicId || null,
-              description: feat.description || null,
-              displayOrder: feat.displayOrder !== undefined ? feat.displayOrder : i,
-            })),
-          },
-          ticketTiers: {
-            create: input.ticketTiers.map((tier) => {
-              const tierState = resolveTicketTierPersistenceState(tier);
-              return {
-                name: tier.name,
-                description: tier.description,
-                priceInCents: tier.priceInCents,
-                currency: tier.currency,
-                totalCapacity: tier.totalCapacity,
-                minPerOrder: tier.minPerOrder,
-                maxPerOrder: tier.maxPerOrder,
-                salesStartAt: tier.salesStartAt ? new Date(tier.salesStartAt) : null,
-                salesEndAt: tier.salesEndAt ? new Date(tier.salesEndAt) : null,
-                validityStartAt: tier.validityStartAt ? new Date(tier.validityStartAt) : null,
-                validityEndAt: tier.validityEndAt ? new Date(tier.validityEndAt) : null,
-                status: tierState.status,
-                isHidden: tierState.isHidden,
-                salesDisabled: tierState.salesDisabled,
-                waitlistEnabled: tier.waitlistEnabled ?? false,
-              };
-            }),
-          },
-        },
-        include: {
-          ticketTiers: true,
-          galleryImages: { orderBy: { displayOrder: 'asc' } },
-          features: { orderBy: { displayOrder: 'asc' } },
-          payoutDetails: true,
-        },
-      });
-    });
+      })
+    );
 
     res.status(201).json({
       success: true,
       data: {
-        event: {
+        event: omitSecretFieldsFromEvent({
           ...event,
           ticketTiers: event.ticketTiers.map(normalizeTicketTierFlags),
-          passwordHash: undefined,
-          payoutDetails: sanitizePayoutDetails(event.payoutDetails),
-        },
+        }),
       },
     });
   } catch (error) {
-    if (req.body?.coverImagePublicId) {
-      deleteCloudinaryAsset(req.body.coverImagePublicId).catch((err) =>
-        console.error('Failed to cleanup orphan Cloudinary asset on event creation failure:', err)
-      );
-    }
     next(error);
   }
 }
@@ -1314,22 +1499,74 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
       throw new BadRequestError('A maximum of 50 features is allowed');
     }
 
-    // Track removed gallery public IDs for cleanup after transaction
-    const oldGalleryPublicIds = (existingEvent.galleryImages || [])
-      .map((g: any) => g.publicId)
-      .filter(Boolean) as string[];
-    const newGalleryPublicIds = new Set(
-      (input.galleryImages || []).map((g) => g.publicId).filter(Boolean)
-    );
-    const removedGalleryPublicIds =
-      input.galleryImages !== undefined
-        ? oldGalleryPublicIds.filter((pid) => !newGalleryPublicIds.has(pid))
-        : [];
+    const normalizedCoverPublicId = normalizePublicIdValue(input.coverImagePublicId);
+    const normalizedGalleryImages = input.galleryImages?.map((img, i) => ({
+      imageUrl: img.imageUrl,
+      publicId: normalizePublicIdValue(img.publicId) ?? null,
+      displayOrder: img.displayOrder !== undefined ? img.displayOrder : i,
+    }));
+    const normalizedFeatures = input.features?.map((feat, i) => ({
+      name: feat.name,
+      type: feat.type,
+      imageUrl: feat.imageUrl || null,
+      imagePublicId: normalizePublicIdValue(feat.imagePublicId) ?? null,
+      description: feat.description || null,
+      displayOrder: feat.displayOrder !== undefined ? feat.displayOrder : i,
+    }));
 
-    const oldPublicId = existingEvent.coverImagePublicId;
+    const existingAllowedPublicIds = new Set<string>(
+      [
+        normalizePublicIdValue(existingEvent.coverImagePublicId),
+        ...(existingEvent.galleryImages || []).map((g: any) => normalizePublicIdValue(g.publicId)),
+        ...(existingEvent.features || []).map((f: any) => normalizePublicIdValue(f.imagePublicId)),
+      ].filter((pid): pid is string => Boolean(pid))
+    );
+
+    const attachedAssetIds: Array<string | null> = [
+      ...(normalizedCoverPublicId !== undefined ? [normalizedCoverPublicId] : []),
+      ...(normalizedGalleryImages ? normalizedGalleryImages.map((g) => g.publicId) : []),
+      ...(normalizedFeatures ? normalizedFeatures.map((f) => f.imagePublicId) : []),
+    ];
+
+    validateEventAssetPublicIds({
+      actorUserId: organizerId,
+      publicIds: attachedAssetIds,
+      existingAllowedPublicIds,
+    });
+
+    // Track removed cover, gallery, and feature public IDs for post-commit cross-table cleanup
+    const candidateRemovedPublicIds: string[] = [];
+    const newGalleryPublicIds = new Set(
+      (normalizedGalleryImages || []).map((g) => g.publicId).filter((pid): pid is string => Boolean(pid))
+    );
+    if (normalizedGalleryImages !== undefined) {
+      for (const g of existingEvent.galleryImages || []) {
+        const pid = normalizePublicIdValue(g.publicId);
+        if (pid && !newGalleryPublicIds.has(pid)) {
+          candidateRemovedPublicIds.push(pid);
+        }
+      }
+    }
+
+    const newFeaturePublicIds = new Set(
+      (normalizedFeatures || []).map((f) => f.imagePublicId).filter((pid): pid is string => Boolean(pid))
+    );
+    if (normalizedFeatures !== undefined) {
+      for (const f of existingEvent.features || []) {
+        const pid = normalizePublicIdValue(f.imagePublicId);
+        if (pid && !newFeaturePublicIds.has(pid)) {
+          candidateRemovedPublicIds.push(pid);
+        }
+      }
+    }
+
+    const oldPublicId = normalizePublicIdValue(existingEvent.coverImagePublicId) ?? null;
     const isImageReplaced =
-      (input.coverImagePublicId !== undefined && input.coverImagePublicId !== oldPublicId) ||
-      (input.coverImageUrl !== undefined && input.coverImageUrl !== existingEvent.coverImageUrl && oldPublicId);
+      (normalizedCoverPublicId !== undefined && normalizedCoverPublicId !== oldPublicId) ||
+      (input.coverImageUrl !== undefined && input.coverImageUrl !== existingEvent.coverImageUrl && Boolean(oldPublicId));
+    if (isImageReplaced && oldPublicId) {
+      candidateRemovedPublicIds.push(oldPublicId);
+    }
 
     const isLocationUpdated =
       input.venueName !== undefined ||
@@ -1397,39 +1634,40 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
 
     let cancelEmailsEnqueued = false;
 
-    const updatedEvent = await prisma.$transaction(async (tx) => {
-      // Acquire canonical locks upfront before any series, event, or tier mutations:
-      // EventSeries (FOR UPDATE, if series update) -> Event (id ASC FOR UPDATE).
-      if (input.applyToFuture && existingEvent.seriesId) {
-        await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id
-          FROM "EventSeries"
-          WHERE id = ${existingEvent.seriesId}
-          FOR UPDATE
-        `;
-      }
+    const updatedEvent = await withCloudinaryAssetAttachLocks(attachedAssetIds, () =>
+      prisma.$transaction(async (tx) => {
+        // Acquire canonical locks upfront before any series, event, or tier mutations:
+        // EventSeries (FOR UPDATE, if series update) -> Event (id ASC FOR UPDATE) -> Cloudinary asset locks.
+        if (input.applyToFuture && existingEvent.seriesId) {
+          await tx.$queryRaw<Array<{ id: string }>>`
+            SELECT id
+            FROM "EventSeries"
+            WHERE id = ${existingEvent.seriesId}
+            FOR UPDATE
+          `;
+        }
 
-      const lockedEventRows =
-        input.applyToFuture && existingEvent.seriesId
-          ? await tx.$queryRaw<
-              Array<{ id: string; status: EventStatus; startAt: Date }>
-            >`
-              SELECT id, status, "startAt"
-              FROM "Event"
-              WHERE "seriesId" = ${existingEvent.seriesId}
-              ORDER BY id ASC
-              FOR UPDATE
-            `
-          : await tx.$queryRaw<
-              Array<{ id: string; status: EventStatus; startAt: Date }>
-            >`
-              SELECT id, status, "startAt"
-              FROM "Event"
-              WHERE id = ${id}
-              FOR UPDATE
-            `;
+        const lockedEventRows =
+          input.applyToFuture && existingEvent.seriesId
+            ? await tx.$queryRaw<
+                Array<{ id: string; status: EventStatus; startAt: Date }>
+              >`
+                SELECT id, status, "startAt"
+                FROM "Event"
+                WHERE "seriesId" = ${existingEvent.seriesId}
+                ORDER BY id ASC
+                FOR UPDATE
+              `
+            : await tx.$queryRaw<
+                Array<{ id: string; status: EventStatus; startAt: Date }>
+              >`
+                SELECT id, status, "startAt"
+                FROM "Event"
+                WHERE id = ${id}
+                FOR UPDATE
+              `;
 
-      const lockedPrimary = lockedEventRows.find((r) => r.id === id);
+        const lockedPrimary = lockedEventRows.find((r) => r.id === id);
       if (!lockedPrimary) {
         throw new NotFoundError('Event not found');
       }
@@ -1443,6 +1681,65 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
           'EVENT_CANCELLED'
         );
       }
+
+      let futureOccurrences: any[] = [];
+      const futureRemovedAssetIds: string[] = [];
+      if (input.applyToFuture && existingEvent.seriesId) {
+        futureOccurrences = await tx.event.findMany({
+          where: {
+            seriesId: existingEvent.seriesId,
+            startAt: { gte: lockedPrimary.startAt },
+            id: { not: id },
+          },
+          include: {
+            ticketTiers: true,
+            galleryImages: { select: { publicId: true } },
+            features: { select: { imagePublicId: true } },
+          },
+        });
+
+        if (isNonCancelStatusRequest && futureOccurrences.some((occ) => occ.status === EventStatus.CANCELLED)) {
+          throw new ConflictError(
+            'One or more future occurrences in this series are cancelled and cannot be reverted to an active or draft status.',
+            'EVENT_CANCELLED'
+          );
+        }
+
+        for (const occ of futureOccurrences) {
+          const occOldCover = normalizePublicIdValue(occ.coverImagePublicId);
+          if (
+            occOldCover &&
+            ((normalizedCoverPublicId !== undefined && normalizedCoverPublicId !== occOldCover) ||
+              (input.coverImageUrl !== undefined && input.coverImageUrl !== occ.coverImageUrl))
+          ) {
+            futureRemovedAssetIds.push(occOldCover);
+          }
+          if (normalizedGalleryImages !== undefined) {
+            for (const g of occ.galleryImages || []) {
+              const pid = normalizePublicIdValue(g.publicId);
+              if (pid && !newGalleryPublicIds.has(pid)) {
+                futureRemovedAssetIds.push(pid);
+              }
+            }
+          }
+          if (normalizedFeatures !== undefined) {
+            for (const f of occ.features || []) {
+              const pid = normalizePublicIdValue(f.imagePublicId);
+              if (pid && !newFeaturePublicIds.has(pid)) {
+                futureRemovedAssetIds.push(pid);
+              }
+            }
+          }
+        }
+      }
+
+      // Acquire ALL asset advisory locks ONCE in sorted global order before any mutations.
+      await acquireCloudinaryAssetLocksInTx(tx, [
+        ...attachedAssetIds,
+        ...candidateRemovedPublicIds,
+        ...futureRemovedAssetIds,
+      ]);
+      candidateRemovedPublicIds.push(...futureRemovedAssetIds);
 
       const targetIdsToCancel: string[] = [];
       if (
@@ -1490,22 +1787,6 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
           });
         }
 
-        const futureOccurrences = await tx.event.findMany({
-          where: {
-            seriesId: existingEvent.seriesId,
-            startAt: { gte: lockedPrimary.startAt },
-            id: { not: id },
-          },
-          include: { ticketTiers: true },
-        });
-
-        if (isNonCancelStatusRequest && futureOccurrences.some((occ) => occ.status === EventStatus.CANCELLED)) {
-          throw new ConflictError(
-            'One or more future occurrences in this series are cancelled and cannot be reverted to an active or draft status.',
-            'EVENT_CANCELLED'
-          );
-        }
-
         for (const occ of futureOccurrences) {
           if (input.status === EventStatus.CANCELLED && occ.status !== EventStatus.CANCELLED) {
             targetIdsToCancel.push(occ.id);
@@ -1517,11 +1798,11 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
             ...(input.description !== undefined && { description: input.description }),
             ...(input.category !== undefined && { category: input.category }),
             ...(input.coverImageUrl !== undefined && { coverImageUrl: input.coverImageUrl }),
-            ...(input.coverImagePublicId !== undefined && { coverImagePublicId: input.coverImagePublicId }),
+            ...(normalizedCoverPublicId !== undefined && { coverImagePublicId: normalizedCoverPublicId }),
             ...(input.thumbnailUrl !== undefined && {
               thumbnailUrl:
                 input.thumbnailUrl ||
-                (input.coverImagePublicId ? generateThumbnailUrl(input.coverImageUrl || occ.coverImageUrl) : null),
+                (normalizedCoverPublicId ? generateThumbnailUrl(input.coverImageUrl || occ.coverImageUrl) : null),
             }),
             ...(normalizedLocation.venueName !== undefined && { venueName: normalizedLocation.venueName }),
             ...(normalizedLocation.venueAddress !== undefined && { venueAddress: normalizedLocation.venueAddress }),
@@ -1566,33 +1847,26 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
           }
 
           // Sync gallery on future occurrences if updated
-          if (input.galleryImages !== undefined) {
+          if (normalizedGalleryImages !== undefined) {
             await tx.eventGalleryImage.deleteMany({ where: { eventId: occ.id } });
-            if (input.galleryImages.length > 0) {
+            if (normalizedGalleryImages.length > 0) {
               await tx.eventGalleryImage.createMany({
-                data: input.galleryImages.map((img, i) => ({
+                data: normalizedGalleryImages.map((img) => ({
                   eventId: occ.id,
-                  imageUrl: img.imageUrl,
-                  publicId: img.publicId || null,
-                  displayOrder: img.displayOrder !== undefined ? img.displayOrder : i,
+                  ...img,
                 })),
               });
             }
           }
 
           // Sync features on future occurrences if updated
-          if (input.features !== undefined) {
+          if (normalizedFeatures !== undefined) {
             await tx.eventFeature.deleteMany({ where: { eventId: occ.id } });
-            if (input.features.length > 0) {
+            if (normalizedFeatures.length > 0) {
               await tx.eventFeature.createMany({
-                data: input.features.map((feat, i) => ({
+                data: normalizedFeatures.map((feat) => ({
                   eventId: occ.id,
-                  name: feat.name,
-                  type: feat.type,
-                  imageUrl: feat.imageUrl || null,
-                  imagePublicId: feat.imagePublicId || null,
-                  description: feat.description || null,
-                  displayOrder: feat.displayOrder !== undefined ? feat.displayOrder : i,
+                  ...feat,
                 })),
               });
             }
@@ -1637,11 +1911,11 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
         ...(input.description !== undefined && { description: input.description }),
         ...(input.category !== undefined && { category: input.category }),
         ...(input.coverImageUrl !== undefined && { coverImageUrl: input.coverImageUrl }),
-        ...(input.coverImagePublicId !== undefined && { coverImagePublicId: input.coverImagePublicId }),
+        ...(normalizedCoverPublicId !== undefined && { coverImagePublicId: normalizedCoverPublicId }),
         ...(input.thumbnailUrl !== undefined && {
           thumbnailUrl:
             input.thumbnailUrl ||
-            (input.coverImagePublicId
+            (normalizedCoverPublicId
               ? generateThumbnailUrl(input.coverImageUrl || existingEvent.coverImageUrl)
               : null),
         }),
@@ -1690,32 +1964,25 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
         });
       }
 
-      if (input.galleryImages !== undefined) {
+      if (normalizedGalleryImages !== undefined) {
         await tx.eventGalleryImage.deleteMany({ where: { eventId: id } });
-        if (input.galleryImages.length > 0) {
+        if (normalizedGalleryImages.length > 0) {
           await tx.eventGalleryImage.createMany({
-            data: input.galleryImages.map((img, i) => ({
+            data: normalizedGalleryImages.map((img) => ({
               eventId: id,
-              imageUrl: img.imageUrl,
-              publicId: img.publicId || null,
-              displayOrder: img.displayOrder !== undefined ? img.displayOrder : i,
+              ...img,
             })),
           });
         }
       }
 
-      if (input.features !== undefined) {
+      if (normalizedFeatures !== undefined) {
         await tx.eventFeature.deleteMany({ where: { eventId: id } });
-        if (input.features.length > 0) {
+        if (normalizedFeatures.length > 0) {
           await tx.eventFeature.createMany({
-            data: input.features.map((feat, i) => ({
+            data: normalizedFeatures.map((feat) => ({
               eventId: id,
-              name: feat.name,
-              type: feat.type,
-              imageUrl: feat.imageUrl || null,
-              imagePublicId: feat.imagePublicId || null,
-              description: feat.description || null,
-              displayOrder: feat.displayOrder !== undefined ? feat.displayOrder : i,
+              ...feat,
             })),
           });
         }
@@ -1841,33 +2108,18 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
           },
         },
       });
-    });
+    })
+    );
 
-    // Safely delete replaced Cloudinary cover asset only if DB commit succeeded and no other event uses it
-    if (isImageReplaced && oldPublicId) {
-      const referenceCount = await prisma.event.count({
-        where: {
-          coverImagePublicId: oldPublicId,
-          id: { not: id },
-        },
-      });
-      if (referenceCount === 0) {
-        deleteCloudinaryAsset(oldPublicId).catch((err) =>
-          console.error(`Failed to delete replaced Cloudinary asset "${oldPublicId}":`, err)
-        );
-      }
-    }
-
-    // Safely delete removed gallery assets
-    if (removedGalleryPublicIds.length > 0) {
-      for (const pid of removedGalleryPublicIds) {
-        const refCount = await prisma.eventGalleryImage.count({ where: { publicId: pid } });
-        if (refCount === 0) {
-          deleteCloudinaryAsset(pid).catch((err) =>
-            console.error(`Failed to delete removed gallery Cloudinary asset "${pid}":`, err)
-          );
-        }
-      }
+    // Safely delete replaced/removed Cloudinary assets ONLY after DB commit, owner check,
+    // and cross-table reference verification across Event, EventGalleryImage, and EventFeature.
+    if (candidateRemovedPublicIds.length > 0) {
+      await cleanupOrphanedCloudinaryAssets({
+        candidatePublicIds: candidateRemovedPublicIds,
+        authorizedOwnerIds: isOwner ? [organizerId] : [existingEvent.organizerId, organizerId],
+      }).catch((err) =>
+        console.error('Failed to cleanup orphaned Cloudinary assets after event update:', err)
+      );
     }
 
     if (cancelEmailsEnqueued) {
@@ -1891,21 +2143,15 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
     res.json({
       success: true,
       data: {
-        event: {
+        event: omitSecretFieldsFromEvent({
           ...updatedEvent,
           ticketTiers: updatedEvent?.ticketTiers?.map(normalizeTicketTierFlags) ?? [],
-          passwordHash: undefined,
           payoutDetails: isOwner ? sanitizePayoutDetails(updatedEvent?.payoutDetails) : null,
           payoutDetailsId: isOwner ? (updatedEvent?.payoutDetailsId ?? null) : null,
-        },
+        }),
       },
     });
   } catch (error) {
-    if (req.body?.coverImagePublicId && req.body.coverImagePublicId !== existingEvent?.coverImagePublicId) {
-      deleteCloudinaryAsset(req.body.coverImagePublicId).catch((err) =>
-        console.error('Failed to cleanup orphan Cloudinary asset on update failure:', err)
-      );
-    }
     next(error);
   }
 }
@@ -2024,7 +2270,7 @@ export async function publishEvent(req: Request, res: Response, next: NextFuncti
       res.json({
         success: true,
         data: {
-          event: updated,
+          event: omitSecretFieldsFromEvent(updated),
           message: `All ${seriesOccurrences.length} series occurrences successfully published to Outside.vip public discovery!`,
         },
       });
@@ -2058,7 +2304,7 @@ export async function publishEvent(req: Request, res: Response, next: NextFuncti
     res.json({
       success: true,
       data: {
-        event: updated,
+        event: omitSecretFieldsFromEvent(updated),
         message: 'Event successfully published to Outside.vip public discovery!',
       },
     });
@@ -2119,7 +2365,7 @@ export async function unpublishEvent(req: Request, res: Response, next: NextFunc
       res.json({
         success: true,
         data: {
-          event: updated,
+          event: omitSecretFieldsFromEvent(updated),
           message: 'All future occurrences in the series reverted to draft status.',
         },
       });
@@ -2146,7 +2392,7 @@ export async function unpublishEvent(req: Request, res: Response, next: NextFunc
     res.json({
       success: true,
       data: {
-        event: updated,
+        event: omitSecretFieldsFromEvent(updated),
         message: 'Event unpublished and reverted to draft status.',
       },
     });
@@ -2328,7 +2574,7 @@ export async function cancelOrganizerEvent(req: Request, res: Response, next: Ne
     res.json({
       success: true,
       data: {
-        event: updated,
+        event: omitSecretFieldsFromEvent(updated),
         alreadyCancelled,
         cancelledPendingOrdersCount: cancelSummary.cancelledPendingOrdersCount,
         affectedCompletedOrdersCount: cancelSummary.affectedCompletedOrdersCount,
@@ -2442,10 +2688,10 @@ export async function getOrganizerSeries(req: Request, res: Response, next: Next
     res.json({
       success: true,
       data: {
-        series: {
+        series: omitSecretFieldsFromEvent({
           ...series,
           occurrences,
-        },
+        }),
       },
     });
   } catch (error) {
@@ -2463,6 +2709,8 @@ export async function deleteOrganizerEvent(req: Request, res: Response, next: Ne
       include: {
         tickets: true,
         orders: true,
+        galleryImages: { select: { publicId: true } },
+        features: { select: { imagePublicId: true } },
       },
     });
 
@@ -2470,11 +2718,12 @@ export async function deleteOrganizerEvent(req: Request, res: Response, next: Ne
       throw new NotFoundError('Event not found');
     }
 
-    if (event.organizerId !== organizerId && req.user!.role !== 'ADMIN') {
+    const isOwner = event.organizerId === organizerId;
+    if (!isOwner && req.user!.role !== 'ADMIN') {
       await resolveEventAuthorization(id, req.user!, 'canDeleteEvent');
     }
 
-    if (event.organizerId !== organizerId && req.user!.role === 'ADMIN') {
+    if (!isOwner && req.user!.role === 'ADMIN') {
       await recordAdminAuditLog({
         actorUserId: organizerId,
         actorEmail: req.user!.email,
@@ -2520,20 +2769,59 @@ export async function deleteOrganizerEvent(req: Request, res: Response, next: Ne
       );
     }
 
-    const assetToDelete = event.coverImagePublicId;
+    const candidateAssets: Array<string | null | undefined> = await prisma.$transaction(async (tx) => {
+      if (typeof (tx as any).$queryRaw === 'function') {
+        const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id
+          FROM "Event"
+          WHERE id = ${id}
+          FOR UPDATE
+        `;
+        if (!lockedRows[0]) {
+          throw new NotFoundError('Event not found');
+        }
+      }
 
-    await prisma.event.delete({ where: { id } });
-
-    // Safely delete Cloudinary asset only after DB deletion succeeded and if no other event uses it
-    if (assetToDelete) {
-      const remainingReferences = await prisma.event.count({
-        where: { coverImagePublicId: assetToDelete },
+      const freshEvent = await tx.event.findUnique({
+        where: { id },
+        include: {
+          tickets: { select: { id: true }, take: 1 },
+          orders: { select: { id: true }, take: 1 },
+          galleryImages: { select: { publicId: true } },
+          features: { select: { imagePublicId: true } },
+        },
       });
-      if (remainingReferences === 0) {
-        deleteCloudinaryAsset(assetToDelete).catch((err) =>
-          console.error(`Failed to delete Cloudinary asset "${assetToDelete}" after event deletion:`, err)
+
+      if (!freshEvent) {
+        throw new NotFoundError('Event not found');
+      }
+
+      if ((freshEvent.tickets?.length ?? 0) > 0 || (freshEvent.orders?.length ?? 0) > 0) {
+        throw new BadRequestError(
+          'Cannot delete an event with existing orders or tickets. You can unpublish or archive it instead to preserve attendee records.'
         );
       }
+
+      const assets = [
+        freshEvent.coverImagePublicId,
+        ...(freshEvent.galleryImages || []).map((g: any) => g.publicId),
+        ...(freshEvent.features || []).map((f: any) => f.imagePublicId),
+      ];
+
+      await acquireCloudinaryAssetLocksInTx(tx, assets);
+      await tx.event.delete({ where: { id } });
+      return assets;
+    });
+
+    // Safely delete Cloudinary assets only after DB deletion committed, ownership verified,
+    // and zero remaining references confirmed across Event, EventGalleryImage, and EventFeature.
+    if (candidateAssets.some(Boolean)) {
+      await cleanupOrphanedCloudinaryAssets({
+        candidatePublicIds: candidateAssets,
+        authorizedOwnerIds: isOwner ? [organizerId] : [event.organizerId, organizerId],
+      }).catch((err) =>
+        console.error(`Failed to cleanup Cloudinary assets after event deletion (${id}):`, err)
+      );
     }
 
     res.json({

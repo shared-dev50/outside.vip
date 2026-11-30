@@ -62,3 +62,42 @@ export class ServiceUnavailableError extends AppError {
   }
 }
 
+/**
+ * Returns true when a Prisma error represents a PostgreSQL unique-constraint
+ * violation (P2002) targeting Order.paymentReference / Order_paymentReference_key.
+ */
+export function isPaymentReferenceUniqueViolation(error: unknown): boolean {
+  const err = error as {
+    code?: unknown;
+    message?: unknown;
+    meta?: { target?: unknown; constraint?: unknown };
+  } | null;
+
+  if (!err || err.code !== 'P2002') {
+    return false;
+  }
+
+  const target = err.meta?.target;
+  if (Array.isArray(target)) {
+    if (
+      target.some((entry) => {
+        const s = String(entry);
+        return s.includes('paymentReference') || s.includes('Order_paymentReference_key');
+      })
+    ) {
+      return true;
+    }
+  } else if (typeof target === 'string') {
+    if (target.includes('paymentReference') || target.includes('Order_paymentReference_key')) {
+      return true;
+    }
+  }
+
+  if (typeof err.meta?.constraint === 'string' && err.meta.constraint.includes('Order_paymentReference_key')) {
+    return true;
+  }
+
+  const msg = typeof err.message === 'string' ? err.message : '';
+  return msg.includes('Order_paymentReference_key') || msg.includes('"paymentReference"');
+}
+

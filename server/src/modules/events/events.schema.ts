@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { EventCategory, EventStatus, TicketTierStatus } from '@prisma/client';
+import { requiredSafeHttpUrlSchema } from '../../utils/safeUrl.js';
 import { validateAndResolveTicketTierPricing } from '../checkout/checkout.financials.js';
 import { isSupportedPlatformCurrency } from '../finance/stripeCountries.js';
+import { boundedArray } from '../../utils/boundedZodArray.js';
 
 export const listEventsQuerySchema = z.object({
   search: z.string().optional(),
@@ -87,8 +89,8 @@ export const createEventSchema = z.object({
   tagline: z.string().optional(),
   description: z.string().min(10, 'Description must be at least 10 characters'),
   category: z.nativeEnum(EventCategory).default(EventCategory.MUSIC),
-  coverImageUrl: z.string().url('Cover image must be a valid URL'),
-  thumbnailUrl: z.string().url().optional(),
+  coverImageUrl: requiredSafeHttpUrlSchema('Cover image URL', 2000),
+  thumbnailUrl: requiredSafeHttpUrlSchema('Thumbnail URL', 2000).optional(),
   venueName: z.string().min(2, 'Venue name is required'),
   venueAddress: z.string().min(3, 'Venue address is required'),
   city: z.string().min(2, 'City is required'),
@@ -100,12 +102,20 @@ export const createEventSchema = z.object({
   timezone: z.string().default('America/New_York'),
   ageRestriction: z.string().default('18+'),
   dressCode: z.string().optional(),
-  ticketTiers: z.array(createTicketTierSchema).min(1, 'At least one ticket tier is required'),
+  ticketTiers: boundedArray(createTicketTierSchema, {
+    min: 1,
+    minMessage: 'At least one ticket tier is required',
+    max: 50,
+    maxMessage: 'Maximum 50 ticket tiers allowed per event',
+  }),
   status: z.nativeEnum(EventStatus).default(EventStatus.DRAFT),
 });
 
 export const updateEventSchema = createEventSchema.partial().extend({
-  ticketTiers: z.array(createTicketTierSchema).optional(),
+  ticketTiers: boundedArray(createTicketTierSchema, {
+    max: 50,
+    maxMessage: 'Maximum 50 ticket tiers allowed per event',
+  }).optional(),
 });
 
 export const verifyEventPasswordSchema = z.object({

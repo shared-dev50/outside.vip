@@ -10,36 +10,7 @@
     <link rel="manifest" href="/site.webmanifest" />
     <meta name="theme-color" content="#000000" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script>
-      (function () {
-        try {
-          var key = 'outside_theme_preference';
-          var stored = null;
-          try {
-            stored = window.localStorage.getItem(key);
-          } catch (e) {}
-          var pref = stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
-          var resolved =
-            pref === 'light' || pref === 'dark'
-              ? pref
-              : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
-                ? 'dark'
-                : 'light';
-          var root = document.documentElement;
-          root.setAttribute('data-theme', resolved);
-          if (resolved === 'dark') {
-            root.classList.add('dark');
-          } else {
-            root.classList.remove('dark');
-          }
-          root.style.colorScheme = resolved;
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) {
-            meta.setAttribute('content', resolved === 'dark' ? '#0D0E12' : '#FAF8F5');
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <title>Outside.vip — Event Discovery & Tickets</title>
     <meta name="description" content="Discover upcoming events, find your people, and get tickets on Outside.vip." />
     <link rel="preconnect" href="https://fonts.googleapis.com">
