@@ -7,7 +7,7 @@ import { CheckoutDialog } from '../components/events/CheckoutDialog';
 import { JoinWaitlistDialog } from '../components/events/JoinWaitlistDialog';
 import { PasswordInput } from '../components/common/PasswordInput';
 import { EventCoverImage } from '../components/events/EventCoverImage';
-import { calculateCheckoutFeeBreakdown, calculateDisplayPriceFromGross } from '../lib/fees';
+import { calculateCheckoutFeeBreakdown, calculateDisplayPriceFromGross, formatPrice as formatSafePrice } from '../lib/fees';
 import { getYouTubeEmbedUrl } from '../lib/youtube';
 import { validateAndNormalizePhone } from '../lib/phone';
 import { copyPublicEventUrl } from '../lib/socialSharing';
@@ -238,26 +238,17 @@ export const EventDetailPage: React.FC = () => {
     totalInCents === 0 &&
     selectedItems.every(({ tier }) => tier.priceInCents === 0);
 
-  const formatPrice = (cents?: number, currency = 'USD') => {
-    if (cents === undefined || cents === 0) return 'Free';
-    const hasCents = cents % 100 !== 0;
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
-      minimumFractionDigits: hasCents ? 2 : 0,
+  const formatPrice = (cents?: number | null, currency?: string | null) =>
+    formatSafePrice(cents, currency, {
+      minimumFractionDigits: typeof cents === 'number' && cents % 100 !== 0 ? 2 : 0,
       maximumFractionDigits: 2,
-    }).format(cents / 100);
-  };
+    });
 
-  const formatPriceWithCents = (cents?: number, currency = 'USD') => {
-    if (cents === undefined || cents === 0) return 'Free';
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
+  const formatPriceWithCents = (cents?: number | null, currency?: string | null) =>
+    formatSafePrice(cents, currency, {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
-    }).format(cents / 100);
-  };
+    });
 
   const handleShare = async () => {
     const targetSlug = event?.slug || slug || '';

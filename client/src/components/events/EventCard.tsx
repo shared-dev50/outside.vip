@@ -4,6 +4,7 @@ import { ArrowRight, Check, Share2 } from 'lucide-react';
 import { Event } from '../../types';
 import { EventCoverImage } from './EventCoverImage';
 import { buildPublicEventPath, copyPublicEventUrl } from '../../lib/socialSharing';
+import { formatDiscoveryPriceLabel } from '../../lib/fees';
 
 interface EventCardProps {
   event: Event;
@@ -54,15 +55,6 @@ export const EventCard: React.FC<EventCardProps> = ({
     const month = d.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
     const year = d.getFullYear().toString().slice(-2);
     return { weekday, day, monthYear: `${month} ${year}` };
-  };
-
-  const formatPrice = (cents?: number, currency = 'USD') => {
-    if (cents === undefined || cents === 0) return 'Free';
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
-      maximumFractionDigits: 0,
-    }).format(cents / 100);
   };
 
   const { weekday, day, monthYear } = getBadgeDate(event.startAt);
@@ -176,7 +168,7 @@ export const EventCard: React.FC<EventCardProps> = ({
           </div>
 
           <span className="text-xs font-mono font-bold text-stone-600 dark:text-[#CBC6BC]">
-            {event.isSoldOut ? 'SOLD OUT' : formatPrice(event.minPriceInCents, event.currency)}
+            {formatDiscoveryPriceLabel(event)}
           </span>
         </div>
 
