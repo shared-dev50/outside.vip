@@ -3,6 +3,7 @@ import { EventTeamRole, TeamMemberStatus } from '@prisma/client';
 import { BadRequestError, TooManyRequestsError, UnauthorizedError } from '../../utils/errors.js';
 import {
   checkRedisRateLimitWithRetryAfter,
+  extractClientIpForRateLimit,
   hashRateLimitIdentifier,
 } from '../../lib/session.service.js';
 import {
@@ -82,7 +83,7 @@ export async function handleInspectTeamInvitation(
   next: NextFunction
 ): Promise<void> {
   try {
-    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const clientIp = extractClientIpForRateLimit(req);
     const ipHash = hashRateLimitIdentifier(clientIp);
 
     const burstRate = await checkRedisRateLimitWithRetryAfter(

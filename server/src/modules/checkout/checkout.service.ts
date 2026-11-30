@@ -22,6 +22,11 @@ import { fulfillOrderCompletionInTx } from '../orders/orderFulfillment.service.j
 import { triggerEmailOutboxDispatch } from '../notifications/emailOutboxWorker.js';
 import { summarizeSafeErrorForLog } from '../../utils/logRedaction.js';
 import {
+  enforceRedisSlidingWindowLimit,
+  hashRateLimitIdentifier,
+  resetSlidingWindowRateLimitsByPrefixForTests,
+} from '../../lib/session.service.js';
+import {
   calculateFinancialBreakdown,
   calculateCheckoutFeeBreakdown,
   CheckoutFeeBreakdown,
@@ -45,6 +50,37 @@ export interface CheckoutResult {
 
 export const FREE_ORDER_BURST_WINDOW_MS = 15 * 60 * 1000;
 export const FREE_ORDER_BURST_MAX_ORDERS_PER_EMAIL = 10;
+
+export const CHECKOUT_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+export const CHECKOUT_REQ_AUTH_USER_MAX = 40;
+export const CHECKOUT_REQ_IP_MAX = 100;
+export const PAID_CHECKOUT_HOLD_AUTH_USER_MAX = 8;
+export const PAID_CHECKOUT_HOLD_AUTH_IP_MAX = 15;
+export const PAID_CHECKOUT_HOLD_ANON_IP_MAX = 10;
+export const PAID_CHECKOUT_HOLD_ANON_EMAIL_MAX = 6;
+export const FREE_CHECKOUT_HOLD_IP_MAX = 80;
+
+export const CHECKOUT_REQ_USER_PREFIX = 'checkout_req_user:';
+export const CHECKOUT_REQ_IP_PREFIX = 'checkout_req_ip:';
+const PAID_CHECKOUT_HOLD_USER_PREFIX = 'paid_checkout_hold_user:';
+const PAID_CHECKOUT_HOLD_IP_PREFIX = 'paid_checkout_hold_ip:';
+const PAID_CHECKOUT_HOLD_EMAIL_PREFIX = 'paid_checkout_hold_email:';
+const FREE_CHECKOUT_HOLD_IP_PREFIX = 'free_checkout_hold_ip:';
+
+export async function resetCheckoutRateLimits(): Promise<void> {
+  await Promise.all([
+    resetSlidingWindowRateLimitsByPrefixForTests(CHECKOUT_REQ_USER_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(CHECKOUT_REQ_IP_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(PAID_CHECKOUT_HOLD_USER_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(PAID_CHECKOUT_HOLD_IP_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(PAID_CHECKOUT_HOLD_EMAIL_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(FREE_CHECKOUT_HOLD_IP_PREFIX),
+  ]);
+}
+
+export interface CheckoutRateLimitContext {
+  clientIp?: string;
+}
 
 function normalizeCheckoutEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -512,10 +548,9 @@ export async function releaseExpiredReservations(
  */
 export async function createCheckoutSession(
   input: CreateCheckoutSessionInput,
-  authenticatedUserId?: string
+  authenticatedUserId?: string,
+  rateLimitContext?: CheckoutRateLimitContext
 ): Promise<CheckoutResult> {
-  await releaseExpiredReservations();
-
   const {
     eventId,
     items,
@@ -709,6 +744,62 @@ export async function createCheckoutSession(
       'UNSUPPORTED_CURRENCY'
     );
   }
+
+  // Enforce hold-initiation rate limits BEFORE releasing expired reservations,
+  // opening inventory transactions, or creating Stripe PaymentIntents.
+  // Existing-order idempotent replays return early above without consuming hold quota.
+  const isPaidCart = foundTiers.some((t) => t.priceInCents > 0);
+  const ipHash = rateLimitContext?.clientIp
+    ? hashRateLimitIdentifier(rateLimitContext.clientIp)
+    : null;
+
+  if (isPaidCart) {
+    if (authenticatedUserId) {
+      await enforceRedisSlidingWindowLimit({
+        key: `${PAID_CHECKOUT_HOLD_USER_PREFIX}${hashRateLimitIdentifier(authenticatedUserId)}`,
+        maxRequests: PAID_CHECKOUT_HOLD_AUTH_USER_MAX,
+        windowMs: CHECKOUT_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many paid checkout attempts. Please complete or wait for existing ticket holds to expire before starting another.',
+        code: 'CHECKOUT_RATE_LIMIT',
+      });
+      if (ipHash) {
+        await enforceRedisSlidingWindowLimit({
+          key: `${PAID_CHECKOUT_HOLD_IP_PREFIX}${ipHash}`,
+          maxRequests: PAID_CHECKOUT_HOLD_AUTH_IP_MAX,
+          windowMs: CHECKOUT_RATE_LIMIT_WINDOW_MS,
+          message: 'Too many paid checkout attempts from your network. Please wait before trying again.',
+          code: 'CHECKOUT_RATE_LIMIT',
+        });
+      }
+    } else {
+      if (ipHash) {
+        await enforceRedisSlidingWindowLimit({
+          key: `${PAID_CHECKOUT_HOLD_IP_PREFIX}${ipHash}`,
+          maxRequests: PAID_CHECKOUT_HOLD_ANON_IP_MAX,
+          windowMs: CHECKOUT_RATE_LIMIT_WINDOW_MS,
+          message: 'Too many paid checkout attempts from your network. Please wait before trying again.',
+          code: 'CHECKOUT_RATE_LIMIT',
+        });
+      }
+      await enforceRedisSlidingWindowLimit({
+        key: `${PAID_CHECKOUT_HOLD_EMAIL_PREFIX}${hashRateLimitIdentifier(normalizeCheckoutEmail(customerEmail))}`,
+        maxRequests: PAID_CHECKOUT_HOLD_ANON_EMAIL_MAX,
+        windowMs: CHECKOUT_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many paid checkout attempts for this email address. Please wait before trying again.',
+        code: 'CHECKOUT_RATE_LIMIT',
+      });
+    }
+  } else if (ipHash) {
+    await enforceRedisSlidingWindowLimit({
+      key: `${FREE_CHECKOUT_HOLD_IP_PREFIX}${ipHash}`,
+      maxRequests: FREE_CHECKOUT_HOLD_IP_MAX,
+      windowMs: CHECKOUT_RATE_LIMIT_WINDOW_MS,
+      message: 'Too many free ticket registration requests from your network. Please wait before trying again.',
+      code: 'FREE_CHECKOUT_RATE_LIMIT',
+    });
+  }
+
+  await releaseExpiredReservations();
 
   // Stripe requires session expiry to be at least 30 minutes in the future.
   // 30m + 60s buffer absorbs clock skew.

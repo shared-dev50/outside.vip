@@ -58,6 +58,17 @@ export const COOKIELESS_IP_SUSTAINED_MAX = 15;
 export const COOKIELESS_IP_SUSTAINED_WINDOW_MS = 60 * 1000; // 60 seconds
 
 /**
+ * SEC-12: Signed-Visitor Analytics Burst Protection & Token Integrity
+ * - Signed-cookie per-(ipHash, promotionLinkId) burst ceiling: 25 distinct new-click analytics events / 60s
+ * - Signed-cookie per-ipHash global ceiling: 60 distinct new-click analytics events / 60s
+ */
+export const SIGNED_LINK_BURST_MAX = 25;
+export const SIGNED_LINK_BURST_WINDOW_MS = 60 * 1000;
+export const SIGNED_IP_SUSTAINED_MAX = 60;
+export const SIGNED_IP_SUSTAINED_WINDOW_MS = 60 * 1000;
+export const SIGNED_VISITOR_TOKEN_REGEX = /^([a-f0-9]{32})_([a-z0-9]{1,12})_([a-f0-9]{32})$/;
+
+/**
  * SEC-13: Input Validation & Resource-Boundary Constants
  * - Visitor token format: 16 to 128 URL-safe ASCII characters ([A-Za-z0-9_-])
  * - UTM parameters (utm_source, utm_medium, utm_campaign, utm_term, utm_content): max 128 characters

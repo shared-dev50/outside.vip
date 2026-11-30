@@ -1026,13 +1026,15 @@ export const EventDetailPage: React.FC = () => {
                 visibleTicketTiers.map((tier: TicketTier) => {
                   const qty = selectedQuantities[tier.id] || 0;
                   const isSalesDisabled = Boolean(tier.salesDisabled) || tier.status === 'PAUSED';
-                  const isSoldOut =
-                    Boolean(event.isSoldOut) ||
-                    tier.status === 'SOLD_OUT' ||
-                    (tier.remainingCapacity !== undefined && tier.remainingCapacity <= 0);
                   const now = new Date();
                   const isSalesPending = Boolean(tier.salesStartAt && new Date(tier.salesStartAt) > now);
                   const isSalesEnded = Boolean(tier.salesEndAt && new Date(tier.salesEndAt) < now);
+                  const isSoldOut =
+                    Boolean(event.isSoldOut) ||
+                    Boolean(tier.isSoldOut) ||
+                    tier.status === 'SOLD_OUT' ||
+                    (tier.remainingCapacity !== undefined && tier.remainingCapacity <= 0) ||
+                    (tier.isAvailable === false && !isSalesDisabled && !isSalesPending && !isSalesEnded);
                   const isPurchasable =
                     !isSalesDisabled &&
                     !isSoldOut &&

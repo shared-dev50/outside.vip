@@ -8,6 +8,7 @@ import { BadRequestError } from '../../utils/errors.js';
 import {
   ATTRIBUTION_WINDOW_MS,
   CLICK_DEDUP_WINDOW_SECONDS,
+  COOKIE_MAX_AGE_SECONDS,
   ALLOWED_QUERY_PARAMS,
   CLICK_ID_QUERY_PARAMS,
   COOKIELESS_CLICK_RETRY_DEDUP_WINDOW_MS,
@@ -15,6 +16,11 @@ import {
   COOKIELESS_LINK_BURST_WINDOW_MS,
   COOKIELESS_IP_SUSTAINED_MAX,
   COOKIELESS_IP_SUSTAINED_WINDOW_MS,
+  SIGNED_LINK_BURST_MAX,
+  SIGNED_LINK_BURST_WINDOW_MS,
+  SIGNED_IP_SUSTAINED_MAX,
+  SIGNED_IP_SUSTAINED_WINDOW_MS,
+  SIGNED_VISITOR_TOKEN_REGEX,
   MAX_UTM_PARAM_LENGTH,
   MAX_CLICK_ID_PARAM_LENGTH,
   MAX_REFERRER_LENGTH,
@@ -69,10 +75,31 @@ export interface UpsertAttributionParams {
   incrementClickCount?: boolean;
 }
 
+function signVisitorTokenPayload(payload: string, hmacKey: string): string {
+  return crypto
+    .createHmac('sha256', hmacKey)
+    .update(`outside_vid_sig_v1:${payload}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function extractVisitorTokenSubject(rawVid: string): string {
+  const trimmed = rawVid.trim();
+  const match = trimmed.match(SIGNED_VISITOR_TOKEN_REGEX);
+  return match ? match[1] : trimmed;
+}
+
 /**
- * Derives a deterministic, unkeyed canonical visitor ID from the first-party cookie.
- * This internal UUID/hash never stores the raw token and remains completely stable
- * across HMAC key rotations.
+ * Derives a deterministic, unkeyed canonical visitor ID from the visitor token.
+ * For server-signed tokens (`<nonce>_<issuedAt>_<sig>`), uses the stable nonce so
+ * re-signing during HMAC key rotation preserves continuity.
  */
 export function deriveCanonicalVisitorId(rawVid: string): string {
   if (!isValidVisitorToken(rawVid)) {
@@ -81,14 +108,15 @@ export function deriveCanonicalVisitorId(rawVid: string): string {
       'INVALID_VISITOR_TOKEN'
     );
   }
+  const subject = extractVisitorTokenSubject(rawVid);
   return crypto
     .createHash('sha256')
-    .update(`outside_canonical_vid_v1:${rawVid.trim()}`)
+    .update(`outside_canonical_vid_v1:${subject}`)
     .digest('hex');
 }
 
 /**
- * Computes a versioned keyed HMAC hash of the visitor token for tamper-proof lookup.
+ * Computes a versioned keyed HMAC hash of the visitor identity subject for tamper-proof lookup.
  */
 export function hashVisitorId(
   rawVid: string,
@@ -101,18 +129,93 @@ export function hashVisitorId(
       'INVALID_VISITOR_TOKEN'
     );
   }
+  const subject = extractVisitorTokenSubject(rawVid);
   const hmac = crypto
     .createHmac('sha256', key)
-    .update(rawVid.trim())
+    .update(subject)
     .digest('hex');
   return `v${version}:${hmac}`;
 }
 
 /**
- * Generates an opaque, cryptographically random 128-bit visitor cookie token.
+ * Generates an opaque, integrity-protected server-signed visitor cookie token:
+ * `<32-hex-nonce>_<base36-issuedAtSec>_<32-hex-hmac>`.
  */
-export function generateVisitorToken(): string {
-  return crypto.randomBytes(16).toString('hex');
+export function generateVisitorToken(now = Date.now()): string {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const issuedAtSec = Math.max(0, Math.floor(now / 1000)).toString(36);
+  const payload = `${nonce}_${issuedAtSec}`;
+  const sig = signVisitorTokenPayload(payload, env.PROMOTION_ATTRIBUTION_HMAC_KEY);
+  return `${payload}_${sig}`;
+}
+
+export type VerifiedVisitorTokenResult =
+  | {
+      valid: true;
+      nonce: string;
+      canonicalSignedToken: string;
+      rotated: boolean;
+    }
+  | {
+      valid: false;
+    };
+
+/**
+ * Verifies an incoming `outside_vid` cookie against server HMAC keys and max-age bounds.
+ * Rejects unsigned, forged, tampered, future-dated, or expired visitor tokens.
+ */
+export function verifySignedVisitorToken(
+  rawVid: unknown,
+  now = Date.now()
+): VerifiedVisitorTokenResult {
+  if (!isValidVisitorToken(rawVid)) {
+    return { valid: false };
+  }
+
+  const trimmed = rawVid.trim();
+  const match = trimmed.match(SIGNED_VISITOR_TOKEN_REGEX);
+  if (!match) {
+    return { valid: false };
+  }
+
+  const [, nonce, issuedAtStr, suppliedSig] = match;
+  const issuedAtSec = Number.parseInt(issuedAtStr, 36);
+  if (!Number.isFinite(issuedAtSec) || issuedAtSec <= 0) {
+    return { valid: false };
+  }
+
+  const issuedAtMs = issuedAtSec * 1000;
+  const maxAgeMs = COOKIE_MAX_AGE_SECONDS * 1000;
+  if (issuedAtMs > now + 60_000 || now - issuedAtMs > maxAgeMs) {
+    return { valid: false };
+  }
+
+  const payload = `${nonce}_${issuedAtStr}`;
+  const currentKey = env.PROMOTION_ATTRIBUTION_HMAC_KEY;
+  const expectedCurrentSig = signVisitorTokenPayload(payload, currentKey);
+  if (timingSafeHexEqual(suppliedSig, expectedCurrentSig)) {
+    return {
+      valid: true,
+      nonce,
+      canonicalSignedToken: trimmed,
+      rotated: false,
+    };
+  }
+
+  const previousKey = env.PROMOTION_ATTRIBUTION_HMAC_KEY_PREVIOUS;
+  if (previousKey && previousKey !== currentKey) {
+    const expectedPrevSig = signVisitorTokenPayload(payload, previousKey);
+    if (timingSafeHexEqual(suppliedSig, expectedPrevSig)) {
+      return {
+        valid: true,
+        nonce,
+        canonicalSignedToken: `${payload}_${expectedCurrentSig}`,
+        rotated: true,
+      };
+    }
+  }
+
+  return { valid: false };
 }
 
 /**
@@ -267,6 +370,54 @@ export async function shouldRecordCookielessResolverAnalytics(params: {
       event: 'COOKIELESS_RESOLVER_REDIS_OUTAGE',
       linkId: promotionLinkId,
     });
+    return false;
+  }
+}
+
+/**
+ * SEC-12: Bounds analytics writes for verified signed-cookie requests per trusted IP so
+ * replaying harvested valid cookies from one network cannot inflate unique visitors or clicks,
+ * while exempting already-deduplicated repeat clicks (`click_dedup`) and failing closed for
+ * DB analytics writes during a Redis outage (redirect still succeeds).
+ */
+export async function shouldRecordSignedResolverAnalytics(params: {
+  ip?: string | null;
+  promotionLinkId: string;
+  canonicalVisitorId: string;
+}): Promise<boolean> {
+  const { ip, promotionLinkId, canonicalVisitorId } = params;
+  const ipHash = hashRateLimitIdentifier(ip || 'unknown');
+
+  try {
+    const redis = getRedisClient();
+
+    const alreadyDeduplicated = await redis.get(
+      `click_dedup:${canonicalVisitorId}:${promotionLinkId}`
+    );
+    if (alreadyDeduplicated) {
+      return true;
+    }
+
+    const linkBurst = await redis.consumeSlidingWindowRateLimit(
+      `ratelimit:signed_link:${ipHash}:${promotionLinkId}`,
+      SIGNED_LINK_BURST_MAX,
+      SIGNED_LINK_BURST_WINDOW_MS
+    );
+    if (!linkBurst.allowed) {
+      return false;
+    }
+
+    const ipSustained = await redis.consumeSlidingWindowRateLimit(
+      `ratelimit:signed_ip:${ipHash}`,
+      SIGNED_IP_SUSTAINED_MAX,
+      SIGNED_IP_SUSTAINED_WINDOW_MS
+    );
+    if (!ipSustained.allowed) {
+      return false;
+    }
+
+    return true;
+  } catch {
     return false;
   }
 }

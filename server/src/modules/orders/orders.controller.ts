@@ -6,10 +6,41 @@ import { fulfillPaidOrder, cancelOrderFromPaymentIntent } from '../webhooks/webh
 import { NotFoundError, ForbiddenError, UnauthorizedError, BadRequestError } from '../../utils/errors.js';
 import { redactLogString } from '../../utils/logRedaction.js';
 import {
+  enforceRedisSlidingWindowLimit,
+  extractClientIpForRateLimit,
+  hashRateLimitIdentifier,
+  resetSlidingWindowRateLimitsByPrefixForTests,
+} from '../../lib/session.service.js';
+import {
   filterEligiblePdfTickets,
   generateTicketsPdf,
   isTicketAdmissionEligible,
 } from './ticketPdf.service.js';
+
+export const TICKET_PDF_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+export const TICKET_PDF_REQ_AUTH_USER_MAX = 30;
+export const TICKET_PDF_REQ_IP_MAX = 60;
+export const TICKET_PDF_REQ_ANON_IP_MAX = 30;
+export const TICKET_PDF_RENDER_AUTH_USER_MAX = 15;
+export const TICKET_PDF_RENDER_AUTH_IP_MAX = 30;
+export const TICKET_PDF_RENDER_GUEST_ORDER_MAX = 10;
+export const TICKET_PDF_RENDER_GUEST_IP_MAX = 20;
+
+const TICKET_PDF_REQ_USER_PREFIX = 'ticket_pdf_req_user:';
+const TICKET_PDF_REQ_IP_PREFIX = 'ticket_pdf_req_ip:';
+const TICKET_PDF_RENDER_USER_PREFIX = 'ticket_pdf_render_user:';
+const TICKET_PDF_RENDER_ORDER_PREFIX = 'ticket_pdf_render_order:';
+const TICKET_PDF_RENDER_IP_PREFIX = 'ticket_pdf_render_ip:';
+
+export async function resetTicketPdfRateLimits(): Promise<void> {
+  await Promise.all([
+    resetSlidingWindowRateLimitsByPrefixForTests(TICKET_PDF_REQ_USER_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(TICKET_PDF_REQ_IP_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(TICKET_PDF_RENDER_USER_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(TICKET_PDF_RENDER_ORDER_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(TICKET_PDF_RENDER_IP_PREFIX),
+  ]);
+}
 
 const orderInclude = {
   event: {
@@ -226,6 +257,34 @@ export async function downloadOrderTicketsPdf(
   try {
     const { orderNumber } = req.params;
     const specificTicketId = (req.query.ticketId as string | undefined) || (req.params.ticketId as string | undefined);
+    const authenticatedUserId = req.user?.userId;
+    const ipHash = hashRateLimitIdentifier(extractClientIpForRateLimit(req));
+
+    // 1. Outer request guard BEFORE DB lookup / Stripe reconciliation to prevent probing floods.
+    if (authenticatedUserId) {
+      await enforceRedisSlidingWindowLimit({
+        key: `${TICKET_PDF_REQ_USER_PREFIX}${hashRateLimitIdentifier(authenticatedUserId)}`,
+        maxRequests: TICKET_PDF_REQ_AUTH_USER_MAX,
+        windowMs: TICKET_PDF_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many ticket PDF requests. Please wait before trying again.',
+        code: 'TICKET_PDF_RATE_LIMIT',
+      });
+      await enforceRedisSlidingWindowLimit({
+        key: `${TICKET_PDF_REQ_IP_PREFIX}${ipHash}`,
+        maxRequests: TICKET_PDF_REQ_IP_MAX,
+        windowMs: TICKET_PDF_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many ticket PDF requests from your network. Please wait before trying again.',
+        code: 'TICKET_PDF_RATE_LIMIT',
+      });
+    } else {
+      await enforceRedisSlidingWindowLimit({
+        key: `${TICKET_PDF_REQ_IP_PREFIX}${ipHash}`,
+        maxRequests: TICKET_PDF_REQ_ANON_IP_MAX,
+        windowMs: TICKET_PDF_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many ticket PDF requests from your network. Please wait before trying again.',
+        code: 'TICKET_PDF_RATE_LIMIT',
+      });
+    }
 
     const order = await fetchAndAuthorizeOrder(req, orderNumber);
 
@@ -265,6 +324,40 @@ export async function downloadOrderTicketsPdf(
         'No eligible admission tickets remain for this order (all passes are cancelled, refunded, or refund pending).',
         'NO_ELIGIBLE_TICKETS_FOR_PDF'
       );
+    }
+
+    // 2. Authoritative render rate limit AFTER authorization & eligibility checks,
+    // immediately BEFORE expensive PDF rendering and remote cover-image fetching.
+    if (authenticatedUserId) {
+      await enforceRedisSlidingWindowLimit({
+        key: `${TICKET_PDF_RENDER_USER_PREFIX}${hashRateLimitIdentifier(authenticatedUserId)}`,
+        maxRequests: TICKET_PDF_RENDER_AUTH_USER_MAX,
+        windowMs: TICKET_PDF_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many ticket PDF downloads. Please wait before downloading again.',
+        code: 'TICKET_PDF_RATE_LIMIT',
+      });
+      await enforceRedisSlidingWindowLimit({
+        key: `${TICKET_PDF_RENDER_IP_PREFIX}${ipHash}`,
+        maxRequests: TICKET_PDF_RENDER_AUTH_IP_MAX,
+        windowMs: TICKET_PDF_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many ticket PDF downloads from your network. Please wait before downloading again.',
+        code: 'TICKET_PDF_RATE_LIMIT',
+      });
+    } else {
+      await enforceRedisSlidingWindowLimit({
+        key: `${TICKET_PDF_RENDER_ORDER_PREFIX}${hashRateLimitIdentifier(order.id)}`,
+        maxRequests: TICKET_PDF_RENDER_GUEST_ORDER_MAX,
+        windowMs: TICKET_PDF_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many ticket PDF downloads for this order. Please wait before downloading again.',
+        code: 'TICKET_PDF_RATE_LIMIT',
+      });
+      await enforceRedisSlidingWindowLimit({
+        key: `${TICKET_PDF_RENDER_IP_PREFIX}${ipHash}`,
+        maxRequests: TICKET_PDF_RENDER_GUEST_IP_MAX,
+        windowMs: TICKET_PDF_RATE_LIMIT_WINDOW_MS,
+        message: 'Too many ticket PDF downloads from your network. Please wait before downloading again.',
+        code: 'TICKET_PDF_RATE_LIMIT',
+      });
     }
 
     const pdfBuffer = await generateTicketsPdf(order as any, specificTicketId);

@@ -8,13 +8,12 @@ import { computeEffectiveSoldOut } from '../../utils/eventSoldOut.js';
 import { listEventsQuerySchema, verifyEventPasswordSchema } from './events.schema.js';
 import { NotFoundError, UnauthorizedError } from '../../utils/errors.js';
 import {
-  checkPasswordRateLimit,
-  recordFailedPasswordAttempt,
-  clearPasswordRateLimit,
+  enforceEventPasswordRateLimit,
   verifyEventPasswordMatch,
   signEventAccessToken,
   verifyEventAccessToken,
 } from './passwordAccess.service.js';
+import { extractClientIpForRateLimit } from '../../lib/session.service.js';
 import { calculateDisplayPriceFromGross } from '../checkout/checkout.financials.js';
 import { env } from '../../config/env.js';
 import {
@@ -72,6 +71,7 @@ function sanitizePublicDiscoveryEvent<
     manuallySoldOutByUserId?: string | null;
     payoutDetailsId?: string | null;
     cancelledByUserId?: string | null;
+    hideGuestCount?: boolean;
     coverImageUrl?: string | null;
     thumbnailUrl?: string | null;
     organizer?: {
@@ -88,6 +88,7 @@ function sanitizePublicDiscoveryEvent<
       currency: string;
       totalCapacity: number;
       soldQuantity: number;
+      reservedQuantity?: number;
       status: TicketTierStatus | string;
       isHidden: boolean;
       salesDisabled: boolean;
@@ -125,13 +126,51 @@ function sanitizePublicDiscoveryEvent<
     };
   }
 
-  const tiersWithDisplay = clean.ticketTiers.map((t) => ({
-    ...t,
-    isHidden: false,
-    salesDisabled: isTicketTierSalesDisabled(t),
-    grossPriceInCents: t.priceInCents,
-    displayPriceInCents: calculateDisplayPriceFromGross(t.priceInCents),
-  }));
+  const hideCounts = Boolean(clean.hideGuestCount);
+
+  const isSoldOut = computeEffectiveSoldOut({
+    isManuallySoldOut: rawManualSoldOut,
+    ticketTiers: clean.ticketTiers.map((t) => ({
+      ...t,
+      isHidden: false,
+      salesDisabled: isTicketTierSalesDisabled(t),
+    })),
+  });
+
+  const tiersWithDisplay = clean.ticketTiers.map((t) => {
+    const salesDisabled = isTicketTierSalesDisabled(t);
+    const grossPriceInCents = t.priceInCents;
+    const displayPriceInCents = calculateDisplayPriceFromGross(t.priceInCents);
+    const tierRemaining = Math.max(0, t.totalCapacity - t.soldQuantity - (t.reservedQuantity ?? 0));
+    const tierSoldOut =
+      Boolean(rawManualSoldOut) || t.status === TicketTierStatus.SOLD_OUT || tierRemaining <= 0;
+
+    if (hideCounts) {
+      const {
+        totalCapacity: _totalCapacity,
+        soldQuantity: _soldQuantity,
+        reservedQuantity: _reservedQuantity,
+        ...tierWithoutCounts
+      } = t;
+      return {
+        ...tierWithoutCounts,
+        isHidden: false,
+        salesDisabled,
+        isSoldOut: tierSoldOut,
+        grossPriceInCents,
+        displayPriceInCents,
+      };
+    }
+
+    return {
+      ...t,
+      isHidden: false,
+      salesDisabled,
+      isSoldOut: tierSoldOut,
+      grossPriceInCents,
+      displayPriceInCents,
+    };
+  });
 
   const purchasablePriceCandidates = tiersWithDisplay.filter((t) => !t.salesDisabled);
   const priceSourceTiers =
@@ -143,10 +182,6 @@ function sanitizePublicDiscoveryEvent<
       : 0;
 
   const currency = clean.ticketTiers[0]?.currency || 'USD';
-  const isSoldOut = computeEffectiveSoldOut({
-    isManuallySoldOut: rawManualSoldOut,
-    ticketTiers: tiersWithDisplay,
-  });
 
   return {
     ...clean,
@@ -510,6 +545,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
     // Calculate available remaining tickets per tier and all-in display prices
     const now = new Date();
     const isManuallySoldOut = Boolean(event.isManuallySoldOut);
+    const shouldHideGuestCounts = Boolean(event.hideGuestCount) && !isOwner;
     const tiersWithAvailability = event.ticketTiers.map((tier) => {
       const rawRemaining = Math.max(0, tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity);
       const remaining = isManuallySoldOut ? 0 : rawRemaining;
@@ -517,23 +553,47 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       const isSalesPending = Boolean(tier.salesStartAt && new Date(tier.salesStartAt) > now);
       const isSalesEnded = Boolean(tier.salesEndAt && new Date(tier.salesEndAt) < now);
       const salesDisabled = isTicketTierSalesDisabled(tier);
+      const isTierSoldOut =
+        isManuallySoldOut || tier.status === TicketTierStatus.SOLD_OUT || remaining <= 0;
+      const isAvailable =
+        !isManuallySoldOut &&
+        !salesDisabled &&
+        tier.status === 'ACTIVE' &&
+        remaining > 0 &&
+        !isSalesPending &&
+        !isSalesEnded;
+
+      if (shouldHideGuestCounts) {
+        const {
+          totalCapacity: _totalCapacity,
+          soldQuantity: _soldQuantity,
+          reservedQuantity: _reservedQuantity,
+          ...safeTier
+        } = tier;
+        return {
+          ...safeTier,
+          isHidden: false,
+          salesDisabled,
+          isSoldOut: isTierSoldOut,
+          grossPriceInCents: tier.priceInCents,
+          displayPriceInCents,
+          isSalesPending,
+          isSalesEnded,
+          isAvailable,
+        };
+      }
 
       return {
         ...tier,
         isHidden: false,
         salesDisabled,
+        isSoldOut: isTierSoldOut,
         grossPriceInCents: tier.priceInCents,
         displayPriceInCents,
         remainingCapacity: remaining,
         isSalesPending,
         isSalesEnded,
-        isAvailable:
-          !isManuallySoldOut &&
-          !salesDisabled &&
-          tier.status === 'ACTIVE' &&
-          remaining > 0 &&
-          !isSalesPending &&
-          !isSalesEnded,
+        isAvailable,
       };
     });
 
@@ -640,22 +700,17 @@ export async function verifyEventPassword(req: Request, res: Response, next: Nex
       throw new UnauthorizedError('Incorrect password');
     }
 
-    const clientIp =
-      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
-      req.socket.remoteAddress ||
-      req.ip ||
-      'unknown';
-    const rateLimitKey = `${clientIp}:${event.id}`;
-
-    checkPasswordRateLimit(rateLimitKey);
+    const clientIp = extractClientIpForRateLimit(req);
+    await enforceEventPasswordRateLimit({
+      eventId: event.id,
+      clientIp,
+    });
 
     const isMatch = await verifyEventPasswordMatch(password, event.passwordHash);
     if (!isMatch) {
-      recordFailedPasswordAttempt(rateLimitKey);
       throw new UnauthorizedError('Incorrect password');
     }
 
-    clearPasswordRateLimit(rateLimitKey);
     const eventAccessToken = signEventAccessToken(event.id, event.passwordHash);
 
     res.json({

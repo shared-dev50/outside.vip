@@ -2,18 +2,28 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { env } from '../../config/env.js';
-import { TooManyRequestsError } from '../../utils/errors.js';
+import {
+  enforceRedisSlidingWindowLimit,
+  hashRateLimitIdentifier,
+  resetSlidingWindowRateLimitsByPrefixForTests,
+} from '../../lib/session.service.js';
 
-interface RateLimitRecord {
-  failedAttempts: number;
-  lockedUntil?: number;
+export const EVENT_PASSWORD_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+export const EVENT_PASSWORD_IP_EVENT_MAX = 5;
+export const EVENT_PASSWORD_EVENT_GLOBAL_MAX = 30;
+export const EVENT_PASSWORD_IP_GLOBAL_MAX = 20;
+
+const EVENT_PWD_IP_EVENT_PREFIX = 'event_pwd_ip_event:';
+const EVENT_PWD_EVENT_PREFIX = 'event_pwd_event:';
+const EVENT_PWD_IP_PREFIX = 'event_pwd_ip:';
+
+export async function resetEventPasswordRateLimits(): Promise<void> {
+  await Promise.all([
+    resetSlidingWindowRateLimitsByPrefixForTests(EVENT_PWD_IP_EVENT_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(EVENT_PWD_EVENT_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(EVENT_PWD_IP_PREFIX),
+  ]);
 }
-
-// In-memory rate limiting per slug:ip
-const attemptsMap = new Map<string, RateLimitRecord>();
-
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 
 export interface EventAccessTokenPayload {
   eventId: string;
@@ -23,41 +33,42 @@ export interface EventAccessTokenPayload {
   exp?: number;
 }
 
-export function checkPasswordRateLimit(key: string): void {
-  const record = attemptsMap.get(key);
-  if (!record) return;
+/**
+ * Enforces atomic Redis sliding-window rate limits for event password verification
+ * before password hashing/comparison runs, scoped by both trusted client IP and event ID.
+ * Never alters behavior based on whether a password attempt matched, and fails closed
+ * with 503 if production Redis is unavailable.
+ */
+export async function enforceEventPasswordRateLimit(params: {
+  eventId: string;
+  clientIp: string;
+}): Promise<void> {
+  const ipHash = hashRateLimitIdentifier(params.clientIp);
+  const eventHash = hashRateLimitIdentifier(params.eventId);
 
-  const now = Date.now();
-  if (record.lockedUntil) {
-    if (now < record.lockedUntil) {
-      const remainingMinutes = Math.ceil((record.lockedUntil - now) / 60000);
-      throw new TooManyRequestsError(
-        `Too many incorrect password attempts. Please try again in ${remainingMinutes} minute(s).`
-      );
-    } else {
-      attemptsMap.delete(key);
-    }
-  }
-}
+  await enforceRedisSlidingWindowLimit({
+    key: `${EVENT_PWD_IP_EVENT_PREFIX}${ipHash}:${eventHash}`,
+    maxRequests: EVENT_PASSWORD_IP_EVENT_MAX,
+    windowMs: EVENT_PASSWORD_ATTEMPT_WINDOW_MS,
+    message: 'Too many incorrect password attempts. Please try again later.',
+    code: 'EVENT_PASSWORD_RATE_LIMIT',
+  });
 
-export function recordFailedPasswordAttempt(key: string): number {
-  const record = attemptsMap.get(key) || { failedAttempts: 0 };
-  record.failedAttempts += 1;
+  await enforceRedisSlidingWindowLimit({
+    key: `${EVENT_PWD_IP_PREFIX}${ipHash}`,
+    maxRequests: EVENT_PASSWORD_IP_GLOBAL_MAX,
+    windowMs: EVENT_PASSWORD_ATTEMPT_WINDOW_MS,
+    message: 'Too many incorrect password attempts from your network. Please try again later.',
+    code: 'EVENT_PASSWORD_RATE_LIMIT',
+  });
 
-  if (record.failedAttempts >= MAX_FAILED_ATTEMPTS) {
-    record.lockedUntil = Date.now() + LOCKOUT_DURATION_MS;
-    attemptsMap.set(key, record);
-    throw new TooManyRequestsError(
-      'Too many incorrect password attempts. Access is locked for 15 minutes.'
-    );
-  }
-
-  attemptsMap.set(key, record);
-  return MAX_FAILED_ATTEMPTS - record.failedAttempts;
-}
-
-export function clearPasswordRateLimit(key: string): void {
-  attemptsMap.delete(key);
+  await enforceRedisSlidingWindowLimit({
+    key: `${EVENT_PWD_EVENT_PREFIX}${eventHash}`,
+    maxRequests: EVENT_PASSWORD_EVENT_GLOBAL_MAX,
+    windowMs: EVENT_PASSWORD_ATTEMPT_WINDOW_MS,
+    message: 'Too many password verification attempts for this event. Please try again later.',
+    code: 'EVENT_PASSWORD_RATE_LIMIT',
+  });
 }
 
 export async function hashEventPassword(password: string): Promise<string> {

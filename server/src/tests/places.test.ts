@@ -187,15 +187,41 @@ describe('Google Places API & Location Selection Module', () => {
       expect(res.body.data.defaultCountryCode).toBe('US');
     });
 
-    it('GET /api/places/autocomplete returns suggestions payload structure', async () => {
-      const res = await request(app).get('/api/places/autocomplete?input=Nairobi');
+    it('rejects unauthenticated access to /api/places/autocomplete and /api/places/details with 401', async () => {
+      const acRes = await request(app).get('/api/places/autocomplete?input=Nairobi');
+      expect(acRes.status).toBe(401);
+
+      const detRes = await request(app).get('/api/places/details/ChIJg_k_places_test_123');
+      expect(detRes.status).toBe(401);
+    });
+
+    it('GET /api/places/autocomplete returns suggestions payload structure for authenticated user', async () => {
+      const loginRes = await request(app).post('/api/auth/login').send({
+        email: 'sol@outside.vip',
+        password: 'Outside2026!',
+      });
+      expect(loginRes.status).toBe(200);
+      const token = loginRes.body.data.token;
+
+      const res = await request(app)
+        .get('/api/places/autocomplete?input=Nairobi')
+        .set('Authorization', `Bearer ${token}`);
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(Array.isArray(res.body.data.suggestions)).toBe(true);
     });
 
-    it('GET /api/places/details/:placeId returns 400 for empty or invalid place ID', async () => {
-      const res = await request(app).get('/api/places/details/%20');
+    it('GET /api/places/details/:placeId returns 400 for empty or invalid place ID for authenticated user', async () => {
+      const loginRes = await request(app).post('/api/auth/login').send({
+        email: 'sol@outside.vip',
+        password: 'Outside2026!',
+      });
+      expect(loginRes.status).toBe(200);
+      const token = loginRes.body.data.token;
+
+      const res = await request(app)
+        .get('/api/places/details/%20')
+        .set('Authorization', `Bearer ${token}`);
       expect(res.status).toBe(400);
     });
   });

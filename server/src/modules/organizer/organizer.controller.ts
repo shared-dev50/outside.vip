@@ -53,6 +53,7 @@ import {
 import { extractYouTubeVideoId, normalizeYouTubeUrl } from '../../utils/youtube.js';
 import { hashEventPassword } from '../events/passwordAccess.service.js';
 import { sanitizePersistedHttpUrl } from '../../utils/safeUrl.js';
+import { omitSecretFieldsFromEvent, sanitizePublicUser } from '../../lib/responseSanitizers.js';
 
 function sanitizeOrganizerProfileUrls<
   T extends { websiteUrl?: string | null; logoUrl?: string | null; [key: string]: any } | null | undefined,
@@ -569,11 +570,12 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
 
     const effectivePayout = isOwner ? (event.payoutDetails || event.organizer?.payoutDetails || null) : null;
     const sanitizedPayout = isOwner ? sanitizePayoutDetails(effectivePayout) : null;
+    const safeOrganizerUser = sanitizePublicUser(event.organizer);
     const sanitizedOrganizer = {
-      ...event.organizer,
-      avatarUrl: sanitizePersistedHttpUrl(event.organizer?.avatarUrl),
-      organizer: sanitizeOrganizerProfileUrls(event.organizer?.organizer),
-      payoutDetails: isOwner ? sanitizePayoutDetails(event.organizer?.payoutDetails) : null,
+      ...safeOrganizerUser,
+      avatarUrl: sanitizePersistedHttpUrl(safeOrganizerUser?.avatarUrl),
+      organizer: sanitizeOrganizerProfileUrls(safeOrganizerUser?.organizer),
+      payoutDetails: isOwner ? sanitizePayoutDetails(safeOrganizerUser?.payoutDetails) : null,
     };
 
     const tierIds = event.ticketTiers.map((t) => t.id);
@@ -611,8 +613,9 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
       waitlistOfferedCount: waitlistStats[tier.id]?.offered ?? 0,
     }));
 
+    const { passwordHash: _passwordHash, ...eventWithoutSecret } = event;
     const sanitizedEvent = {
-      ...event,
+      ...eventWithoutSecret,
       coverImageUrl: sanitizePersistedHttpUrl(event.coverImageUrl) ?? '',
       thumbnailUrl: sanitizePersistedHttpUrl(event.thumbnailUrl),
       galleryImages: event.galleryImages.map((img) => ({
@@ -629,7 +632,6 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
       isSoldOut: computeEffectiveSoldOut(event),
       isManuallySoldOut: Boolean(event.isManuallySoldOut),
       ticketTiers: enrichedTicketTiers,
-      passwordHash: undefined,
       payoutDetails: sanitizedPayout,
       payoutDetailsId: isOwner ? event.payoutDetailsId : null,
       organizer: sanitizedOrganizer,
@@ -937,11 +939,10 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
         res.status(200).json({
           success: true,
           data: {
-            event: {
+            event: omitSecretFieldsFromEvent({
               ...recentDuplicate,
               ticketTiers: recentDuplicate.ticketTiers.map(normalizeTicketTierFlags),
-              passwordHash: undefined,
-            },
+            }),
           },
         });
         return;
@@ -1099,14 +1100,11 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
       res.status(201).json({
         success: true,
         data: {
-          event: {
+          event: omitSecretFieldsFromEvent({
             ...result.primaryEvent,
             ticketTiers: result.primaryEvent.ticketTiers.map(normalizeTicketTierFlags),
-            passwordHash: undefined,
-            payoutDetails: sanitizePayoutDetails(result.primaryEvent.payoutDetails),
-            series: {
+            series: omitSecretFieldsFromEvent({
               ...result.series,
-              passwordHash: undefined,
               occurrencesCount: result.occurrences.length,
               occurrences: result.occurrences.map((e) => ({
                 id: e.id,
@@ -1116,8 +1114,8 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
                 occurrenceIndex: e.occurrenceIndex,
                 status: e.status,
               })),
-            },
-          },
+            }),
+          }),
         },
       });
       return;
@@ -1222,12 +1220,10 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
     res.status(201).json({
       success: true,
       data: {
-        event: {
+        event: omitSecretFieldsFromEvent({
           ...event,
           ticketTiers: event.ticketTiers.map(normalizeTicketTierFlags),
-          passwordHash: undefined,
-          payoutDetails: sanitizePayoutDetails(event.payoutDetails),
-        },
+        }),
       },
     });
   } catch (error) {
@@ -2147,13 +2143,12 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
     res.json({
       success: true,
       data: {
-        event: {
+        event: omitSecretFieldsFromEvent({
           ...updatedEvent,
           ticketTiers: updatedEvent?.ticketTiers?.map(normalizeTicketTierFlags) ?? [],
-          passwordHash: undefined,
           payoutDetails: isOwner ? sanitizePayoutDetails(updatedEvent?.payoutDetails) : null,
           payoutDetailsId: isOwner ? (updatedEvent?.payoutDetailsId ?? null) : null,
-        },
+        }),
       },
     });
   } catch (error) {
@@ -2275,7 +2270,7 @@ export async function publishEvent(req: Request, res: Response, next: NextFuncti
       res.json({
         success: true,
         data: {
-          event: updated,
+          event: omitSecretFieldsFromEvent(updated),
           message: `All ${seriesOccurrences.length} series occurrences successfully published to Outside.vip public discovery!`,
         },
       });
@@ -2309,7 +2304,7 @@ export async function publishEvent(req: Request, res: Response, next: NextFuncti
     res.json({
       success: true,
       data: {
-        event: updated,
+        event: omitSecretFieldsFromEvent(updated),
         message: 'Event successfully published to Outside.vip public discovery!',
       },
     });
@@ -2370,7 +2365,7 @@ export async function unpublishEvent(req: Request, res: Response, next: NextFunc
       res.json({
         success: true,
         data: {
-          event: updated,
+          event: omitSecretFieldsFromEvent(updated),
           message: 'All future occurrences in the series reverted to draft status.',
         },
       });
@@ -2397,7 +2392,7 @@ export async function unpublishEvent(req: Request, res: Response, next: NextFunc
     res.json({
       success: true,
       data: {
-        event: updated,
+        event: omitSecretFieldsFromEvent(updated),
         message: 'Event unpublished and reverted to draft status.',
       },
     });
@@ -2579,7 +2574,7 @@ export async function cancelOrganizerEvent(req: Request, res: Response, next: Ne
     res.json({
       success: true,
       data: {
-        event: updated,
+        event: omitSecretFieldsFromEvent(updated),
         alreadyCancelled,
         cancelledPendingOrdersCount: cancelSummary.cancelledPendingOrdersCount,
         affectedCompletedOrdersCount: cancelSummary.affectedCompletedOrdersCount,
@@ -2693,10 +2688,10 @@ export async function getOrganizerSeries(req: Request, res: Response, next: Next
     res.json({
       success: true,
       data: {
-        series: {
+        series: omitSecretFieldsFromEvent({
           ...series,
           occurrences,
-        },
+        }),
       },
     });
   } catch (error) {

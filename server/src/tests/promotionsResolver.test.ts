@@ -19,6 +19,7 @@ import {
   isValidVisitorToken,
 } from '../modules/promotions/promotions.constants.js';
 import {
+  generateVisitorToken,
   deriveCanonicalVisitorId,
   hashVisitorId,
   extractWhitelistedParams,
@@ -341,7 +342,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
 
   describe('2. Visitor Identity & Multi-Event Attribution Persistence', () => {
     it('preserves existing outside_vid cookie, derives stable canonicalVisitorId, and records persistent attribution', async () => {
-      const customVid = 'vid_test_session_token_1234567890abcdef';
+      const customVid = generateVisitorToken();
       const expectedCanonicalId = deriveCanonicalVisitorId(customVid);
       const expectedHash = hashVisitorId(customVid);
 
@@ -386,7 +387,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
     });
 
     it('preserves multi-event attribution independence when a visitor visits Event 1 then Event 2', async () => {
-      const multiVid = 'vid_multi_event_token_abcdef1234567890';
+      const multiVid = generateVisitorToken();
       const multiHash = hashVisitorId(multiVid);
 
       // Click link for Event 1
@@ -428,7 +429,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
     });
 
     it('updates last-click attribution winner for the same event when visitor clicks a second link', async () => {
-      const sameEventVid = 'vid_last_click_same_event_9876543210';
+      const sameEventVid = generateVisitorToken();
       const sameEventCanonicalId = deriveCanonicalVisitorId(sameEventVid);
 
       // 1. First click Host link for Event 1
@@ -531,14 +532,14 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
       expect(dayCount).toBe(0);
     });
 
-    it('redirects crawler for unpublished (DRAFT) event without returning metadata, cookies, or attribution records', async () => {
+    it('blocks crawler access for unpublished (DRAFT) event with 404 without returning metadata, cookies, or attribution records', async () => {
       const res = await request(app)
         .get(`/r/${draftCampaignSlug}`)
         .set('User-Agent', 'Twitterbot/1.0')
-        .expect(302);
+        .expect(404);
 
-      // Verify redirect points to the draft event slug
-      expect(res.header.location).toContain(`/events/draft-fest-${testRunId}`);
+      // Verify unpublished link does not emit a redirect location
+      expect(res.header.location).toBeUndefined();
 
       // Verify NO outside_vid Set-Cookie header is returned
       const setCookie = res.header['set-cookie'];
@@ -584,7 +585,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
     });
 
     it('deduplicates rapid repeat clicks from the same visitor within 15 minutes across both PromotionClick and PromotionVisitorDay', async () => {
-      const dedupVid = `vid_dedup_test_${Date.now()}`;
+      const dedupVid = generateVisitorToken();
       const canonicalId = deriveCanonicalVisitorId(dedupVid);
       const todayUtc = new Date(
         Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
@@ -672,7 +673,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
     });
 
     it('keeps PromotionClick count and PromotionVisitorDay.clickCount at 1 under concurrent duplicate requests', async () => {
-      const concurrentVid = `vid_concurrent_dedup_${Date.now()}`;
+      const concurrentVid = generateVisitorToken();
       const canonicalId = deriveCanonicalVisitorId(concurrentVid);
       const todayUtc = new Date(
         Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
@@ -799,7 +800,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
   describe('5. Targeted Implementation Corrections: HMAC Rotation, Cookie Lifetime & Click Retention', () => {
     describe('Item 1: HMAC Rotation and Attribution Uniqueness', () => {
       it('upgrades visitorIdHash in place across HMAC key versions without creating duplicate attribution records', async () => {
-        const rotationVid = `vid_hmac_rotation_${Date.now()}`;
+        const rotationVid = generateVisitorToken();
         const canonicalId = deriveCanonicalVisitorId(rotationVid);
         const legacyHash = `v1:legacy_hash_${Date.now()}`;
         const currentHash = hashVisitorId(rotationVid);
@@ -937,7 +938,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
 
     describe('Item 2: Cookie Lifetime & Identity Continuity', () => {
       it('renews 365-day sliding window Max-Age for returning visitor while keeping attribution window at 30 days', async () => {
-        const returningVid = `returning_vid_${Date.now()}_abcdef1234567890`;
+        const returningVid = generateVisitorToken();
         const canonicalId = deriveCanonicalVisitorId(returningVid);
 
         const res = await request(app)
@@ -1250,7 +1251,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
       expect(afterLink1Clicks).toBe(beforeLink1Clicks + 1);
 
       // 5. A visitor from natIp who HAS a valid outside_vid cookie is never blocked by the exhausted cookie-less link burst limit on sec10Slug2!
-      const validCookieVid = `vid_valid_behind_nat_${testRunId}_1234567890`;
+      const validCookieVid = generateVisitorToken();
       await request(app)
         .get(`/r/${sec10Slug2}`)
         .set('X-Forwarded-For', natIp)
@@ -1399,7 +1400,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
       expect(link6VisitorDays).toBe(0);
 
       // 4. Confirm valid-cookie requests from the globally throttled IP (globalTestIp) remain unaffected
-      const validVid = `vid_global_ip_valid_cookie_${testRunId}_abcdef`;
+      const validVid = generateVisitorToken();
       await request(app)
         .get(`/r/${link6.slug}`)
         .set('X-Forwarded-For', globalTestIp)
@@ -1525,7 +1526,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
     });
 
     it('SEC-13 Part C: safely omits oversized UTM, click ID, Referrer, and User-Agent metadata while preserving valid metadata', async () => {
-      const validVid = `vid_sec13_meta_${testRunId}_1234567890`;
+      const validVid = generateVisitorToken();
       const validCanonicalId = deriveCanonicalVisitorId(validVid);
       const oversizedUtm = 'u'.repeat(MAX_UTM_PARAM_LENGTH + 20);
       const oversizedFbclid = 'f'.repeat(MAX_CLICK_ID_PARAM_LENGTH + 20);
@@ -1575,7 +1576,7 @@ describe('Promotions & Short-Link Resolver System (Stage 1)', () => {
       expect(click?.userAgent).toBeNull();
 
       // Normal valid metadata continues to be recorded completely
-      const validVid2 = `vid_sec13_valid_${testRunId}_abcdef1234`;
+      const validVid2 = generateVisitorToken();
       const validCanonicalId2 = deriveCanonicalVisitorId(validVid2);
       const normalReferer = 'https://instagram.com/outsidevip';
       const normalUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Safari/605.1.15';

@@ -1,9 +1,10 @@
 import crypto from 'crypto';
+import net from 'net';
 import { Request, Response } from 'express';
 import { Role, AccountStatus, Prisma } from '@prisma/client';
 import { env } from '../config/env.js';
 import { getRedisClient } from './redis.js';
-import { ServiceUnavailableError } from '../utils/errors.js';
+import { ServiceUnavailableError, TooManyRequestsError } from '../utils/errors.js';
 
 export const SESSION_COOKIE_NAME = '__Host-outside_sid';
 export const SESSION_PREFIX = 'sess:';
@@ -764,6 +765,124 @@ export async function checkRedisRateLimit(
     return count <= maxRequests;
   } catch (err) {
     wrapRedisError(err);
+  }
+}
+
+export const TRUSTED_EDGE_PROXY_SECRET_HEADER = 'x-outside-proxy-secret';
+export const MIN_TRUSTED_PROXY_SHARED_SECRET_LENGTH = 32;
+
+function normalizeCandidateIp(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let candidate = raw.trim();
+  if (!candidate) return null;
+  if (candidate.startsWith('::ffff:')) {
+    candidate = candidate.slice(7);
+  }
+  return net.isIP(candidate) !== 0 ? candidate : null;
+}
+
+function parseForwardedIpList(headerVal: unknown): string[] {
+  const raw = Array.isArray(headerVal)
+    ? headerVal.join(',')
+    : typeof headerVal === 'string'
+      ? headerVal
+      : '';
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((entry) => normalizeCandidateIp(entry))
+    .filter((ip): ip is string => ip !== null);
+}
+
+function isAuthenticatedTrustedEdgeProxy(
+  req: { headers?: Request['headers'] } | null | undefined
+): boolean {
+  const configuredSecret = (
+    process.env.TRUSTED_PROXY_SHARED_SECRET ??
+    env.TRUSTED_PROXY_SHARED_SECRET ??
+    ''
+  ).trim();
+  if (configuredSecret.length < MIN_TRUSTED_PROXY_SHARED_SECRET_LENGTH) {
+    return false;
+  }
+
+  const rawHeader = req?.headers?.[TRUSTED_EDGE_PROXY_SECRET_HEADER];
+  const supplied = Array.isArray(rawHeader)
+    ? rawHeader[0]
+    : typeof rawHeader === 'string'
+      ? rawHeader.trim()
+      : '';
+  if (!supplied) return false;
+
+  const expectedBuf = Buffer.from(configuredSecret, 'utf8');
+  const suppliedBuf = Buffer.from(supplied, 'utf8');
+  if (expectedBuf.length !== suppliedBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, suppliedBuf);
+}
+
+/**
+ * Resolves the authoritative client IP for rate limiting without trusting arbitrary
+ * client-supplied `X-Forwarded-For` prefixes or direct requests pretending to come
+ * from the Vercel edge.
+ *
+ * - Under the default single-hop proxy configuration (`trust proxy = 1` on Render),
+ *   strictly relies on the single-hop `req.ip` (appended by Render ingress) with
+ *   `req.socket.remoteAddress` fallback, ignoring `x-vercel-forwarded-for` and extra hops.
+ * - Unwraps a second edge proxy hop ONLY when `TRUSTED_PROXY_SHARED_SECRET` (>= 32 chars)
+ *   is configured AND cryptographically verified on `x-outside-proxy-secret`.
+ */
+export function extractClientIpForRateLimit(
+  req:
+    | (Pick<Request, 'ip' | 'socket'> & { headers?: Request['headers'] })
+    | null
+    | undefined
+): string {
+  if (req && isAuthenticatedTrustedEdgeProxy(req)) {
+    const vercelIps = parseForwardedIpList(req.headers?.['x-vercel-forwarded-for']);
+    if (vercelIps.length > 0) {
+      return vercelIps[vercelIps.length - 1];
+    }
+    const xffIps = parseForwardedIpList(req.headers?.['x-forwarded-for']);
+    if (xffIps.length >= 2) {
+      return xffIps[xffIps.length - 2];
+    }
+  }
+
+  const singleHopIp = normalizeCandidateIp(req?.ip);
+  if (singleHopIp) {
+    return singleHopIp;
+  }
+
+  const socketIp = normalizeCandidateIp(req?.socket?.remoteAddress);
+  if (socketIp) {
+    return socketIp;
+  }
+
+  return 'untrusted:unknown';
+}
+
+/**
+ * Enforces a Redis-backed sliding-window rate limit and throws a `TooManyRequestsError`
+ * populated with `retryAfterSeconds` (causing errorHandler to set `Retry-After`).
+ */
+export async function enforceRedisSlidingWindowLimit(params: {
+  key: string;
+  maxRequests: number;
+  windowMs: number;
+  message: string;
+  code: string;
+}): Promise<void> {
+  const result = await checkRedisSlidingWindowRateLimit(
+    params.key,
+    params.maxRequests,
+    params.windowMs
+  );
+  if (!result.allowed) {
+    throw new TooManyRequestsError(
+      params.message,
+      params.code,
+      result.retryAfterSeconds
+    );
   }
 }
 

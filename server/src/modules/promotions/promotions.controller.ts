@@ -4,10 +4,10 @@ import {
   VISITOR_COOKIE_NAME,
   COOKIE_MAX_AGE_SECONDS,
   isBotUserAgent,
-  isValidVisitorToken,
 } from './promotions.constants.js';
 import {
   generateVisitorToken,
+  verifySignedVisitorToken,
   deriveCanonicalVisitorId,
   hashVisitorId,
   extractWhitelistedParams,
@@ -15,7 +15,9 @@ import {
   recordPromotionClick,
   upsertVisitorAttribution,
   shouldRecordCookielessResolverAnalytics,
+  shouldRecordSignedResolverAnalytics,
 } from './promotions.service.js';
+import { extractClientIpForRateLimit } from '../../lib/session.service.js';
 import {
   buildEventSocialMetadata,
   isEventPubliclyPublished,
@@ -47,11 +49,14 @@ export async function handleShortLinkRedirect(
 
   const { link, event } = resolved;
 
-  // 2. Extract or generate first-party visitor cookie
-  // SEC-13 Part B: Enforce strict visitor token length (16..128) and format without truncating oversized tokens
+  // 2. Verify server-signed visitor cookie; reject forged, unsigned, tampered, or expired cookies
+  // and issue a fresh server-signed token instead of trusting client-controlled values.
   const incomingVid = req.cookies?.[VISITOR_COOKIE_NAME];
-  const hadValidVisitorCookie = isValidVisitorToken(incomingVid);
-  const rawVid = hadValidVisitorCookie ? incomingVid.trim() : generateVisitorToken();
+  const verifiedVisitor = verifySignedVisitorToken(incomingVid);
+  const hadValidVisitorCookie = verifiedVisitor.valid;
+  const rawVid = verifiedVisitor.valid
+    ? verifiedVisitor.canonicalSignedToken
+    : generateVisitorToken();
 
   // 3. Bot Detection
   const userAgent = req.headers['user-agent'] as string | undefined;
@@ -63,17 +68,22 @@ export async function handleShortLinkRedirect(
   // 5. If not a bot and link is ACTIVE, record click and establish persistent attribution
   // Disabled or archived links redirect to public event without recording clicks, visitor-days, or attribution
   if (!isBot && link.status === 'ACTIVE') {
+    const clientIp = extractClientIpForRateLimit(req);
+    const canonicalVisitorId = deriveCanonicalVisitorId(rawVid);
     const allowAnalytics = hadValidVisitorCookie
-      ? true
+      ? await shouldRecordSignedResolverAnalytics({
+          ip: clientIp,
+          promotionLinkId: link.id,
+          canonicalVisitorId,
+        })
       : await shouldRecordCookielessResolverAnalytics({
-          ip: req.ip || req.socket?.remoteAddress || 'unknown',
+          ip: clientIp,
           promotionLinkId: link.id,
           slug: resolved.slug,
           userAgent,
         });
 
     if (allowAnalytics) {
-      const canonicalVisitorId = deriveCanonicalVisitorId(rawVid);
       const visitorIdHash = hashVisitorId(rawVid);
       const referrer = (req.headers['referer'] || req.headers['referrer']) as string | undefined;
 

@@ -108,6 +108,7 @@ export interface TicketTier {
   reservedQuantity: number;
   soldQuantity: number;
   remainingCapacity?: number;
+  isSoldOut?: boolean;
   minPerOrder: number;
   maxPerOrder: number;
   salesStartAt?: string | null;

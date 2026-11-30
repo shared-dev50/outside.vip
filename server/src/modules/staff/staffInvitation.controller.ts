@@ -16,6 +16,7 @@ import {
 } from '../../utils/errors.js';
 import {
   checkRedisRateLimit,
+  extractClientIpForRateLimit,
   rotateSession,
   revokeAllUserSessions,
   setSessionCookie,
@@ -70,7 +71,7 @@ export async function getInvitationMetadata(
 ): Promise<void> {
   try {
     const { token } = invitationTokenParamSchema.parse(req.params);
-    const ip = req.ip || 'unknown';
+    const ip = extractClientIpForRateLimit(req);
 
     const isRateAllowed = await checkRedisRateLimit(
       `staff_meta:${ip}`,
@@ -292,7 +293,7 @@ export async function requestInvitationOtp(
     );
   }
 
-  const ip = req.ip || 'unknown';
+  const ip = extractClientIpForRateLimit(req);
   const ipRateAllowed = await checkRedisRateLimit(
     `staff_otp_ip:${ip}`,
     MAX_OTP_REQUESTS_PER_WINDOW * 2,
@@ -423,7 +424,7 @@ export async function verifyInvitationOtp(
   const input = verifyStaffOtpSchema.parse(req.body);
   const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
 
-  const ip = req.ip || 'unknown';
+  const ip = extractClientIpForRateLimit(req);
   const isRateAllowed = await checkRedisRateLimit(
     `staff_verify_ip:${ip}`,
     MAX_VERIFY_REQUESTS_PER_WINDOW,
