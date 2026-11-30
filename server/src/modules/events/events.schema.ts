@@ -3,6 +3,7 @@ import { EventCategory, EventStatus, TicketTierStatus } from '@prisma/client';
 import { requiredSafeHttpUrlSchema } from '../../utils/safeUrl.js';
 import { validateAndResolveTicketTierPricing } from '../checkout/checkout.financials.js';
 import { isSupportedPlatformCurrency } from '../finance/stripeCountries.js';
+import { boundedArray } from '../../utils/boundedZodArray.js';
 
 export const listEventsQuerySchema = z.object({
   search: z.string().optional(),
@@ -101,12 +102,20 @@ export const createEventSchema = z.object({
   timezone: z.string().default('America/New_York'),
   ageRestriction: z.string().default('18+'),
   dressCode: z.string().optional(),
-  ticketTiers: z.array(createTicketTierSchema).min(1, 'At least one ticket tier is required'),
+  ticketTiers: boundedArray(createTicketTierSchema, {
+    min: 1,
+    minMessage: 'At least one ticket tier is required',
+    max: 50,
+    maxMessage: 'Maximum 50 ticket tiers allowed per event',
+  }),
   status: z.nativeEnum(EventStatus).default(EventStatus.DRAFT),
 });
 
 export const updateEventSchema = createEventSchema.partial().extend({
-  ticketTiers: z.array(createTicketTierSchema).optional(),
+  ticketTiers: boundedArray(createTicketTierSchema, {
+    max: 50,
+    maxMessage: 'Maximum 50 ticket tiers allowed per event',
+  }).optional(),
 });
 
 export const verifyEventPasswordSchema = z.object({
