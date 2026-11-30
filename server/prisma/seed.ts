@@ -1,9 +1,99 @@
 import { PrismaClient, Role, EventCategory, EventStatus, TicketTierStatus, OrderStatus, TicketStatus, PaymentProvider } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import path from 'path';
+import { realpathSync } from 'fs';
+import { pathToFileURL } from 'url';
 
 const prisma = new PrismaClient();
 
+const LOCAL_SEED_DB_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]', 'postgres', 'db']);
+
+export function assertSafeSeedEnvironment(env: NodeJS.ProcessEnv = process.env): void {
+  const nodeEnv = (env.NODE_ENV || '').trim().toLowerCase();
+  if (nodeEnv === 'production') {
+    throw new Error('Refusing to run database seed when NODE_ENV=production.');
+  }
+
+  const appEnv = (env.APP_ENV || '').trim().toLowerCase();
+  const vercelEnv = (env.VERCEL_ENV || '').trim().toLowerCase();
+  const railwayEnv = (env.RAILWAY_ENVIRONMENT || '').trim().toLowerCase();
+  const isRenderRuntime = (env.RENDER || '').trim().toLowerCase() === 'true';
+
+  if (
+    appEnv === 'production' ||
+    vercelEnv === 'production' ||
+    railwayEnv === 'production' ||
+    isRenderRuntime
+  ) {
+    throw new Error('Refusing to run database seed in a production hosting environment.');
+  }
+
+  const databaseUrl = (env.DATABASE_URL || '').trim();
+  if (databaseUrl) {
+    let parsedHost = '';
+    try {
+      parsedHost = new URL(databaseUrl).hostname.toLowerCase();
+    } catch {
+      throw new Error('Refusing to run database seed: invalid DATABASE_URL.');
+    }
+
+    if (!LOCAL_SEED_DB_HOSTS.has(parsedHost) && env.SEED_ALLOW_REMOTE_DB !== 'true') {
+      throw new Error(
+        `Refusing to run database seed against non-local database host "${parsedHost}".`
+      );
+    }
+  }
+}
+
+export function resolveSeedDemoPassword(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.SEED_DEMO_PASSWORD;
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    throw new Error('SEED_DEMO_PASSWORD environment variable is required to run database seeding.');
+  }
+  return raw;
+}
+
+async function ensureSeedUser(
+  client: PrismaClient,
+  input: {
+    email: string;
+    name: string;
+    passwordHash: string;
+    role: Role;
+    emailVerified: boolean;
+    emailVerifiedAt: Date | null;
+    avatarUrl: string;
+  }
+) {
+  const existing = await client.user.findUnique({
+    where: { email: input.email },
+  });
+
+  if (existing) {
+    if (existing.role !== input.role) {
+      throw new Error(
+        `Refusing to seed ${input.email}: existing account has role ${existing.role}, expected ${input.role}.`
+      );
+    }
+    console.log(`ℹ️ Preserved existing ${input.role} account ${input.email} without modifying credentials or privileges.`);
+    return existing;
+  }
+
+  return client.user.create({
+    data: {
+      email: input.email,
+      name: input.name,
+      passwordHash: input.passwordHash,
+      role: input.role,
+      emailVerified: input.emailVerified,
+      emailVerifiedAt: input.emailVerifiedAt,
+      avatarUrl: input.avatarUrl,
+    },
+  });
+}
+
 async function ensureEventWithTiers(
+  client: PrismaClient,
   eventData: {
     slug: string;
     organizerId: string;
@@ -37,7 +127,7 @@ async function ensureEventWithTiers(
     status: TicketTierStatus;
   }>
 ) {
-  const existing = await prisma.event.findUnique({
+  const existing = await client.event.findUnique({
     where: { slug: eventData.slug },
     include: { ticketTiers: true },
   });
@@ -46,7 +136,7 @@ async function ensureEventWithTiers(
     for (const tier of tiers) {
       const hasTier = existing.ticketTiers.some((t) => t.name === tier.name);
       if (!hasTier) {
-        await prisma.ticketTier.create({
+        await client.ticketTier.create({
           data: {
             eventId: existing.id,
             ...tier,
@@ -54,13 +144,13 @@ async function ensureEventWithTiers(
         });
       }
     }
-    return prisma.event.findUniqueOrThrow({
+    return client.event.findUniqueOrThrow({
       where: { id: existing.id },
       include: { ticketTiers: true },
     });
   }
 
-  return prisma.event.create({
+  return client.event.create({
     data: {
       ...eventData,
       ticketTiers: {
@@ -73,97 +163,53 @@ async function ensureEventWithTiers(
   });
 }
 
-async function main() {
-  console.log('🌱 Starting idempotent Outside.vip database seed (preserving existing data)...');
+export async function main(options?: {
+  prismaClient?: PrismaClient;
+  env?: NodeJS.ProcessEnv;
+}) {
+  const activeEnv = options?.env ?? process.env;
+  assertSafeSeedEnvironment(activeEnv);
 
-  const passwordHash = await bcrypt.hash('Outside2026!', 10);
+  const rawSeedPassword = resolveSeedDemoPassword(activeEnv);
+  const client = options?.prismaClient ?? prisma;
+
+  console.log('🌱 Starting safe development Outside.vip database seed (preserving existing data)...');
+
+  const passwordHash = await bcrypt.hash(rawSeedPassword, 10);
   const now = new Date();
 
-  const admin = await prisma.user.upsert({
-    where: { email: 'admin@outside.vip' },
-    update: {
-      name: 'Outside Admin',
-      passwordHash,
-      role: Role.ADMIN,
-      emailVerified: true,
-    },
-    create: {
-      email: 'admin@outside.vip',
-      name: 'Outside Admin',
-      passwordHash,
-      role: Role.ADMIN,
-      emailVerified: true,
-      emailVerifiedAt: now,
-      avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80',
-    },
+  const admin = await ensureSeedUser(client, {
+    email: 'admin@outside.vip',
+    name: 'Outside Admin',
+    passwordHash,
+    role: Role.ADMIN,
+    emailVerified: true,
+    emailVerifiedAt: now,
+    avatarUrl: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80',
   });
 
-  if (!admin.emailVerifiedAt) {
-    await prisma.user.update({
-      where: { id: admin.id },
-      data: { emailVerifiedAt: now },
-    });
-  }
-
-  // Upsert Organizer User (verified, preserving any existing stripeAccountId / relationships)
-  const organizerUser = await prisma.user.upsert({
-    where: { email: 'sol@outside.vip' },
-    update: {
-      name: 'Sol Experience Group',
-      passwordHash,
-      role: Role.ORGANIZER,
-      emailVerified: true,
-    },
-    create: {
-      email: 'sol@outside.vip',
-      name: 'Sol Experience Group',
-      passwordHash,
-      role: Role.ORGANIZER,
-      emailVerified: true,
-      emailVerifiedAt: now,
-      avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80',
-    },
+  const organizerUser = await ensureSeedUser(client, {
+    email: 'sol@outside.vip',
+    name: 'Sol Experience Group',
+    passwordHash,
+    role: Role.ORGANIZER,
+    emailVerified: true,
+    emailVerifiedAt: now,
+    avatarUrl: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&q=80',
   });
 
-  if (!organizerUser.emailVerifiedAt) {
-    await prisma.user.update({
-      where: { id: organizerUser.id },
-      data: { emailVerifiedAt: now },
-    });
-  }
-
-  // Ensure all existing ORGANIZER and ADMIN accounts in DB are marked verified for compatibility
-  await prisma.user.updateMany({
-    where: {
-      role: { in: [Role.ORGANIZER, Role.ADMIN] },
-      emailVerified: false,
-    },
-    data: {
-      emailVerified: true,
-      emailVerifiedAt: now,
-    },
-  });
-
-  const attendee = await prisma.user.upsert({
-    where: { email: 'alex@outside.vip' },
-    update: {
-      name: 'Alex Mwangi',
-      passwordHash,
-      role: Role.ATTENDEE,
-    },
-    create: {
-      email: 'alex@outside.vip',
-      name: 'Alex Mwangi',
-      passwordHash,
-      role: Role.ATTENDEE,
-      emailVerified: false,
-      emailVerifiedAt: null,
-      avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=400&q=80',
-    },
+  const attendee = await ensureSeedUser(client, {
+    email: 'alex@outside.vip',
+    name: 'Alex Mwangi',
+    passwordHash,
+    role: Role.ATTENDEE,
+    emailVerified: false,
+    emailVerifiedAt: null,
+    avatarUrl: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=400&q=80',
   });
 
   // Upsert Organizer Profile (preserving existing organization relation)
-  const organizerProfile = await prisma.organizerProfile.upsert({
+  const organizerProfile = await client.organizerProfile.upsert({
     where: { userId: organizerUser.id },
     update: {
       displayName: 'Sol Collective & Sound',
@@ -188,6 +234,7 @@ async function main() {
   console.log(`✅ Ensured users & organizer: ${organizerProfile.displayName}`);
 
   const event1 = await ensureEventWithTiers(
+    client,
     {
       slug: 'sol-fest-baobab-edition-2026',
       organizerId: organizerUser.id,
@@ -260,6 +307,7 @@ Lineup:
   );
 
   const event2 = await ensureEventWithTiers(
+    client,
     {
       slug: 'sub-terrain-industrial-warehouse-004',
       organizerId: organizerUser.id,
@@ -311,6 +359,7 @@ Lineup:
   );
 
   const event3 = await ensureEventWithTiers(
+    client,
     {
       slug: 'outside-synapse-future-tech-summit',
       organizerId: organizerUser.id,
@@ -357,6 +406,7 @@ Lineup:
   );
 
   const event4 = await ensureEventWithTiers(
+    client,
     {
       slug: 'alte-cruise-sunset-rooftop-session',
       organizerId: organizerUser.id,
@@ -409,6 +459,7 @@ Featuring:
   );
 
   const event5 = await ensureEventWithTiers(
+    client,
     {
       slug: 'coastal-sundowner-diani-seafood',
       organizerId: organizerUser.id,
@@ -446,6 +497,7 @@ Featuring:
   );
 
   const event6 = await ensureEventWithTiers(
+    client,
     {
       slug: 'savannah-cinema-vinyl-under-stars',
       organizerId: organizerUser.id,
@@ -485,13 +537,13 @@ Featuring:
   console.log(`✅ Ensured 6 diverse events: [${event1.title}], [${event2.title}], [${event3.title}], [${event4.title}], [${event5.title}], [${event6.title}]`);
 
   // Idempotently ensure sample confirmed order and tickets for Attendee Alex
-  const existingOrder = await prisma.order.findUnique({
+  const existingOrder = await client.order.findUnique({
     where: { orderNumber: 'OUT-2026-89412' },
   });
 
   if (!existingOrder) {
     const vipTier = event1.ticketTiers.find((t) => t.name === 'VIP Creek Terrace')!;
-    const order = await prisma.order.create({
+    const order = await client.order.create({
       data: {
         orderNumber: 'OUT-2026-89412',
         userId: attendee.id,
@@ -560,11 +612,23 @@ Featuring:
   console.log('🎉 Outside.vip idempotent seed completed successfully.');
 }
 
-main()
-  .catch((e) => {
-    console.error('❌ Error seeding database:', e);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+function isDirectSeedExecution(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(path.resolve(entry))).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectSeedExecution()) {
+  main()
+    .catch((e) => {
+      console.error('❌ Error seeding database:', e instanceof Error ? e.message : e);
+      process.exit(1);
+    })
+    .finally(async () => {
+      await prisma.$disconnect();
+    });
+}
