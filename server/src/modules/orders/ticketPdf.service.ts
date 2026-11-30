@@ -3,6 +3,19 @@ import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { TicketStatus } from '@prisma/client';
 import { BadRequestError } from '../../utils/errors.js';
+import {
+  DEFAULT_REMOTE_IMAGE_TIMEOUT_MS,
+  MAX_REMOTE_IMAGE_BYTES,
+  SafeRemoteImageFetchDeps,
+  fetchSafeRemoteImageBytes,
+  parseAndValidateRemoteImageUrl,
+} from '../../utils/safeRemoteImageFetch.js';
+
+export const MAX_PDF_IMAGE_BYTES = MAX_REMOTE_IMAGE_BYTES;
+export const MAX_PDF_IMAGE_DIMENSION_PX = 8192;
+export const MAX_PDF_IMAGE_PIXELS = 40_000_000;
+
+const ALLOWED_RASTER_FORMATS = new Set(['jpeg', 'png', 'webp', 'gif', 'tiff', 'avif']);
 
 export const INELIGIBLE_ADMISSION_TICKET_STATUSES: ReadonlySet<string> = new Set([
   TicketStatus.REFUND_PENDING,
@@ -135,65 +148,23 @@ function formatOrderDate(date: Date | string): string {
 }
 
 /**
- * Validates that an image URL is an external HTTP/HTTPS URL and not a private/internal network target (SSRF prevention).
+ * Validates that an image URL is a public external HTTP/HTTPS URL without embedded credentials
+ * or private/loopback/link-local/multicast/reserved network destinations (SSRF prevention).
  */
 export function isSafeRemoteImageUrl(rawUrl?: string | null): boolean {
-  if (!rawUrl || typeof rawUrl !== 'string') return false;
-  const trimmed = rawUrl.trim();
-  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) return false;
-
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-
-    const hostname = parsed.hostname.toLowerCase();
-
-    // Prevent localhost and loopback
-    if (
-      hostname === 'localhost' ||
-      hostname.endsWith('.localhost') ||
-      hostname === '127.0.0.1' ||
-      hostname === '0.0.0.0' ||
-      hostname === '::1' ||
-      hostname === '[::1]'
-    ) {
-      return false;
-    }
-
-    // Prevent cloud instance metadata services
-    if (hostname === '169.254.169.254' || hostname === 'metadata.google.internal') {
-      return false;
-    }
-
-    // Prevent private IPv4 ranges (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, 169.254.0.0/16)
-    const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-    const ipMatch = hostname.match(ipv4Regex);
-    if (ipMatch) {
-      const [, o1, o2] = ipMatch.map(Number);
-      if (o1 === 10) return false;
-      if (o1 === 172 && o2 >= 16 && o2 <= 31) return false;
-      if (o1 === 192 && o2 === 168) return false;
-      if (o1 === 127) return false;
-      if (o1 === 169 && o2 === 254) return false;
-      if (o1 === 0) return false;
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
+  return parseAndValidateRemoteImageUrl(rawUrl) !== null;
 }
 
 /**
  * Normalizes Cloudinary image URLs to request JPEG delivery (f_jpg,q_auto) so PDFKit can render them natively.
  */
 export function toPdfOptimizedImageUrl(rawUrl?: string | null): string | null {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) return null;
+  const parsed = parseAndValidateRemoteImageUrl(rawUrl);
+  if (!parsed) return null;
 
-  if (trimmed.includes('res.cloudinary.com') && trimmed.includes('/image/upload/')) {
-    let transformed = trimmed.replace(/\.(webp|avif|gif|svg|png|jpeg|jpg)($|\?)/i, '.jpg$2');
+  const normalized = parsed.toString();
+  if (parsed.hostname.toLowerCase() === 'res.cloudinary.com' && parsed.pathname.includes('/image/upload/')) {
+    let transformed = normalized.replace(/\.(webp|avif|gif|svg|png|jpeg|jpg)($|\?)/i, '.jpg$2');
     if (!transformed.includes('.jpg')) {
       const [base, query] = transformed.split('?');
       transformed = `${base}.jpg${query ? `?${query}` : ''}`;
@@ -209,7 +180,7 @@ export function toPdfOptimizedImageUrl(rawUrl?: string | null): string | null {
     return transformed;
   }
 
-  return trimmed;
+  return normalized;
 }
 
 /**
@@ -225,32 +196,53 @@ export function isPdfCompatibleImageBuffer(buf: Buffer): boolean {
 }
 
 /**
- * Ensures an image buffer is in a format PDFKit can render (JPEG or PNG) and bakes in EXIF orientation
- * so PDFKit places rotated uploads in their true natural orientation.
+ * Ensures an image buffer is in a valid, bounded raster format PDFKit can render (JPEG or PNG)
+ * and bakes in EXIF orientation while defending against oversized decoded dimensions / bombs.
  */
 export async function ensurePdfCompatibleImageBuffer(buf: Buffer): Promise<Buffer | null> {
+  if (!buf || buf.length === 0 || buf.length > MAX_PDF_IMAGE_BYTES) {
+    return null;
+  }
+
   const isNativePdfFormat = isPdfCompatibleImageBuffer(buf);
 
   try {
-    const metadata = await sharp(buf).metadata();
-    const needsExifRotation = Boolean(metadata.orientation && metadata.orientation >= 2);
+    const metadata = await sharp(buf, { limitInputPixels: MAX_PDF_IMAGE_PIXELS }).metadata();
+    const width = metadata.width ?? 0;
+    const height = metadata.height ?? 0;
 
+    if (
+      !metadata.format ||
+      !ALLOWED_RASTER_FORMATS.has(metadata.format) ||
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width < 1 ||
+      height < 1 ||
+      width > MAX_PDF_IMAGE_DIMENSION_PX ||
+      height > MAX_PDF_IMAGE_DIMENSION_PX ||
+      width * height > MAX_PDF_IMAGE_PIXELS
+    ) {
+      return null;
+    }
+
+    const needsExifRotation = Boolean(metadata.orientation && metadata.orientation >= 2);
     if (isNativePdfFormat && !needsExifRotation) {
       return buf;
     }
 
-    const pipeline = sharp(buf).rotate();
+    const pipeline = sharp(buf, { limitInputPixels: MAX_PDF_IMAGE_PIXELS }).rotate();
     const encoded =
       metadata.format === 'png' && !needsExifRotation
         ? await pipeline.png().toBuffer()
         : await pipeline.jpeg({ quality: 90, progressive: false }).toBuffer();
 
-    if (isPdfCompatibleImageBuffer(encoded)) {
-      return encoded;
+    if (encoded.length === 0 || encoded.length > MAX_PDF_IMAGE_BYTES) {
+      return null;
     }
-    return isNativePdfFormat ? buf : null;
+
+    return isPdfCompatibleImageBuffer(encoded) ? encoded : null;
   } catch {
-    return isNativePdfFormat ? buf : null;
+    return null;
   }
 }
 
@@ -304,7 +296,7 @@ async function resolvePdfCoverImageLayout(
   maxHeight = 250
 ): Promise<PdfCoverImageLayout> {
   try {
-    const meta = await sharp(buf).metadata();
+    const meta = await sharp(buf, { limitInputPixels: MAX_PDF_IMAGE_PIXELS }).metadata();
     const rawW = meta.width ?? 0;
     const rawH = meta.height ?? 0;
     const swapsAxes = Boolean(meta.orientation && meta.orientation >= 5 && meta.orientation <= 8);
@@ -316,44 +308,27 @@ async function resolvePdfCoverImageLayout(
   }
 }
 
-export async function fetchImageBuffer(url?: string | null, timeoutMs = 4500): Promise<Buffer | null> {
+export async function fetchImageBuffer(
+  url?: string | null,
+  timeoutMs = DEFAULT_REMOTE_IMAGE_TIMEOUT_MS,
+  deps?: SafeRemoteImageFetchDeps
+): Promise<Buffer | null> {
   if (!url || typeof url !== 'string') return null;
-  if (!isSafeRemoteImageUrl(url)) return null;
 
-  const targetUrl = toPdfOptimizedImageUrl(url) || url;
+  const targetUrl = toPdfOptimizedImageUrl(url);
+  if (!targetUrl) return null;
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const rawBuffer = await fetchSafeRemoteImageBytes(
+    targetUrl,
+    {
+      timeoutMs,
+      maxBytes: MAX_PDF_IMAGE_BYTES,
+    },
+    deps
+  );
+  if (!rawBuffer) return null;
 
-    const res = await fetch(targetUrl, {
-      signal: controller.signal,
-      redirect: 'follow',
-      headers: {
-        Accept: 'image/jpeg, image/png, image/webp, image/*;q=0.8, */*;q=0.5',
-        'User-Agent': 'OutsideVip-TicketPdfRenderer/1.0',
-      },
-    });
-
-    clearTimeout(timeout);
-    if (!res.ok) return null;
-
-    const cl = res.headers.get('content-length');
-    if (cl && parseInt(cl, 10) > 12 * 1024 * 1024) {
-      return null;
-    }
-
-    const arrayBuffer = await res.arrayBuffer();
-    const rawBuffer = Buffer.from(arrayBuffer);
-
-    if (rawBuffer.length === 0 || rawBuffer.length > 12 * 1024 * 1024) {
-      return null;
-    }
-
-    return await ensurePdfCompatibleImageBuffer(rawBuffer);
-  } catch {
-    return null;
-  }
+  return await ensurePdfCompatibleImageBuffer(rawBuffer);
 }
 
 async function generateQrBuffer(token: string): Promise<Buffer> {
