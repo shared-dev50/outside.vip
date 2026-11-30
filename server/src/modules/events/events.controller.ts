@@ -22,6 +22,144 @@ import {
   isEventPubliclyPublished,
   renderCrawlerHtml,
 } from './eventMetadata.service.js';
+import { sanitizePersistedHttpUrl } from '../../utils/safeUrl.js';
+
+function sanitizeOrganizerContactUrls<
+  T extends {
+    avatarUrl?: string | null;
+    organizer?: {
+      websiteUrl?: string | null;
+      logoUrl?: string | null;
+      [key: string]: any;
+    } | null;
+    [key: string]: any;
+  } | null | undefined,
+>(organizerUser: T): T {
+  if (!organizerUser) return organizerUser;
+  return {
+    ...organizerUser,
+    ...(organizerUser.avatarUrl !== undefined && {
+      avatarUrl: sanitizePersistedHttpUrl(organizerUser.avatarUrl),
+    }),
+    ...(organizerUser.organizer !== undefined && {
+      organizer: organizerUser.organizer
+        ? {
+            ...organizerUser.organizer,
+            ...(organizerUser.organizer.websiteUrl !== undefined && {
+              websiteUrl: sanitizePersistedHttpUrl(organizerUser.organizer.websiteUrl),
+            }),
+            ...(organizerUser.organizer.logoUrl !== undefined && {
+              logoUrl: sanitizePersistedHttpUrl(organizerUser.organizer.logoUrl),
+            }),
+          }
+        : null,
+    }),
+  };
+}
+
+/**
+ * Shared public discovery serializer used by listEvents and getFeaturedEvents.
+ * Enforces strict confidentiality for password-protected events by redacting
+ * protected details, ticket tiers, pricing, and availability status.
+ */
+function sanitizePublicDiscoveryEvent<
+  T extends {
+    isPasswordProtected?: boolean;
+    passwordHash?: string | null;
+    coverImagePublicId?: string | null;
+    isManuallySoldOut?: boolean;
+    manuallySoldOutAt?: Date | null;
+    manuallySoldOutByUserId?: string | null;
+    payoutDetailsId?: string | null;
+    cancelledByUserId?: string | null;
+    coverImageUrl?: string | null;
+    thumbnailUrl?: string | null;
+    organizer?: {
+      avatarUrl?: string | null;
+      organizer?: {
+        websiteUrl?: string | null;
+        logoUrl?: string | null;
+        [key: string]: any;
+      } | null;
+      [key: string]: any;
+    } | null;
+    ticketTiers: Array<{
+      priceInCents: number;
+      currency: string;
+      totalCapacity: number;
+      soldQuantity: number;
+      status: TicketTierStatus | string;
+      isHidden: boolean;
+      salesDisabled: boolean;
+    }>;
+  },
+>(event: T, options?: { includeTierCount?: boolean }) {
+  const {
+    passwordHash: _passwordHash,
+    coverImagePublicId: _coverImagePublicId,
+    isManuallySoldOut: rawManualSoldOut,
+    manuallySoldOutAt: _manuallySoldOutAt,
+    manuallySoldOutByUserId: _manuallySoldOutByUserId,
+    payoutDetailsId: _payoutDetailsId,
+    cancelledByUserId: _cancelledByUserId,
+    ...clean
+  } = event;
+
+  if (clean.isPasswordProtected) {
+    return {
+      ...clean,
+      coverImageUrl: sanitizePersistedHttpUrl(clean.coverImageUrl) ?? '',
+      thumbnailUrl: sanitizePersistedHttpUrl(clean.thumbnailUrl),
+      organizer: sanitizeOrganizerContactUrls(clean.organizer),
+      description: null,
+      venueAddress: null,
+      youtubeVideoId: null,
+      youtubeVideoUrl: null,
+      ticketTiers: [],
+      minPriceInCents: null as number | null,
+      currency: null as string | null,
+      isSoldOut: null as boolean | null,
+      isLocked: true,
+      hasAccess: false,
+      ...(options?.includeTierCount ? { tierCount: 0 } : {}),
+    };
+  }
+
+  const tiersWithDisplay = clean.ticketTiers.map((t) => ({
+    ...t,
+    isHidden: false,
+    salesDisabled: isTicketTierSalesDisabled(t),
+    grossPriceInCents: t.priceInCents,
+    displayPriceInCents: calculateDisplayPriceFromGross(t.priceInCents),
+  }));
+
+  const purchasablePriceCandidates = tiersWithDisplay.filter((t) => !t.salesDisabled);
+  const priceSourceTiers =
+    purchasablePriceCandidates.length > 0 ? purchasablePriceCandidates : tiersWithDisplay;
+
+  const minPriceInCents =
+    priceSourceTiers.length > 0
+      ? Math.min(...priceSourceTiers.map((t) => t.displayPriceInCents))
+      : 0;
+
+  const currency = clean.ticketTiers[0]?.currency || 'USD';
+  const isSoldOut = computeEffectiveSoldOut({
+    isManuallySoldOut: rawManualSoldOut,
+    ticketTiers: tiersWithDisplay,
+  });
+
+  return {
+    ...clean,
+    coverImageUrl: sanitizePersistedHttpUrl(clean.coverImageUrl) ?? '',
+    thumbnailUrl: sanitizePersistedHttpUrl(clean.thumbnailUrl),
+    organizer: sanitizeOrganizerContactUrls(clean.organizer),
+    ticketTiers: tiersWithDisplay,
+    minPriceInCents,
+    currency,
+    isSoldOut,
+    ...(options?.includeTierCount ? { tierCount: tiersWithDisplay.length } : {}),
+  };
+}
 
 export async function listEvents(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -34,12 +172,28 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
     };
 
     if (search && search.trim().length > 0) {
-      where.OR = [
-        { title: { contains: search.trim(), mode: 'insensitive' } },
-        { tagline: { contains: search.trim(), mode: 'insensitive' } },
-        { description: { contains: search.trim(), mode: 'insensitive' } },
-        { venueName: { contains: search.trim(), mode: 'insensitive' } },
-        { city: { contains: search.trim(), mode: 'insensitive' } },
+      const trimmedSearch = search.trim();
+      where.AND = [
+        {
+          OR: [
+            { title: { contains: trimmedSearch, mode: 'insensitive' } },
+            { tagline: { contains: trimmedSearch, mode: 'insensitive' } },
+            { venueName: { contains: trimmedSearch, mode: 'insensitive' } },
+            { city: { contains: trimmedSearch, mode: 'insensitive' } },
+            // Never allow search queries against description/venueAddress to match password-protected events
+            {
+              AND: [
+                { isPasswordProtected: false },
+                {
+                  OR: [
+                    { description: { contains: trimmedSearch, mode: 'insensitive' } },
+                    { venueAddress: { contains: trimmedSearch, mode: 'insensitive' } },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
       ];
     }
 
@@ -165,53 +319,25 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
       prisma.event.count({ where }),
     ]);
 
-    // Enhance events with lowest display price and availability status, ensuring passwordHash and internal override/asset metadata are stripped
-    let enhancedEvents = events.map((event) => {
-      const {
-        passwordHash: _,
-        coverImagePublicId: _coverImagePublicId,
-        isManuallySoldOut: _manualSoldOut,
-        manuallySoldOutAt: _manualSoldOutAt,
-        manuallySoldOutByUserId: _manualSoldOutByUserId,
-        ...eventWithoutHash
-      } = event;
-      const tiersWithDisplay = event.ticketTiers.map((t) => ({
-        ...t,
-        isHidden: false,
-        salesDisabled: isTicketTierSalesDisabled(t),
-        grossPriceInCents: t.priceInCents,
-        displayPriceInCents: calculateDisplayPriceFromGross(t.priceInCents),
-      }));
-
-      const purchasablePriceCandidates = tiersWithDisplay.filter((t) => !t.salesDisabled);
-      const priceSourceTiers =
-        purchasablePriceCandidates.length > 0 ? purchasablePriceCandidates : tiersWithDisplay;
-
-      const minPrice =
-        priceSourceTiers.length > 0
-          ? Math.min(...priceSourceTiers.map((t) => t.displayPriceInCents))
-          : 0;
-
-      const currency = event.ticketTiers[0]?.currency || 'USD';
-      const isSoldOut = computeEffectiveSoldOut({
-        isManuallySoldOut: event.isManuallySoldOut,
-        ticketTiers: tiersWithDisplay,
-      });
-
-      return {
-        ...eventWithoutHash,
-        ticketTiers: tiersWithDisplay,
-        minPriceInCents: minPrice,
-        currency,
-        isSoldOut,
-        tierCount: tiersWithDisplay.length,
-      };
-    });
+    // Enhance events with lowest display price and availability status, ensuring passwordHash and internal/protected fields are redacted
+    let enhancedEvents = events.map((event) =>
+      sanitizePublicDiscoveryEvent(event, { includeTierCount: true })
+    );
 
     if (sortBy === 'price_asc') {
-      enhancedEvents = enhancedEvents.sort((a, b) => (a.minPriceInCents || 0) - (b.minPriceInCents || 0));
+      enhancedEvents = enhancedEvents.sort((a, b) => {
+        if (a.minPriceInCents === null && b.minPriceInCents === null) return 0;
+        if (a.minPriceInCents === null) return 1;
+        if (b.minPriceInCents === null) return -1;
+        return a.minPriceInCents - b.minPriceInCents;
+      });
     } else if (sortBy === 'price_desc') {
-      enhancedEvents = enhancedEvents.sort((a, b) => (b.minPriceInCents || 0) - (a.minPriceInCents || 0));
+      enhancedEvents = enhancedEvents.sort((a, b) => {
+        if (a.minPriceInCents === null && b.minPriceInCents === null) return 0;
+        if (a.minPriceInCents === null) return 1;
+        if (b.minPriceInCents === null) return -1;
+        return b.minPriceInCents - a.minPriceInCents;
+      });
     }
 
     res.json({
@@ -330,7 +456,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       },
     });
 
-    if (!event) {
+    if (!event || !isEventPubliclyPublished(event)) {
       throw new NotFoundError(`Event with slug '${slug}' was not found`);
     }
 
@@ -354,8 +480,8 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
             slug: event.slug,
             title: event.title,
             tagline: event.tagline,
-            coverImageUrl: event.coverImageUrl,
-            thumbnailUrl: event.thumbnailUrl,
+            coverImageUrl: sanitizePersistedHttpUrl(event.coverImageUrl) ?? '',
+            thumbnailUrl: sanitizePersistedHttpUrl(event.thumbnailUrl),
             category: event.category,
             city: event.city,
             country: event.country,
@@ -365,7 +491,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
             isPasswordProtected: true,
             isLocked: true,
             hasAccess: false,
-            organizer: event.organizer,
+            organizer: sanitizeOrganizerContactUrls(event.organizer),
             ticketTiers: [],
             galleryImages: [],
             features: [],
@@ -444,6 +570,8 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       isManuallySoldOut: _manualSoldOut,
       manuallySoldOutAt: _manualSoldOutAt,
       manuallySoldOutByUserId: _manualSoldOutByUserId,
+      payoutDetailsId: _payoutDetailsId,
+      cancelledByUserId: _cancelledByUserId,
       ...eventWithoutHash
     } = event;
 
@@ -452,6 +580,17 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       data: {
         event: {
           ...eventWithoutHash,
+          coverImageUrl: sanitizePersistedHttpUrl(eventWithoutHash.coverImageUrl) ?? '',
+          thumbnailUrl: sanitizePersistedHttpUrl(eventWithoutHash.thumbnailUrl),
+          organizer: sanitizeOrganizerContactUrls(eventWithoutHash.organizer),
+          galleryImages: eventWithoutHash.galleryImages.map((img) => ({
+            ...img,
+            imageUrl: sanitizePersistedHttpUrl(img.imageUrl) ?? '',
+          })),
+          features: eventWithoutHash.features.map((feat) => ({
+            ...feat,
+            imageUrl: sanitizePersistedHttpUrl(feat.imageUrl),
+          })),
           minPriceInCents,
           isSoldOut,
           isLocked: false,
@@ -476,16 +615,17 @@ export async function verifyEventPassword(req: Request, res: Response, next: Nex
       select: {
         id: true,
         slug: true,
+        status: true,
         isPasswordProtected: true,
         passwordHash: true,
       },
     });
 
-    if (!event) {
+    if (!event || !isEventPubliclyPublished(event)) {
       throw new NotFoundError(`Event with slug '${slug}' was not found`);
     }
 
-    if (!event.isPasswordProtected || !event.passwordHash) {
+    if (!event.isPasswordProtected) {
       res.json({
         success: true,
         data: {
@@ -494,6 +634,10 @@ export async function verifyEventPassword(req: Request, res: Response, next: Nex
         },
       });
       return;
+    }
+
+    if (!event.passwordHash) {
+      throw new UnauthorizedError('Incorrect password');
     }
 
     const clientIp =
@@ -557,37 +701,7 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
       },
     });
 
-    const enhanced = events.map((e) => {
-      const {
-        passwordHash: _,
-        coverImagePublicId: _coverImagePublicId,
-        isManuallySoldOut: _manualSoldOut,
-        manuallySoldOutAt: _manualSoldOutAt,
-        manuallySoldOutByUserId: _manualSoldOutByUserId,
-        ...clean
-      } = e;
-      const tiersWithDisplay = clean.ticketTiers.map((t) => ({
-        ...t,
-        isHidden: false,
-        salesDisabled: isTicketTierSalesDisabled(t),
-        grossPriceInCents: t.priceInCents,
-        displayPriceInCents: calculateDisplayPriceFromGross(t.priceInCents),
-      }));
-      const activePriceTiers = tiersWithDisplay.filter((t) => !t.salesDisabled);
-      const priceSourceTiers =
-        activePriceTiers.length > 0 ? activePriceTiers : tiersWithDisplay;
-      const isSoldOut = computeEffectiveSoldOut({
-        isManuallySoldOut: e.isManuallySoldOut,
-        ticketTiers: tiersWithDisplay,
-      });
-      return {
-        ...clean,
-        ticketTiers: tiersWithDisplay,
-        minPriceInCents: priceSourceTiers.length > 0 ? Math.min(...priceSourceTiers.map((t) => t.displayPriceInCents)) : 0,
-        currency: clean.ticketTiers[0]?.currency || 'USD',
-        isSoldOut,
-      };
-    });
+    const enhanced = events.map((e) => sanitizePublicDiscoveryEvent(e));
 
     res.json({
       success: true,

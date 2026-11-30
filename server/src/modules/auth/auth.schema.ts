@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PASSWORD_MAX_LENGTH, evaluatePasswordPolicy } from './passwordPolicy.js';
+import { optionalSafeHttpUrlSchema } from '../../utils/safeUrl.js';
 
 export const passwordPolicySchema = z.string().superRefine((password, ctx) => {
   const evaluation = evaluatePasswordPolicy(password);
@@ -55,7 +56,7 @@ export const resendVerificationSchema = z.object({
 
 export const updateProfileSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters long').optional(),
-  avatarUrl: z.string().url().nullable().optional(),
+  avatarUrl: optionalSafeHttpUrlSchema('Avatar URL', 1000),
 });
 
 export const changePasswordSchema = z.object({

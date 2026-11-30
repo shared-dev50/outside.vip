@@ -3,15 +3,16 @@ import { EventCategory, EventStatus, TicketTierStatus, RecurrenceFrequency, Even
 import { extractYouTubeVideoId } from '../../utils/youtube.js';
 import { validateAndResolveTicketTierPricing } from '../checkout/checkout.financials.js';
 import { isSupportedPlatformCurrency } from '../finance/stripeCountries.js';
+import {
+  optionalSafeHttpUrlSchema,
+  requiredSafeHttpUrlSchema,
+} from '../../utils/safeUrl.js';
 
 export const galleryImageInputSchema = z.object({
   id: z.string().optional(),
-  imageUrl: z
-    .string()
-    .min(1, 'Image URL is required')
-    .refine((url) => !url.startsWith('data:image/'), {
-      message: 'Base64 image data is not permitted',
-    }),
+  imageUrl: requiredSafeHttpUrlSchema('Gallery image URL', 2000, {
+    base64RejectionMessage: 'Base64 image data is not permitted',
+  }),
   publicId: z.string().optional().nullable(),
   displayOrder: z.number().int().min(0).default(0),
 });
@@ -22,13 +23,9 @@ export const eventFeatureInputSchema = z.object({
   id: z.string().optional(),
   name: z.string().trim().min(1, 'Feature name is required').max(150),
   type: z.nativeEnum(EventFeatureType).default(EventFeatureType.PERFORMER),
-  imageUrl: z
-    .string()
-    .optional()
-    .nullable()
-    .refine((url) => !url || !url.startsWith('data:image/'), {
-      message: 'Base64 image data is not permitted',
-    }),
+  imageUrl: optionalSafeHttpUrlSchema('Feature image URL', 2000, {
+    base64RejectionMessage: 'Base64 image data is not permitted',
+  }),
   imagePublicId: z.string().optional().nullable(),
   description: z.string().trim().max(500).optional().nullable(),
   displayOrder: z.number().int().min(0).default(0),
@@ -180,14 +177,12 @@ export const createEventSchema = z
     tagline: z.string().max(300).optional().nullable(),
     description: z.string().default(''),
     category: z.nativeEnum(EventCategory).default(EventCategory.MUSIC),
-    coverImageUrl: z
-      .string()
-      .min(1, 'Cover image URL is required')
-      .refine((url) => !url.startsWith('data:image/'), {
-        message: 'Base64 image data is not permitted. Please upload your image to obtain a Cloudinary URL.',
-      }),
+    coverImageUrl: requiredSafeHttpUrlSchema('Cover image URL', 2000, {
+      base64RejectionMessage:
+        'Base64 image data is not permitted. Please upload your image to obtain a Cloudinary URL.',
+    }),
     coverImagePublicId: z.string().optional().nullable(),
-    thumbnailUrl: z.string().optional().nullable(),
+    thumbnailUrl: optionalSafeHttpUrlSchema('Thumbnail URL', 2000),
     venueName: z.string().default(''),
     venueAddress: z.string().default(''),
     city: z.string().default('New York'),
@@ -245,9 +240,12 @@ export const updateEventSchema = z.object({
   tagline: z.string().max(300).optional().nullable(),
   description: z.string().optional(),
   category: z.nativeEnum(EventCategory).optional(),
-  coverImageUrl: z.string().optional(),
+  coverImageUrl: requiredSafeHttpUrlSchema('Cover image URL', 2000, {
+    base64RejectionMessage:
+      'Base64 image data is not permitted. Please upload your image to obtain a Cloudinary URL.',
+  }).optional(),
   coverImagePublicId: z.string().optional().nullable(),
-  thumbnailUrl: z.string().optional().nullable(),
+  thumbnailUrl: optionalSafeHttpUrlSchema('Thumbnail URL', 2000),
   venueName: z.string().optional(),
   venueAddress: z.string().optional(),
   city: z.string().optional(),
@@ -311,10 +309,10 @@ export const organizerWorkspaceSchema = z.object({
     .min(2, 'Organizer or collective name must be at least 2 characters')
     .max(150),
   bio: z.string().trim().max(2000).optional().nullable(),
-  websiteUrl: z.string().trim().max(500).optional().nullable(),
+  websiteUrl: optionalSafeHttpUrlSchema('Website URL', 500),
   instagramHandle: z.string().trim().max(100).optional().nullable(),
   twitterHandle: z.string().trim().max(100).optional().nullable(),
-  logoUrl: z.string().trim().max(1000).optional().nullable(),
+  logoUrl: optionalSafeHttpUrlSchema('Logo URL', 1000),
 });
 
 export type OrganizerWorkspaceInput = z.infer<typeof organizerWorkspaceSchema>;

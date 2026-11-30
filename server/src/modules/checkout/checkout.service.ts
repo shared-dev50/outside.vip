@@ -5,7 +5,15 @@ import { nanoid } from 'nanoid';
 import { prisma } from '../../db/prisma.js';
 import { stripe } from '../../lib/stripe.js';
 import { env } from '../../config/env.js';
-import { BadRequestError, ConflictError, NotFoundError, ForbiddenError, TooManyRequestsError, ServiceUnavailableError } from '../../utils/errors.js';
+import {
+  BadRequestError,
+  ConflictError,
+  NotFoundError,
+  ForbiddenError,
+  TooManyRequestsError,
+  ServiceUnavailableError,
+  isPaymentReferenceUniqueViolation,
+} from '../../utils/errors.js';
 import { isTicketTierHidden, isTicketTierSalesDisabled } from '../../utils/ticketTierState.js';
 import { verifyEventAccessToken } from '../events/passwordAccess.service.js';
 import { hashOfferToken, processWaitlistForTier } from '../waitlist/waitlist.service.js';
@@ -1227,10 +1235,49 @@ export async function createCheckoutSession(
       throw new Error('Stripe PaymentIntent client secret missing in provider response');
     }
 
-    await prisma.order.update({
-      where: { id: createdOrder.id },
-      data: { paymentReference: paymentIntent.id },
-    });
+    let attachedRef: { count: number };
+    try {
+      attachedRef = await prisma.order.updateMany({
+        where: {
+          id: createdOrder.id,
+          OR: [
+            { paymentReference: null },
+            { paymentReference: paymentIntent.id },
+          ],
+        },
+        data: { paymentReference: paymentIntent.id },
+      });
+    } catch (attachError) {
+      if (isPaymentReferenceUniqueViolation(attachError)) {
+        console.error('[Checkout][PaymentReferenceConflict]', {
+          orderId: createdOrder.id,
+          orderNumber: createdOrder.orderNumber,
+          reason: 'UNIQUE_CONSTRAINT_VIOLATION',
+        });
+        throw new ConflictError(
+          'Order already has a conflicting payment reference.',
+          'PAYMENT_REFERENCE_CONFLICT'
+        );
+      }
+      throw attachError;
+    }
+
+    if (attachedRef.count !== 1) {
+      const currentOrder = await prisma.order.findUnique({
+        where: { id: createdOrder.id },
+        select: { paymentReference: true },
+      });
+      console.error('[Checkout][PaymentReferenceConflict]', {
+        orderId: createdOrder.id,
+        orderNumber: createdOrder.orderNumber,
+        existingPaymentReference: currentOrder?.paymentReference ?? null,
+        attemptedPaymentReference: paymentIntent.id,
+      });
+      throw new ConflictError(
+        'Order already has a conflicting payment reference.',
+        'PAYMENT_REFERENCE_CONFLICT'
+      );
+    }
 
     return {
       orderNumber: createdOrder.orderNumber,
@@ -1383,6 +1430,13 @@ export async function createCheckoutSession(
       for (const tierId of rollbackResult.releasedTierIds) {
         processWaitlistForTier(tierId).catch(() => {});
       }
+    }
+
+    if (
+      stripeError instanceof ConflictError &&
+      stripeError.code === 'PAYMENT_REFERENCE_CONFLICT'
+    ) {
+      throw stripeError;
     }
 
     throw new BadRequestError('Payment provider session creation failed. Your reservation was safely released.');

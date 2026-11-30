@@ -11,6 +11,7 @@ import { calculateCheckoutFeeBreakdown, calculateDisplayPriceFromGross } from '.
 import { getYouTubeEmbedUrl } from '../lib/youtube';
 import { validateAndNormalizePhone } from '../lib/phone';
 import { copyPublicEventUrl } from '../lib/socialSharing';
+import { sanitizeExternalHttpUrl } from '../lib/utils';
 import { 
   Calendar, 
   MapPin, 
@@ -639,6 +640,9 @@ export const EventDetailPage: React.FC = () => {
         `${event.venueName}, ${event.venueAddress}, ${event.city}`
       )}`;
 
+  const safeMapSearchUrl = sanitizeExternalHttpUrl(mapSearchUrl);
+  const safeOrganizerWebsiteUrl = sanitizeExternalHttpUrl(event.organizer.organizer?.websiteUrl);
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 bg-white">
       <div className="flex items-center justify-between text-xs">
@@ -734,15 +738,17 @@ export const EventDetailPage: React.FC = () => {
                   <MapPin className="w-3.5 h-3.5" />
                   Venue
                 </span>
-                <a
-                  href={mapSearchUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-gray-600 hover:text-black hover:underline flex items-center gap-0.5"
-                >
-                  <span>Google Maps</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                {safeMapSearchUrl && (
+                  <a
+                    href={safeMapSearchUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-gray-600 hover:text-black hover:underline flex items-center gap-0.5"
+                  >
+                    <span>Google Maps</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
               </div>
               <div className="font-semibold text-gray-900 text-sm truncate">
                 {event.venueName}
@@ -794,11 +800,11 @@ export const EventDetailPage: React.FC = () => {
               </div>
             </div>
 
-            {event.organizer.organizer?.websiteUrl && (
+            {safeOrganizerWebsiteUrl && (
               <a
-                href={event.organizer.organizer.websiteUrl}
+                href={safeOrganizerWebsiteUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-gray-400 hover:text-black p-2 rounded hover:bg-gray-50"
                 title="Organizer Website"
               >

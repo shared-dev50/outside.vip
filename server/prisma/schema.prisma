@@ -531,7 +531,8 @@ model Order {
 
   idempotencyKey   String          @unique
   paymentProvider  PaymentProvider @default(STRIPE)
-  paymentReference String? // e.g. Stripe Checkout Session ID or M-Pesa CheckoutRequestID
+  // Global non-null uniqueness enforced in SQL via partial unique index "Order_paymentReference_key" (WHERE "paymentReference" IS NOT NULL)
+  paymentReference String? // e.g. Stripe PaymentIntent ID or M-Pesa CheckoutRequestID
   stripeFundsAvailableAt           DateTime?
   stripeSettledChargeId            String?
   stripeBalanceTransactionId       String?
@@ -569,7 +570,6 @@ model Order {
   @@index([eventId, status])
   @@index([expiresAt, status])
   @@index([orderAccessToken])
-  @@index([paymentReference])
   @@index([status, paymentProvider, stripeSettlementStatus, stripeSettlementNextAttemptAt])
   @@index([stripeSettlementLockedUntil])
 }

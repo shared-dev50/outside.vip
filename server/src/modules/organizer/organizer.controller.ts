@@ -52,6 +52,22 @@ import {
 } from '../../lib/payoutCrypto.js';
 import { extractYouTubeVideoId, normalizeYouTubeUrl } from '../../utils/youtube.js';
 import { hashEventPassword } from '../events/passwordAccess.service.js';
+import { sanitizePersistedHttpUrl } from '../../utils/safeUrl.js';
+
+function sanitizeOrganizerProfileUrls<
+  T extends { websiteUrl?: string | null; logoUrl?: string | null; [key: string]: any } | null | undefined,
+>(profile: T): T {
+  if (!profile) return profile;
+  return {
+    ...profile,
+    ...(profile.websiteUrl !== undefined && {
+      websiteUrl: sanitizePersistedHttpUrl(profile.websiteUrl),
+    }),
+    ...(profile.logoUrl !== undefined && {
+      logoUrl: sanitizePersistedHttpUrl(profile.logoUrl),
+    }),
+  };
+}
 import {
   isTicketTierHidden,
   isTicketTierSalesDisabled,
@@ -223,7 +239,7 @@ export async function getOrganizerWorkspace(
     res.json({
       success: true,
       data: {
-        organizer: profile,
+        organizer: sanitizeOrganizerProfileUrls(profile),
       },
     });
   } catch (error) {
@@ -302,7 +318,7 @@ export async function upsertOrganizerWorkspace(
     res.status(existing ? 200 : 201).json({
       success: true,
       data: {
-        organizer: profile,
+        organizer: sanitizeOrganizerProfileUrls(profile),
       },
     });
   } catch (error) {
@@ -447,6 +463,8 @@ export async function listOrganizerEvents(req: Request, res: Response, next: Nex
       const accessRole: 'OWNER' | 'ADMIN' = isOwner ? 'OWNER' : 'ADMIN';
       enhanced.push({
         ...rest,
+        coverImageUrl: sanitizePersistedHttpUrl(rest.coverImageUrl) ?? '',
+        thumbnailUrl: sanitizePersistedHttpUrl(rest.thumbnailUrl),
         isOwner,
         accessRole,
         permissions: isOwner ? null : (adminPerms ?? null),
@@ -553,6 +571,8 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
     const sanitizedPayout = isOwner ? sanitizePayoutDetails(effectivePayout) : null;
     const sanitizedOrganizer = {
       ...event.organizer,
+      avatarUrl: sanitizePersistedHttpUrl(event.organizer?.avatarUrl),
+      organizer: sanitizeOrganizerProfileUrls(event.organizer?.organizer),
       payoutDetails: isOwner ? sanitizePayoutDetails(event.organizer?.payoutDetails) : null,
     };
 
@@ -593,6 +613,16 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
 
     const sanitizedEvent = {
       ...event,
+      coverImageUrl: sanitizePersistedHttpUrl(event.coverImageUrl) ?? '',
+      thumbnailUrl: sanitizePersistedHttpUrl(event.thumbnailUrl),
+      galleryImages: event.galleryImages.map((img) => ({
+        ...img,
+        imageUrl: sanitizePersistedHttpUrl(img.imageUrl) ?? '',
+      })),
+      features: event.features.map((feat) => ({
+        ...feat,
+        imageUrl: sanitizePersistedHttpUrl(feat.imageUrl),
+      })),
       isOwner,
       accessRole: (isOwner ? 'OWNER' : 'ADMIN') as 'OWNER' | 'ADMIN',
       permissions: isOwner ? null : adminPermissions,

@@ -3103,7 +3103,7 @@ describe('Event Teams, Invitations & Host Promotional Tools (Stage 2)', () => {
             startAt: new Date(Date.now() + 86400000 * 20),
             endAt: new Date(Date.now() + 86400000 * 21),
             coverImageUrl: 'https://outside.vip/sec11.jpg',
-            status: 'DRAFT',
+            status: 'PUBLISHED',
           },
         });
         createdEventIds.push(eventWithPromos.id);

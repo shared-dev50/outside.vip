@@ -18,6 +18,7 @@ import {
 } from './promotions.service.js';
 import {
   buildEventSocialMetadata,
+  isEventPubliclyPublished,
   renderCrawlerHtml,
 } from '../events/eventMetadata.service.js';
 
@@ -38,8 +39,8 @@ export async function handleShortLinkRedirect(
 
   // 1. Resolve slug from PromotionSlugRegistry
   const resolved = await resolvePromotionSlug(rawSlug);
-  if (!resolved) {
-    // If slug not registered, respond with 404
+  if (!resolved || !isEventPubliclyPublished(resolved.event)) {
+    // Do not record clicks, set cookies, or redirect to DRAFT/ARCHIVED/CANCELLED event slugs
     res.status(404).json({ error: 'Promotion link not found' });
     return;
   }

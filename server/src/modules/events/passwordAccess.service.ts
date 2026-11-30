@@ -117,7 +117,7 @@ export function verifyEventAccessToken(
 
     if (currentPasswordHash) {
       const expectedSig = createPasswordFingerprint(currentPasswordHash);
-      if (decoded.pwdSig && decoded.pwdSig !== expectedSig) {
+      if (!decoded.pwdSig || decoded.pwdSig !== expectedSig) {
         return false;
       }
     }

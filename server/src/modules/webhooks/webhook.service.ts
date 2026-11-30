@@ -37,6 +37,7 @@ import {
   sanitizeTransferDiagnosticMessage,
 } from '../finance/transferReconciliation.service.js';
 import { logStripeDiagnostic } from '../finance/stripeError.js';
+import { isPaymentReferenceUniqueViolation } from '../../utils/errors.js';
 import {
   classifyStripeSettlementRetrievalError,
   emitSettlementCriticalAlert,
@@ -55,6 +56,145 @@ import {
   reconcileOrderRefundFromStripeWebhookWithTrackedIds,
 } from '../refunds/orderRefund.service.js';
 import { triggerOrderRefundDispatch } from '../refunds/orderRefundWorker.js';
+
+export type StripeWebhookScope = 'platform' | 'connect';
+
+export class WebhookScopeError extends Error {
+  public readonly statusCode = 400;
+  public readonly code: string;
+  constructor(message: string, code = 'WEBHOOK_SCOPE_MISMATCH') {
+    super(message);
+    this.name = 'WebhookScopeError';
+    this.code = code;
+  }
+}
+
+export const PLATFORM_ONLY_EVENT_TYPES = new Set<string>([
+  'checkout.session.completed',
+  'checkout.session.expired',
+  'payment_intent.succeeded',
+  'payment_intent.processing',
+  'payment_intent.canceled',
+  'payment_intent.payment_failed',
+  'charge.updated',
+  'charge.refunded',
+  'refund.created',
+  'refund.updated',
+  'refund.failed',
+  'charge.dispute.created',
+  'charge.dispute.updated',
+  'charge.dispute.closed',
+  'balance.available',
+  'transfer.created',
+  'transfer.updated',
+  'transfer.reversed',
+]);
+
+export const CONNECT_ONLY_EVENT_TYPES = new Set<string>([
+  'account.updated',
+  'capability.updated',
+  'payout.created',
+  'payout.updated',
+  'payout.paid',
+  'payout.failed',
+  'payout.canceled',
+]);
+
+type StripeWebhookBoundaryDecision =
+  | {
+      action: 'process';
+      channel: 'platform' | 'connect' | 'other';
+      eventAccountId: string;
+      hasEventAccount: boolean;
+    }
+  | {
+      action: 'ignore';
+      reason: string;
+      eventAccountId: string;
+      hasEventAccount: boolean;
+    };
+
+function extractEventAccountId(event: Stripe.Event): {
+  eventAccountId: string;
+  hasEventAccount: boolean;
+} {
+  const rawAccount = (event as { account?: unknown }).account;
+  if (rawAccount !== undefined && rawAccount !== null && typeof rawAccount !== 'string') {
+    throw new WebhookScopeError(
+      'Webhook rejected: malformed Stripe event account context.',
+      'INVALID_WEBHOOK_ACCOUNT_CONTEXT'
+    );
+  }
+  const eventAccountId = typeof rawAccount === 'string' ? rawAccount.trim() : '';
+  return {
+    eventAccountId,
+    hasEventAccount: eventAccountId.length > 0,
+  };
+}
+
+function evaluateStripeWebhookBoundary(
+  event: Stripe.Event,
+  expectedScope?: StripeWebhookScope
+): StripeWebhookBoundaryDecision {
+  const { eventAccountId, hasEventAccount } = extractEventAccountId(event);
+
+  if (expectedScope === 'platform' && hasEventAccount) {
+    throw new WebhookScopeError(
+      'Platform webhook endpoint does not accept connected-account events.',
+      'PLATFORM_ENDPOINT_CONNECT_EVENT'
+    );
+  }
+
+  if (expectedScope === 'connect' && !hasEventAccount) {
+    throw new WebhookScopeError(
+      'Connect webhook endpoint requires a connected-account event.',
+      'CONNECT_ENDPOINT_MISSING_ACCOUNT'
+    );
+  }
+
+  if (PLATFORM_ONLY_EVENT_TYPES.has(event.type)) {
+    if (expectedScope === 'connect' || hasEventAccount) {
+      return {
+        action: 'ignore',
+        reason: 'PLATFORM_EVENT_BLOCKED_IN_CONNECT_CONTEXT',
+        eventAccountId,
+        hasEventAccount,
+      };
+    }
+    return {
+      action: 'process',
+      channel: 'platform',
+      eventAccountId,
+      hasEventAccount,
+    };
+  }
+
+  if (CONNECT_ONLY_EVENT_TYPES.has(event.type)) {
+    if (expectedScope === 'platform' || !hasEventAccount) {
+      return {
+        action: 'ignore',
+        reason: hasEventAccount
+          ? 'CONNECT_EVENT_BLOCKED_IN_PLATFORM_SCOPE'
+          : 'CONNECT_EVENT_MISSING_ACCOUNT_CONTEXT',
+        eventAccountId,
+        hasEventAccount,
+      };
+    }
+    return {
+      action: 'process',
+      channel: 'connect',
+      eventAccountId,
+      hasEventAccount,
+    };
+  }
+
+  return {
+    action: 'process',
+    channel: 'other',
+    eventAccountId,
+    hasEventAccount,
+  };
+}
 
 export class PaymentValidationError extends Error {
   public readonly anomalyCode: string;
@@ -194,8 +334,17 @@ async function resolveDisputeOrderHints(dispute: Stripe.Dispute): Promise<Disput
     };
   }
 
+  const disputePiId =
+    typeof dispute.payment_intent === 'string'
+      ? dispute.payment_intent
+      : (dispute.payment_intent as Stripe.PaymentIntent | null)?.id ?? null;
+
   if (!chargeId) {
-    return { metaOrderId: null, paymentIntentId: null, retrievalFailure: null };
+    return {
+      metaOrderId: null,
+      paymentIntentId: disputePiId,
+      retrievalFailure: null,
+    };
   }
 
   // Non-locking local linkage check before falling back to Stripe API outside any DB lock
@@ -217,7 +366,7 @@ async function resolveDisputeOrderHints(dispute: Stripe.Dispute): Promise<Disput
   const localOrderId =
     ledgerMatch?.orderId || settledOrderMatch?.id || txMatch?.orderId || null;
   if (localOrderId) {
-    return { metaOrderId: localOrderId, paymentIntentId: null, retrievalFailure: null };
+    return { metaOrderId: localOrderId, paymentIntentId: disputePiId, retrievalFailure: null };
   }
 
   const effectiveStripeKey = process.env.STRIPE_SECRET_KEY ?? env.STRIPE_SECRET_KEY;
@@ -227,7 +376,7 @@ async function resolveDisputeOrderHints(dispute: Stripe.Dispute): Promise<Disput
       const piId =
         typeof stripeCharge.payment_intent === 'string'
           ? stripeCharge.payment_intent
-          : (stripeCharge.payment_intent as Stripe.PaymentIntent | null)?.id ?? null;
+          : (stripeCharge.payment_intent as Stripe.PaymentIntent | null)?.id ?? disputePiId;
       return {
         metaOrderId: (stripeCharge.metadata?.orderId as string | undefined) ?? null,
         paymentIntentId: piId,
@@ -240,19 +389,43 @@ async function resolveDisputeOrderHints(dispute: Stripe.Dispute): Promise<Disput
       });
       return {
         metaOrderId: null,
-        paymentIntentId: null,
+        paymentIntentId: disputePiId,
         retrievalFailure: classifyStripeSettlementRetrievalError(err),
         rawError: err,
       };
     }
   }
 
-  return { metaOrderId: null, paymentIntentId: null, retrievalFailure: null };
+  return { metaOrderId: null, paymentIntentId: disputePiId, retrievalFailure: null };
 }
 
 export async function processStripeWebhookEvent(
-  event: Stripe.Event
-): Promise<{ handled: boolean; duplicate?: boolean }> {
+  event: Stripe.Event,
+  options?: { scope?: StripeWebhookScope }
+): Promise<{
+  handled: boolean;
+  duplicate?: boolean;
+  ignored?: boolean;
+  reason?: string;
+  manualReviewRequired?: boolean;
+  financiallyProtected?: boolean;
+}> {
+  const boundary = evaluateStripeWebhookBoundary(event, options?.scope);
+  if (boundary.action === 'ignore') {
+    console.warn('[StripeWebhook][CrossBoundaryIgnored]', {
+      eventId: event.id,
+      eventType: event.type,
+      configuredScope: options?.scope ?? 'unspecified',
+      hasEventAccount: boundary.hasEventAccount,
+      reason: boundary.reason,
+    });
+    return {
+      handled: false,
+      ignored: true,
+      reason: boundary.reason,
+    };
+  }
+
   // Fast non-locking duplicate check before any external Stripe HTTP pre-fetch
   const alreadyProcessed = await prisma.processedWebhookEvent.findUnique({
     where: { eventId: event.id },
@@ -277,7 +450,7 @@ export async function processStripeWebhookEvent(
     retrievalFailure: null,
   };
 
-  if (event.type === 'charge.updated') {
+  if (boundary.channel === 'platform' && event.type === 'charge.updated') {
     balanceResolution = await resolveChargeBalanceTransaction(
       event.data.object as Stripe.Charge
     );
@@ -289,7 +462,7 @@ export async function processStripeWebhookEvent(
         new Error(balanceResolution.retrievalFailure.message)
       );
     }
-  } else if (event.type === 'checkout.session.completed') {
+  } else if (boundary.channel === 'platform' && event.type === 'checkout.session.completed') {
     sessionResolution = await resolveCheckoutSessionPaymentIntent(
       event.data.object as Stripe.Checkout.Session
     );
@@ -300,9 +473,10 @@ export async function processStripeWebhookEvent(
       );
     }
   } else if (
-    event.type === 'charge.dispute.created' ||
-    event.type === 'charge.dispute.updated' ||
-    event.type === 'charge.dispute.closed'
+    boundary.channel === 'platform' &&
+    (event.type === 'charge.dispute.created' ||
+      event.type === 'charge.dispute.updated' ||
+      event.type === 'charge.dispute.closed')
   ) {
     disputeHints = await resolveDisputeOrderHints(event.data.object as Stripe.Dispute);
     if (disputeHints.retrievalFailure?.disposition === 'RETRY') {
@@ -320,6 +494,8 @@ export async function processStripeWebhookEvent(
     shouldWakeRefund?: boolean;
     shouldWakeSettlement?: boolean;
     releasedWaitlistTierIds?: string[];
+    manualReviewRequired?: boolean;
+    financiallyProtected?: boolean;
   };
 
   try {
@@ -343,152 +519,159 @@ export async function processStripeWebhookEvent(
         let shouldWakeOutbox = false;
         let shouldWakeRefund = false;
         let shouldWakeSettlement = false;
+        let manualReviewRequired = false;
+        let financiallyProtected: boolean | undefined;
         let releasedWaitlistTierIds: string[] = [];
 
-        switch (event.type) {
-          case 'checkout.session.completed': {
-            const session = event.data.object as Stripe.Checkout.Session;
-            if (sessionResolution.paymentIntent) {
-              const fulfillment = await handlePaymentIntentSucceeded(
-                tx,
-                sessionResolution.paymentIntent,
-                { throwOnAmountOrCurrencyMismatch: false }
-              );
+        if (boundary.channel === 'platform') {
+          switch (event.type) {
+            case 'checkout.session.completed': {
+              const session = event.data.object as Stripe.Checkout.Session;
+              if (sessionResolution.paymentIntent) {
+                const fulfillment = await handlePaymentIntentSucceeded(
+                  tx,
+                  sessionResolution.paymentIntent,
+                  { throwOnAmountOrCurrencyMismatch: false }
+                );
+                shouldWakeOutbox = fulfillment.enqueuedEmail;
+                shouldWakeRefund = fulfillment.enqueuedRefund;
+              } else {
+                console.info('[StripeWebhook] checkout.session.completed ignored (unpaid or missing PaymentIntent)', {
+                  eventId: event.id,
+                  sessionId: session.id,
+                  paymentStatus: session.payment_status,
+                  orderId: session.metadata?.orderId || null,
+                });
+              }
+              break;
+            }
+
+            case 'checkout.session.expired': {
+              const session = event.data.object as Stripe.Checkout.Session;
+              const cancelResult = await handleCheckoutSessionExpired(tx, session);
+              releasedWaitlistTierIds = cancelResult.releasedTierIds;
+              break;
+            }
+
+            case 'payment_intent.succeeded': {
+              const paymentIntent = event.data.object as Stripe.PaymentIntent;
+              const fulfillment = await handlePaymentIntentSucceeded(tx, paymentIntent, {
+                throwOnAmountOrCurrencyMismatch: false,
+              });
               shouldWakeOutbox = fulfillment.enqueuedEmail;
               shouldWakeRefund = fulfillment.enqueuedRefund;
-            } else {
-              console.info('[StripeWebhook] checkout.session.completed ignored (unpaid or missing PaymentIntent)', {
-                eventId: event.id,
-                sessionId: session.id,
-                paymentStatus: session.payment_status,
-                orderId: session.metadata?.orderId || null,
+              break;
+            }
+
+            case 'payment_intent.processing': {
+              const paymentIntent = event.data.object as Stripe.PaymentIntent;
+              await handlePaymentIntentProcessing(tx, paymentIntent);
+              break;
+            }
+
+            case 'payment_intent.canceled': {
+              const paymentIntent = event.data.object as Stripe.PaymentIntent;
+              const cancelResult = await handlePaymentIntentCanceled(tx, paymentIntent);
+              releasedWaitlistTierIds = cancelResult.releasedTierIds;
+              break;
+            }
+
+            case 'payment_intent.payment_failed': {
+              const paymentIntent = event.data.object as Stripe.PaymentIntent;
+              await handlePaymentIntentFailed(tx, paymentIntent);
+              break;
+            }
+
+            case 'charge.updated': {
+              const charge = event.data.object as Stripe.Charge;
+              await handleChargeUpdated(tx, charge, {
+                balanceTx: balanceResolution.balanceTx,
+                permanentRetrievalFailure:
+                  balanceResolution.retrievalFailure?.disposition === 'PERMANENT'
+                    ? balanceResolution.retrievalFailure
+                    : null,
               });
+              break;
             }
-            break;
-          }
 
-          case 'checkout.session.expired': {
-            const session = event.data.object as Stripe.Checkout.Session;
-            const cancelResult = await handleCheckoutSessionExpired(tx, session);
-            releasedWaitlistTierIds = cancelResult.releasedTierIds;
-            break;
-          }
-
-          case 'payment_intent.succeeded': {
-            const paymentIntent = event.data.object as Stripe.PaymentIntent;
-            const fulfillment = await handlePaymentIntentSucceeded(tx, paymentIntent, {
-              throwOnAmountOrCurrencyMismatch: false,
-            });
-            shouldWakeOutbox = fulfillment.enqueuedEmail;
-            shouldWakeRefund = fulfillment.enqueuedRefund;
-            break;
-          }
-
-          case 'payment_intent.processing': {
-            const paymentIntent = event.data.object as Stripe.PaymentIntent;
-            await handlePaymentIntentProcessing(tx, paymentIntent);
-            break;
-          }
-
-          case 'payment_intent.canceled': {
-            const paymentIntent = event.data.object as Stripe.PaymentIntent;
-            const cancelResult = await handlePaymentIntentCanceled(tx, paymentIntent);
-            releasedWaitlistTierIds = cancelResult.releasedTierIds;
-            break;
-          }
-
-          case 'payment_intent.payment_failed': {
-            const paymentIntent = event.data.object as Stripe.PaymentIntent;
-            await handlePaymentIntentFailed(tx, paymentIntent);
-            break;
-          }
-
-          case 'charge.updated': {
-            const charge = event.data.object as Stripe.Charge;
-            await handleChargeUpdated(tx, charge, {
-              balanceTx: balanceResolution.balanceTx,
-              permanentRetrievalFailure:
-                balanceResolution.retrievalFailure?.disposition === 'PERMANENT'
-                  ? balanceResolution.retrievalFailure
-                  : null,
-            });
-            break;
-          }
-
-          case 'balance.available': {
-            shouldWakeSettlement = await handleBalanceAvailableWebhook(tx);
-            break;
-          }
-
-          case 'charge.refunded': {
-            const charge = event.data.object as Stripe.Charge;
-            const res = await handleChargeRefunded(tx, charge);
-            shouldWakeOutbox = shouldWakeOutbox || res.enqueuedEmail;
-            if (res.releasedWaitlistTierIds.length > 0) {
-              releasedWaitlistTierIds.push(...res.releasedWaitlistTierIds);
+            case 'balance.available': {
+              shouldWakeSettlement = await handleBalanceAvailableWebhook(tx);
+              break;
             }
-            break;
-          }
 
-          case 'refund.created':
-          case 'refund.updated':
-          case 'refund.failed': {
-            const refund = event.data.object as Stripe.Refund;
-            const res = await handleRefundEvent(tx, refund);
-            shouldWakeOutbox = shouldWakeOutbox || res.enqueuedEmail;
-            if (res.releasedWaitlistTierIds.length > 0) {
-              releasedWaitlistTierIds.push(...res.releasedWaitlistTierIds);
+            case 'charge.refunded': {
+              const charge = event.data.object as Stripe.Charge;
+              const res = await handleChargeRefunded(tx, charge);
+              shouldWakeOutbox = shouldWakeOutbox || res.enqueuedEmail;
+              if (res.releasedWaitlistTierIds.length > 0) {
+                releasedWaitlistTierIds.push(...res.releasedWaitlistTierIds);
+              }
+              break;
             }
-            break;
-          }
 
-          case 'charge.dispute.created':
-          case 'charge.dispute.updated':
-          case 'charge.dispute.closed': {
-            const dispute = event.data.object as Stripe.Dispute;
-            const dispRes = await handleDisputeEvent(tx, event.type, dispute, disputeHints);
-            shouldWakeSettlement = shouldWakeSettlement || dispRes.shouldWakeSettlement;
-            break;
-          }
+            case 'refund.created':
+            case 'refund.updated':
+            case 'refund.failed': {
+              const refund = event.data.object as Stripe.Refund;
+              const res = await handleRefundEvent(tx, refund);
+              shouldWakeOutbox = shouldWakeOutbox || res.enqueuedEmail;
+              if (res.releasedWaitlistTierIds.length > 0) {
+                releasedWaitlistTierIds.push(...res.releasedWaitlistTierIds);
+              }
+              break;
+            }
 
-          case 'transfer.created':
-          case 'transfer.updated':
-          case 'transfer.reversed': {
-            const transfer = event.data.object as Stripe.Transfer;
-            await handleTransferEvent(tx, event.type, transfer);
-            break;
-          }
+            case 'charge.dispute.created':
+            case 'charge.dispute.updated':
+            case 'charge.dispute.closed': {
+              const dispute = event.data.object as Stripe.Dispute;
+              const dispRes = await handleDisputeEvent(tx, event.type, dispute, disputeHints);
+              shouldWakeSettlement = shouldWakeSettlement || dispRes.shouldWakeSettlement;
+              if (dispRes.unlinkedManualReview) {
+                manualReviewRequired = true;
+                financiallyProtected = false;
+              }
+              break;
+            }
 
-          case 'account.updated': {
-            const account = event.data.object as Stripe.Account;
-            await handleAccountUpdated(tx, account, event.created);
-            break;
-          }
+            case 'transfer.created':
+            case 'transfer.updated':
+            case 'transfer.reversed': {
+              const transfer = event.data.object as Stripe.Transfer;
+              await handleTransferEvent(tx, event.type, transfer);
+              break;
+            }
 
-          case 'capability.updated': {
-            const capability = event.data.object as Stripe.Capability;
-            const stripeAccountId =
-              ((event as any).account as string | undefined) ||
-              (typeof capability.account === 'string'
-                ? capability.account
-                : capability.account?.id);
-            await handleCapabilityUpdated(tx, capability, stripeAccountId, event.created);
-            break;
+            default:
+              break;
           }
+        } else if (boundary.channel === 'connect') {
+          switch (event.type) {
+            case 'account.updated': {
+              const account = event.data.object as Stripe.Account;
+              await handleAccountUpdated(tx, account, event.created, boundary.eventAccountId);
+              break;
+            }
 
-          case 'payout.created':
-          case 'payout.updated':
-          case 'payout.paid':
-          case 'payout.failed':
-          case 'payout.canceled': {
-            const payout = event.data.object as Stripe.Payout;
-            const stripeAccountId = (event as any).account as string | undefined;
-            await handlePayoutEvent(tx, event.type, payout, stripeAccountId);
-            break;
+            case 'capability.updated': {
+              const capability = event.data.object as Stripe.Capability;
+              await handleCapabilityUpdated(tx, capability, boundary.eventAccountId, event.created);
+              break;
+            }
+
+            case 'payout.created':
+            case 'payout.updated':
+            case 'payout.paid':
+            case 'payout.failed':
+            case 'payout.canceled': {
+              const payout = event.data.object as Stripe.Payout;
+              await handlePayoutEvent(tx, event.type, payout, boundary.eventAccountId);
+              break;
+            }
+
+            default:
+              break;
           }
-
-          default:
-            break;
         }
 
         // Record processed event to guarantee idempotent retries
@@ -505,6 +688,8 @@ export async function processStripeWebhookEvent(
           shouldWakeRefund,
           shouldWakeSettlement,
           releasedWaitlistTierIds,
+          manualReviewRequired,
+          financiallyProtected,
         };
       },
       {
@@ -523,6 +708,76 @@ export async function processStripeWebhookEvent(
         return { handled: true, duplicate: true };
       }
     }
+
+    const isPaymentRefConflict =
+      isPaymentReferenceUniqueViolation(error) ||
+      (error instanceof PaymentValidationError &&
+        error.anomalyCode === 'CONFLICTING_PAYMENT_REFERENCE');
+
+    if (isPaymentRefConflict) {
+      const conflictPaymentIntent =
+        event.type === 'payment_intent.succeeded'
+          ? (event.data.object as Stripe.PaymentIntent)
+          : event.type === 'checkout.session.completed'
+            ? sessionResolution.paymentIntent
+            : null;
+
+      try {
+        const recovery = await prisma.$transaction(
+          async (freshTx) => {
+            const existingProcessed = await freshTx.processedWebhookEvent.findUnique({
+              where: { eventId: event.id },
+              select: { id: true },
+            });
+            if (existingProcessed) {
+              return { duplicate: true, enqueuedEmail: false };
+            }
+
+            let enqueuedEmail = false;
+            if (conflictPaymentIntent?.id) {
+              const conflictRec = await recordPaymentReferenceConflictInFreshTx(
+                freshTx,
+                conflictPaymentIntent
+              );
+              enqueuedEmail = conflictRec.enqueuedEmail;
+            }
+
+            await freshTx.processedWebhookEvent.create({
+              data: {
+                provider: PaymentProvider.STRIPE,
+                eventId: event.id,
+              },
+            });
+
+            return { duplicate: false, enqueuedEmail };
+          },
+          {
+            isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+            timeout: 10000,
+          }
+        );
+
+        if (recovery.enqueuedEmail) {
+          triggerEmailOutboxDispatch();
+        }
+
+        return recovery.duplicate
+          ? { handled: true, duplicate: true }
+          : { handled: true };
+      } catch (recoveryErr: any) {
+        if (recoveryErr?.code === 'P2002') {
+          const target = recoveryErr?.meta?.target;
+          const isEventIdUnique =
+            (Array.isArray(target) && target.includes('eventId')) ||
+            (typeof target === 'string' && target.includes('eventId'));
+          if (isEventIdUnique) {
+            return { handled: true, duplicate: true };
+          }
+        }
+        throw recoveryErr;
+      }
+    }
+
     throw error;
   }
 
@@ -542,9 +797,18 @@ export async function processStripeWebhookEvent(
     }
   }
 
-  return txResult.duplicate
-    ? { handled: txResult.handled, duplicate: true }
-    : { handled: txResult.handled };
+  if (txResult.duplicate) {
+    return { handled: txResult.handled, duplicate: true };
+  }
+  if (txResult.manualReviewRequired) {
+    return {
+      handled: txResult.handled,
+      manualReviewRequired: true,
+      financiallyProtected: false,
+      reason: 'UNLINKED_DISPUTE_MANUAL_REVIEW',
+    };
+  }
+  return { handled: txResult.handled };
 }
 
 export async function fulfillPaidOrder(
@@ -565,10 +829,39 @@ export async function fulfillPaidOrder(
       }
     );
   } catch (err) {
+    if (isPaymentReferenceUniqueViolation(err) && paymentIntent.id) {
+      await prisma
+        .$transaction(
+          async (freshTx) =>
+            recordPaymentReferenceConflictInFreshTx(freshTx, paymentIntent),
+          {
+            isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+            timeout: 10000,
+          }
+        )
+        .catch(() => {});
+      throw new PaymentValidationError(
+        'Conflicting PaymentIntent reference rejected.',
+        'CONFLICTING_PAYMENT_REFERENCE'
+      );
+    }
     if (err instanceof PaymentValidationError && paymentIntent.id) {
-      // Persist anomalous manual-review record outside the rolled-back tx (without queueing buyer email)
-      // while preserving the thrown validation error for reconciliation callers.
-      await recordPaymentMismatchAnomalyOutOfBand(paymentIntent, err).catch(() => {});
+      if (err.anomalyCode === 'CONFLICTING_PAYMENT_REFERENCE') {
+        await prisma
+          .$transaction(
+            async (freshTx) =>
+              recordPaymentReferenceConflictInFreshTx(freshTx, paymentIntent, err.message),
+            {
+              isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+              timeout: 10000,
+            }
+          )
+          .catch(() => {});
+      } else {
+        // Persist anomalous manual-review record outside the rolled-back tx (without queueing buyer email)
+        // while preserving the thrown validation error for reconciliation callers.
+        await recordPaymentMismatchAnomalyOutOfBand(paymentIntent, err).catch(() => {});
+      }
     }
     throw err;
   }
@@ -602,6 +895,80 @@ export async function cancelOrderFromPaymentIntent(
   }
 
   return result.cancelled;
+}
+
+async function recordPaymentReferenceConflictInFreshTx(
+  tx: Prisma.TransactionClient,
+  paymentIntent: Stripe.PaymentIntent,
+  errorMessage = 'Conflicting PaymentIntent reference rejected.'
+): Promise<{ enqueuedEmail: boolean }> {
+  const metaOrderId = paymentIntent.metadata?.orderId as string | undefined;
+  const targetOrder = metaOrderId
+    ? await tx.order.findUnique({
+        where: { id: metaOrderId },
+        select: {
+          id: true,
+          orderNumber: true,
+          totalInCents: true,
+          currency: true,
+          paymentReference: true,
+        },
+      })
+    : null;
+
+  const latestChargeId =
+    typeof paymentIntent.latest_charge === 'string'
+      ? paymentIntent.latest_charge
+      : (paymentIntent.latest_charge as Stripe.Charge | undefined)?.id ?? null;
+
+  const existingOwner = paymentIntent.id
+    ? await tx.order.findFirst({
+        where: {
+          paymentReference: paymentIntent.id,
+          ...(targetOrder ? { id: { not: targetOrder.id } } : {}),
+        },
+        select: { id: true, orderNumber: true },
+      })
+    : null;
+
+  console.warn('[StripeWebhook][PaymentReferenceConflict]', {
+    orderId: targetOrder?.id ?? metaOrderId ?? null,
+    orderNumber: targetOrder?.orderNumber ?? null,
+    existingPaymentReference: targetOrder?.paymentReference ?? null,
+    conflictingOwnerOrderId: existingOwner?.id ?? null,
+    incomingPaymentIntentId: paymentIntent.id,
+    conflictCode: 'CONFLICTING_PAYMENT_REFERENCE',
+  });
+
+  const amountInCents =
+    typeof paymentIntent.amount === 'number' && paymentIntent.amount > 0
+      ? paymentIntent.amount
+      : (targetOrder?.totalInCents ?? 0);
+  const currency = (paymentIntent.currency || targetOrder?.currency || 'USD').toUpperCase();
+
+  const conflictMessage = existingOwner
+    ? `PaymentIntent ${paymentIntent.id} is already assigned to order ${existingOwner.orderNumber} and cannot fulfill ${targetOrder?.orderNumber || 'target order'}.`
+    : errorMessage;
+
+  const enqueueRes = await enqueueOrderRefund(tx, {
+    orderId: targetOrder?.id ?? null,
+    stripePaymentIntentId: paymentIntent.id,
+    stripeChargeId: latestChargeId,
+    amountInCents,
+    currency,
+    reason: 'CONFLICTING_PAYMENT_REFERENCE',
+    initialStatus: 'MANUAL_REVIEW_REQUIRED',
+    errorCategory: 'ANOMALY',
+    errorCode: 'CONFLICTING_PAYMENT_REFERENCE',
+    errorMessage: conflictMessage,
+    metadata: {
+      targetOrderId: targetOrder?.id ?? metaOrderId ?? null,
+      existingPaymentReference: targetOrder?.paymentReference ?? null,
+      conflictingOwnerOrderId: existingOwner?.id ?? null,
+    },
+  });
+
+  return { enqueuedEmail: enqueueRes.enqueuedEmail };
 }
 
 async function recordPaymentMismatchAnomalyOutOfBand(
@@ -775,7 +1142,8 @@ export async function handlePaymentIntentSucceeded(
     return { fulfilled: false, enqueuedEmail: false, enqueuedRefund: false };
   }
 
-  // Detect duplicate PaymentIntent succeeded for the same Order
+  // Reject conflicting PaymentIntent references across ALL order states (including PENDING)
+  // and detect any duplicate PaymentIntent succeeded for the same Order.
   const otherSucceededTx = await tx.paymentTransaction.findFirst({
     where: {
       orderId: order.id,
@@ -784,11 +1152,40 @@ export async function handlePaymentIntentSucceeded(
     },
   });
   const hasConflictingPiReference =
-    order.status === OrderStatus.COMPLETED &&
     Boolean(order.paymentReference) &&
+    Boolean(paymentIntent.id) &&
     order.paymentReference !== paymentIntent.id;
+  const conflictingOwnerOrder =
+    !hasConflictingPiReference && paymentIntent.id && !order.paymentReference
+      ? await tx.order.findFirst({
+          where: {
+            paymentReference: paymentIntent.id,
+            id: { not: order.id },
+          },
+          select: { id: true, orderNumber: true },
+        })
+      : null;
 
-  if (otherSucceededTx || hasConflictingPiReference) {
+  if (otherSucceededTx || hasConflictingPiReference || conflictingOwnerOrder) {
+    const isPostCompletionDup =
+      order.status === OrderStatus.COMPLETED || Boolean(otherSucceededTx);
+    const conflictCode = isPostCompletionDup
+      ? 'DUPLICATE_PAYMENT_INTENT'
+      : 'CONFLICTING_PAYMENT_REFERENCE';
+    console.warn('[StripeWebhook][PaymentReferenceConflict]', {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      orderStatus: order.status,
+      existingPaymentReference: order.paymentReference,
+      incomingPaymentIntentId: paymentIntent.id,
+      conflictingOwnerOrderId: conflictingOwnerOrder?.id ?? null,
+      conflictCode,
+    });
+    const conflictMessage = conflictingOwnerOrder
+      ? `PaymentIntent ${paymentIntent.id} is already assigned to another order (${conflictingOwnerOrder.orderNumber}) and cannot fulfill order ${order.orderNumber}.`
+      : isPostCompletionDup
+        ? `Order ${order.orderNumber} already has a distinct succeeded PaymentIntent (${otherSucceededTx?.providerTransactionId || order.paymentReference}).`
+        : `Order ${order.orderNumber} (status=${order.status}) already has an assigned PaymentIntent (${order.paymentReference}); conflicting PaymentIntent (${paymentIntent.id}) rejected.`;
     const dupRefund = await enqueueOrderRefund(tx, {
       orderId: order.id,
       stripePaymentIntentId: paymentIntent.id,
@@ -796,14 +1193,16 @@ export async function handlePaymentIntentSucceeded(
       amountInCents:
         typeof paymentIntent.amount === 'number' ? paymentIntent.amount : order.totalInCents,
       currency: (paymentIntent.currency || order.currency).toUpperCase(),
-      reason: 'DUPLICATE_PAYMENT_INTENT',
+      reason: conflictCode,
       initialStatus: 'MANUAL_REVIEW_REQUIRED',
       errorCategory: 'ANOMALY',
-      errorCode: 'DUPLICATE_PAYMENT_INTENT',
-      errorMessage: `Order ${order.orderNumber} already has a distinct succeeded PaymentIntent (${otherSucceededTx?.providerTransactionId || order.paymentReference}).`,
+      errorCode: conflictCode,
+      errorMessage: conflictMessage,
       metadata: {
+        orderStatus: order.status,
         existingPaymentReference: order.paymentReference,
         otherSucceededTxId: otherSucceededTx?.providerTransactionId ?? null,
+        conflictingOwnerOrderId: conflictingOwnerOrder?.id ?? null,
       },
       buyerNotification: {
         customerEmail: order.customerEmail,
@@ -1210,8 +1609,17 @@ export async function handlePaymentIntentSucceeded(
   const ensuredOrderAccessToken = order.orderAccessToken || `oat_${nanoid(32)}`;
   const settlementChargeId = latestChargeId || order.stripeSettledChargeId || undefined;
 
-  await tx.order.update({
-    where: { id: order.id },
+  const orderUpdateResult = await tx.order.updateMany({
+    where: {
+      id: order.id,
+      status: {
+        notIn: [OrderStatus.COMPLETED, OrderStatus.REFUNDED, OrderStatus.CANCELLED],
+      },
+      OR: [
+        { paymentReference: null },
+        { paymentReference: paymentIntent.id },
+      ],
+    },
     data: {
       status: OrderStatus.COMPLETED,
       paymentReference: paymentIntent.id,
@@ -1221,6 +1629,12 @@ export async function handlePaymentIntentSucceeded(
         : {}),
     },
   });
+  if (orderUpdateResult.count !== 1) {
+    throw new PaymentValidationError(
+      `Atomic order fulfillment guard rejected conflicting update for order ${order.orderNumber}.`,
+      'CONFLICTING_PAYMENT_REFERENCE'
+    );
+  }
 
   if (hasActiveReservations) {
     await tx.ticketReservation.updateMany({
@@ -1329,6 +1743,17 @@ export async function handlePaymentIntentFailed(
     return;
   }
 
+  if (order.paymentReference && paymentIntent.id && order.paymentReference !== paymentIntent.id) {
+    console.warn('[StripeWebhook][PaymentReferenceConflict]', {
+      handler: 'handlePaymentIntentFailed',
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      existingPaymentReference: order.paymentReference,
+      incomingPaymentIntentId: paymentIntent.id,
+    });
+    return;
+  }
+
   // Record failed transaction for auditing while allowing the attendee to retry
   const failureReason = paymentIntent.last_payment_error?.message || 'Payment attempt failed';
   await tx.paymentTransaction.create({
@@ -1367,6 +1792,17 @@ export async function handlePaymentIntentProcessing(
   });
 
   if (order.status !== OrderStatus.PENDING) {
+    return;
+  }
+
+  if (order.paymentReference && paymentIntent.id && order.paymentReference !== paymentIntent.id) {
+    console.warn('[StripeWebhook][PaymentReferenceConflict]', {
+      handler: 'handlePaymentIntentProcessing',
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      existingPaymentReference: order.paymentReference,
+      incomingPaymentIntentId: paymentIntent.id,
+    });
     return;
   }
 
@@ -2193,11 +2629,13 @@ async function handleDisputeEvent(
   eventType: string,
   dispute: Stripe.Dispute,
   preloadedHints?: Pick<DisputeOrderHints, 'metaOrderId' | 'paymentIntentId'>
-): Promise<{ shouldWakeSettlement: boolean }> {
+): Promise<{ shouldWakeSettlement: boolean; unlinkedManualReview?: boolean }> {
   const chargeId = typeof dispute.charge === 'string'
     ? dispute.charge
     : (dispute.charge as Stripe.Charge)?.id;
 
+  // Non-locking order discovery so Event FOR SHARE -> Order FOR UPDATE -> OrganizerBalance FOR UPDATE
+  // is strictly preserved inside recordDisputeLedger before any Order row lock or update occurs.
   let order: any = null;
 
   if (chargeId) {
@@ -2229,52 +2667,84 @@ async function handleDisputeEvent(
     }
   }
 
-  // 3. Fall back to preloaded outside-transaction Stripe Charge hints (no Stripe API call inside tx)
-  if (!order && (preloadedHints?.metaOrderId || preloadedHints?.paymentIntentId)) {
-    order = await lockOrderByIdentifier(
-      tx,
-      preloadedHints.metaOrderId,
-      preloadedHints.paymentIntentId
-    );
-  } else if (order?.id) {
-    await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${order.id} FOR UPDATE`;
-    order = await tx.order.findUnique({ where: { id: order.id } });
-  }
+  const directDisputePiId =
+    typeof dispute.payment_intent === 'string'
+      ? dispute.payment_intent
+      : (dispute.payment_intent as Stripe.PaymentIntent | null)?.id ?? null;
+  const fallbackPiId = preloadedHints?.paymentIntentId || directDisputePiId;
 
-  if (order?.id && chargeId && !order.stripeSettledChargeId) {
-    await tx.order.update({
-      where: { id: order.id },
-      data: { stripeSettledChargeId: chargeId },
+  // 3. Fall back to preloaded outside-transaction Stripe Charge / PaymentIntent hints (still non-locking)
+  if (!order && preloadedHints?.metaOrderId) {
+    order = await tx.order.findUnique({
+      where: { id: preloadedHints.metaOrderId },
     });
   }
 
-  let status: 'needs_response' | 'under_review' | 'won' | 'lost' | 'warning_needs_response' = 'needs_response';
-  if (dispute.status === 'won') {
-    status = 'won';
-  } else if (dispute.status === 'lost') {
-    status = 'lost';
-  } else if (dispute.status === 'under_review') {
-    status = 'under_review';
+  if (!order && fallbackPiId) {
+    order = await tx.order.findFirst({
+      where: { paymentReference: fallbackPiId },
+      orderBy: { createdAt: 'asc' },
+    });
   }
 
-  await recordDisputeLedger(tx, {
+  let status:
+    | 'needs_response'
+    | 'under_review'
+    | 'won'
+    | 'lost'
+    | 'warning_needs_response'
+    | 'warning_closed' = 'needs_response';
+  if (dispute.status === 'won') {
+    status = 'won';
+  } else if (dispute.status === 'warning_closed') {
+    status = 'warning_closed';
+  } else if (dispute.status === 'lost') {
+    status = 'lost';
+  } else if (dispute.status === 'under_review' || dispute.status === 'warning_under_review') {
+    status = 'under_review';
+  } else if (dispute.status === 'warning_needs_response') {
+    status = 'warning_needs_response';
+  }
+
+  const disputeResult = await recordDisputeLedger(tx, {
     stripeDisputeId: dispute.id,
     stripeChargeId: chargeId,
     orderId: order?.id,
     amountInCents: dispute.amount,
+    currency: typeof dispute.currency === 'string' ? dispute.currency : undefined,
     status,
     reason: dispute.reason,
   });
 
-  // When a dispute closes as won or lost on a settlement-pending order, nudge recovery check
+  if (disputeResult.unlinkedManualReview) {
+    return { shouldWakeSettlement: false, unlinkedManualReview: true };
+  }
+
+  // Event FOR SHARE -> Order FOR UPDATE -> OrganizerBalance FOR UPDATE locks are now held;
+  // safe to apply conditional Order metadata/recovery updates.
+  const effectiveOrder =
+    disputeResult.orderId && order?.id === disputeResult.orderId
+      ? order
+      : disputeResult.orderId
+      ? await tx.order.findUnique({ where: { id: disputeResult.orderId } })
+      : null;
+
+  if (effectiveOrder?.id && chargeId && !effectiveOrder.stripeSettledChargeId) {
+    await tx.order.update({
+      where: { id: effectiveOrder.id },
+      data: { stripeSettledChargeId: chargeId },
+    });
+  }
+
+  // When a dispute closes without loss or as lost on a settlement-pending order, nudge recovery check
   if (
-    order?.id &&
-    (status === 'won' || status === 'lost') &&
-    order.status === OrderStatus.COMPLETED &&
-    order.stripeSettlementStatus === StripeSettlementStatus.PENDING
+    effectiveOrder?.id &&
+    (status === 'won' || status === 'warning_closed' || status === 'lost') &&
+    effectiveOrder.status === OrderStatus.COMPLETED &&
+    effectiveOrder.stripeSettlementStatus === StripeSettlementStatus.PENDING
   ) {
     await tx.order.update({
-      where: { id: order.id },
+      where: { id: effectiveOrder.id },
       data: {
         stripeSettlementNextAttemptAt: new Date(),
       },
@@ -2506,15 +2976,16 @@ async function handlePayoutEvent(
   payout: Stripe.Payout,
   stripeAccountId?: string
 ): Promise<void> {
-  if (!stripeAccountId) {
+  const authoritativeAccountId = typeof stripeAccountId === 'string' ? stripeAccountId.trim() : '';
+  if (!authoritativeAccountId || !authoritativeAccountId.startsWith('acct_')) {
     return;
   }
 
-  const user = await tx.user.findFirst({
-    where: { stripeAccountId },
+  const user = await tx.user.findUnique({
+    where: { stripeAccountId: authoritativeAccountId },
   });
 
-  if (!user) {
+  if (!user || user.stripeAccountId !== authoritativeAccountId) {
     return;
   }
 
@@ -2548,7 +3019,7 @@ async function handlePayoutEvent(
     create: {
       stripePayoutId: payout.id,
       organizerId: user.id,
-      stripeAccountId,
+      stripeAccountId: authoritativeAccountId,
       amountInCents: payout.amount,
       currency: payout.currency.toUpperCase(),
       status,
@@ -2563,25 +3034,72 @@ async function handlePayoutEvent(
 async function handleAccountUpdated(
   tx: Prisma.TransactionClient,
   account: Stripe.Account,
-  eventCreated?: number
+  eventCreated?: number,
+  expectedEventAccountId?: string
 ): Promise<void> {
+  const authoritativeAccountId =
+    typeof expectedEventAccountId === 'string' ? expectedEventAccountId.trim() : '';
+  if (!authoritativeAccountId || !authoritativeAccountId.startsWith('acct_')) {
+    console.warn('[StripeWebhook][AccountOwnershipMismatch]', {
+      eventType: 'account.updated',
+      reason: 'MISSING_OR_INVALID_EVENT_ACCOUNT',
+    });
+    throw new WebhookScopeError(
+      'Connect account.updated event is missing a valid connected-account context.',
+      'INVALID_CONNECT_ACCOUNT_CONTEXT'
+    );
+  }
+
+  const payloadAccountId = typeof account?.id === 'string' ? account.id.trim() : '';
+  if (!payloadAccountId || payloadAccountId !== authoritativeAccountId) {
+    console.warn('[StripeWebhook][AccountOwnershipMismatch]', {
+      eventType: 'account.updated',
+      expectedAccountId: authoritativeAccountId,
+      payloadAccountId: payloadAccountId || null,
+      reason: 'EVENT_ACCOUNT_OBJECT_ID_MISMATCH',
+    });
+    throw new WebhookScopeError(
+      'Connect account.updated account ID does not match authoritative Stripe event account context.',
+      'CONNECT_ACCOUNT_ID_MISMATCH'
+    );
+  }
+
   const lockedUsers = await tx.$queryRaw<
     Array<{
       id: string;
+      stripeAccountId: string | null;
       stripeAccountCountry: string | null;
       stripeAccountEventCreatedAt: number | null;
       stripeAccountCapabilities: Prisma.JsonValue | null;
     }>
   >`
-    SELECT id, "stripeAccountCountry", "stripeAccountEventCreatedAt", "stripeAccountCapabilities"
+    SELECT id, "stripeAccountId", "stripeAccountCountry", "stripeAccountEventCreatedAt", "stripeAccountCapabilities"
     FROM "User"
-    WHERE "stripeAccountId" = ${account.id}
+    WHERE "stripeAccountId" = ${authoritativeAccountId}
     FOR UPDATE
   `;
   const user = lockedUsers[0];
 
   if (!user) {
+    console.info('[StripeWebhook][ConnectAccountUnknown]', {
+      eventType: 'account.updated',
+      stripeAccountId: authoritativeAccountId,
+    });
     return;
+  }
+
+  if (user.stripeAccountId !== authoritativeAccountId) {
+    console.warn('[StripeWebhook][AccountOwnershipMismatch]', {
+      eventType: 'account.updated',
+      userId: user.id,
+      expectedAccountId: authoritativeAccountId,
+      userStripeAccountId: user.stripeAccountId,
+      reason: 'LOCKED_USER_ACCOUNT_MISMATCH',
+    });
+    throw new WebhookScopeError(
+      'Locked organizer record does not match authoritative Stripe event account.',
+      'CONNECT_ACCOUNT_ID_MISMATCH'
+    );
   }
 
   // Prevent stale out-of-order webhooks from overwriting newer capability or restriction state
@@ -2609,8 +3127,11 @@ async function handleAccountUpdated(
       account.capabilities?.transfers ??
       (incomingCaps.transfers || null);
 
-    await tx.user.update({
-      where: { id: user.id },
+    const updatedUsers = await tx.user.updateMany({
+      where: {
+        id: user.id,
+        stripeAccountId: authoritativeAccountId,
+      },
       data: {
         ...(account.country ? { stripeAccountCountry: account.country.toUpperCase() } : {}),
         ...(account.default_currency
@@ -2634,6 +3155,12 @@ async function handleAccountUpdated(
         stripeAccountSyncedAt: new Date(),
       },
     });
+    if (updatedUsers.count !== 1) {
+      throw new WebhookScopeError(
+        'Connected-account ownership changed concurrently during account.updated sync.',
+        'CONNECT_ACCOUNT_ID_MISMATCH'
+      );
+    }
   }
 
   // If Stripe account has bank account, reflect safe masked details in OrganizerPayoutDetails
@@ -2679,27 +3206,53 @@ async function handleCapabilityUpdated(
   stripeAccountId?: string,
   eventCreated?: number
 ): Promise<void> {
-  if (!stripeAccountId) {
+  const authoritativeAccountId = typeof stripeAccountId === 'string' ? stripeAccountId.trim() : '';
+  if (!authoritativeAccountId || !authoritativeAccountId.startsWith('acct_')) {
     return;
+  }
+
+  const capabilityAccountId =
+    typeof capability.account === 'string'
+      ? capability.account.trim()
+      : capability.account?.id?.trim() || '';
+  if (capabilityAccountId && capabilityAccountId !== authoritativeAccountId) {
+    console.warn('[StripeWebhook][AccountOwnershipMismatch]', {
+      eventType: 'capability.updated',
+      expectedAccountId: authoritativeAccountId,
+      payloadAccountId: capabilityAccountId,
+      reason: 'EVENT_ACCOUNT_CAPABILITY_MISMATCH',
+    });
+    throw new WebhookScopeError(
+      'Connect capability.updated account ID does not match authoritative Stripe event account context.',
+      'CONNECT_ACCOUNT_ID_MISMATCH'
+    );
   }
 
   const lockedUsers = await tx.$queryRaw<
     Array<{
       id: string;
+      stripeAccountId: string | null;
       stripeAccountEventCreatedAt: number | null;
       stripeAccountCapabilities: Prisma.JsonValue | null;
       stripeAccountDisabledReason: string | null;
       stripeAccountRequirements: Prisma.JsonValue | null;
     }>
   >`
-    SELECT id, "stripeAccountEventCreatedAt", "stripeAccountCapabilities", "stripeAccountDisabledReason", "stripeAccountRequirements"
+    SELECT id, "stripeAccountId", "stripeAccountEventCreatedAt", "stripeAccountCapabilities", "stripeAccountDisabledReason", "stripeAccountRequirements"
     FROM "User"
-    WHERE "stripeAccountId" = ${stripeAccountId}
+    WHERE "stripeAccountId" = ${authoritativeAccountId}
     FOR UPDATE
   `;
   const user = lockedUsers[0];
   if (!user) {
     return;
+  }
+
+  if (user.stripeAccountId !== authoritativeAccountId) {
+    throw new WebhookScopeError(
+      'Locked organizer record does not match authoritative Stripe event account.',
+      'CONNECT_ACCOUNT_ID_MISMATCH'
+    );
   }
 
   if (
@@ -2731,8 +3284,11 @@ async function handleCapabilityUpdated(
     existingReqs.disabledReason = capReqs.disabled_reason ?? null;
   }
 
-  await tx.user.update({
-    where: { id: user.id },
+  const updatedUsers = await tx.user.updateMany({
+    where: {
+      id: user.id,
+      stripeAccountId: authoritativeAccountId,
+    },
     data: {
       stripeAccountCapabilities: existingCaps,
       ...(capability.id === 'transfers'
@@ -2749,6 +3305,12 @@ async function handleCapabilityUpdated(
       stripeAccountSyncedAt: new Date(),
     },
   });
+  if (updatedUsers.count !== 1) {
+    throw new WebhookScopeError(
+      'Connected-account ownership changed concurrently during capability.updated sync.',
+      'CONNECT_ACCOUNT_ID_MISMATCH'
+    );
+  }
 
   if (capability.id === 'transfers' && capability.status !== 'active') {
     console.warn('[StripeConnect][CapabilityRestricted]', {

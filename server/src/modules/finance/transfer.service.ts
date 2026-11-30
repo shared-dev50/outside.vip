@@ -15,6 +15,7 @@ import { env } from '../../config/env.js';
 import { BadRequestError, ServiceUnavailableError } from '../../utils/errors.js';
 import {
   computeCancelledEventHeldAvailableInCents,
+  computeOpenDisputeHoldSummary,
   getOrCreateOrganizerBalance,
 } from './ledger.service.js';
 import {
@@ -578,13 +579,24 @@ export async function executeWithdrawal(
         const signedRecoverable = recoverableEntries.reduce((s, e) => s + e.amountInCents, 0);
         const totalRecoverable = Math.max(0, -signedRecoverable);
         const cancelledEventHold = await computeCancelledEventHeldAvailableInCents(tx, userId);
+        const { totalOpenDisputeHoldInCents: openDisputeHold } =
+          await computeOpenDisputeHoldSummary(tx, userId);
 
         const netAvailable = Math.max(
           0,
-          lockedBalance.availableBalanceInCents - totalRecoverable - cancelledEventHold
+          lockedBalance.availableBalanceInCents -
+            totalRecoverable -
+            cancelledEventHold -
+            openDisputeHold
         );
 
         if (amountInCents > netAvailable) {
+          if (openDisputeHold > 0) {
+            throw new BadRequestError(
+              `Insufficient available balance. You requested $${(amountInCents / 100).toFixed(2)}, but only $${(netAvailable / 100).toFixed(2)} is currently withdrawable ($${(openDisputeHold / 100).toFixed(2)} is held due to open Stripe disputes${cancelledEventHold > 0 ? ` and $${(cancelledEventHold / 100).toFixed(2)} for cancelled event holds` : ''}).`,
+              'INSUFFICIENT_AVAILABLE_BALANCE'
+            );
+          }
           throw new BadRequestError(
             cancelledEventHold > 0
               ? `Insufficient withdrawable balance. You requested $${(amountInCents / 100).toFixed(2)}, but only $${(netAvailable / 100).toFixed(2)} is currently available ($${(cancelledEventHold / 100).toFixed(2)} is held from cancelled event earnings pending manual refunds).`

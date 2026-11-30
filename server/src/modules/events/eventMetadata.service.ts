@@ -1,5 +1,6 @@
 import { Event, EventStatus } from '@prisma/client';
 import { env } from '../../config/env.js';
+import { sanitizePersistedHttpUrl } from '../../utils/safeUrl.js';
 
 export interface EventSocialMetadata {
   title: string;
@@ -77,14 +78,20 @@ export function buildEventSocialMetadata(
     cleanDesc = cleanDesc.slice(0, 247).trim() + '...';
   }
 
-  // Absolute image URL resolution
+  // Absolute image URL resolution (never emit unsafe schemes such as javascript:/data:/vbscript:)
   let imageUrl = defaultFallbackImage;
   if (event.coverImageUrl && typeof event.coverImageUrl === 'string' && event.coverImageUrl.trim()) {
     const rawImage = event.coverImageUrl.trim();
-    if (rawImage.startsWith('http://') || rawImage.startsWith('https://')) {
-      imageUrl = rawImage;
-    } else {
-      imageUrl = `${baseUrl}${rawImage.startsWith('/') ? '' : '/'}${rawImage}`;
+    const safeHttp = sanitizePersistedHttpUrl(rawImage);
+    if (safeHttp) {
+      imageUrl = safeHttp;
+    } else if (
+      rawImage.startsWith('/') &&
+      !rawImage.startsWith('//') &&
+      !rawImage.includes('\\') &&
+      !/[\u0000-\u001f\u007f]/.test(rawImage)
+    ) {
+      imageUrl = `${baseUrl}${rawImage}`;
     }
   }
 

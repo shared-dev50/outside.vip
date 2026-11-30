@@ -40,6 +40,36 @@ import {
 } from '../../lib/email.service.js';
 import { recordAdminAuditLog } from '../../lib/auditLogger.js';
 import { getRedisClient } from '../../lib/redis.js';
+import { sanitizePersistedHttpUrl } from '../../utils/safeUrl.js';
+
+function sanitizeUserResponseUrls<
+  T extends {
+    avatarUrl?: string | null;
+    organizer?: { websiteUrl?: string | null; logoUrl?: string | null; [key: string]: any } | null;
+    [key: string]: any;
+  } | null | undefined,
+>(user: T): T {
+  if (!user) return user;
+  return {
+    ...user,
+    ...(user.avatarUrl !== undefined && {
+      avatarUrl: sanitizePersistedHttpUrl(user.avatarUrl),
+    }),
+    ...(user.organizer !== undefined && {
+      organizer: user.organizer
+        ? {
+            ...user.organizer,
+            ...(user.organizer.websiteUrl !== undefined && {
+              websiteUrl: sanitizePersistedHttpUrl(user.organizer.websiteUrl),
+            }),
+            ...(user.organizer.logoUrl !== undefined && {
+              logoUrl: sanitizePersistedHttpUrl(user.organizer.logoUrl),
+            }),
+          }
+        : null,
+    }),
+  };
+}
 import {
   createSession,
   rotateSession,
@@ -537,7 +567,7 @@ export async function verifyEmail(req: Request, res: Response, next: NextFunctio
     res.json({
       success: true,
       data: {
-        user: updatedUser,
+        user: sanitizeUserResponseUrls(updatedUser),
         csrfToken: rotatedSession.csrfToken,
         ...(activeNodeEnv !== 'production' ? { token: rotatedSession.rawCookieValue } : {}),
       },
@@ -789,7 +819,7 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
     res.json({
       success: true,
       data: {
-        user: {
+        user: sanitizeUserResponseUrls({
           id: user.id,
           email: user.email,
           name: user.name,
@@ -799,7 +829,7 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
           emailVerifiedAt: user.emailVerifiedAt,
           avatarUrl: user.avatarUrl,
           organizer: user.organizer,
-        },
+        }),
         csrfToken: issuedSession.csrfToken,
         ...(activeNodeEnv !== 'production' ? { token: issuedSession.rawCookieValue } : {}),
       },
@@ -1151,7 +1181,7 @@ export async function verifyLoginOtp(
     res.json({
       success: true,
       data: {
-        user: {
+        user: sanitizeUserResponseUrls({
           id: user.id,
           email: user.email,
           name: user.name,
@@ -1161,7 +1191,7 @@ export async function verifyLoginOtp(
           emailVerifiedAt: user.emailVerifiedAt,
           avatarUrl: user.avatarUrl,
           organizer: user.organizer,
-        },
+        }),
         csrfToken: issuedSession.csrfToken,
         ...(activeNodeEnv !== 'production' ? { token: issuedSession.rawCookieValue } : {}),
       },
@@ -1527,7 +1557,7 @@ export async function getCurrentUser(
     res.json({
       success: true,
       data: {
-        user,
+        user: sanitizeUserResponseUrls(user),
         ...(activeCsrfToken ? { csrfToken: activeCsrfToken } : {}),
       },
     });
@@ -1582,7 +1612,7 @@ export async function updateProfile(
 
     res.json({
       success: true,
-      data: { user: updatedUser },
+      data: { user: sanitizeUserResponseUrls(updatedUser) },
     });
   } catch (error) {
     next(error);

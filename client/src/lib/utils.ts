@@ -125,3 +125,47 @@ export function sanitizeRedirectUrl(url?: string | null, defaultUrl = '/organize
   return destination;
 }
 
+const EXTERNAL_CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
+const EXPLICIT_EXTERNAL_HTTP_SCHEME_REGEX = /^https?:\/\//i;
+
+/**
+ * Sanitizes an external URL before rendering in href/src attributes.
+ * Accepts only explicit `http:` / `https:` URLs with a valid hostname and rejects
+ * `javascript:`, `data:`, `vbscript:`, protocol-relative URLs, backslashes,
+ * control-character/whitespace obfuscation, and malformed URLs.
+ */
+export function sanitizeExternalHttpUrl(url?: string | null): string | null {
+  if (!url || typeof url !== 'string') {
+    return null;
+  }
+
+  if (EXTERNAL_CONTROL_CHAR_REGEX.test(url)) {
+    return null;
+  }
+
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return null;
+  }
+
+  if (!EXPLICIT_EXTERNAL_HTTP_SCHEME_REGEX.test(trimmed)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (!parsed.hostname || parsed.hostname.trim().length === 0) {
+      return null;
+    }
+    if (EXTERNAL_CONTROL_CHAR_REGEX.test(parsed.href)) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+

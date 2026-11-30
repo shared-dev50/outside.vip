@@ -255,7 +255,7 @@ describe('Stripe Connect End-to-End Automated Integration Test Suite', () => {
       expect(res.body.received).toBe(true);
     });
 
-    it('verifies connected-account webhook signature strictly using STRIPE_CONNECT_WEBHOOK_SECRET', async () => {
+    it('verifies connected-account webhook signature strictly using STRIPE_CONNECT_WEBHOOK_SECRET on /api/webhooks/stripe/connect and rejects on /api/webhooks/stripe', async () => {
       const testConnectSecret = 'whsec_connect_test_secret_for_suite_2026';
       process.env.STRIPE_CONNECT_WEBHOOK_SECRET = testConnectSecret;
 
@@ -265,14 +265,11 @@ describe('Stripe Connect End-to-End Automated Integration Test Suite', () => {
         api_version: '2023-10-16',
         account: 'acct_test_connect',
         created: Math.floor(Date.now() / 1000),
-        type: 'charge.updated',
+        type: 'account.updated',
         data: {
           object: {
-            id: 'ch_test_connect',
-            payment_intent: 'pi_test_connect',
-            amount: 2000,
-            currency: 'usd',
-            paid: true,
+            id: 'acct_test_connect',
+            object: 'account',
           },
         },
       });
@@ -282,8 +279,17 @@ describe('Stripe Connect End-to-End Automated Integration Test Suite', () => {
         secret: testConnectSecret,
       });
 
-      const res = await request(app)
+      // Platform endpoint rejects connected-account events (SEC-02 boundary isolation)
+      const wrongEndpointRes = await request(app)
         .post('/api/webhooks/stripe')
+        .set('Content-Type', 'application/json')
+        .set('stripe-signature', signature)
+        .send(payload);
+      expect(wrongEndpointRes.status).toBe(400);
+
+      // Dedicated Connect endpoint accepts & verifies using STRIPE_CONNECT_WEBHOOK_SECRET
+      const res = await request(app)
+        .post('/api/webhooks/stripe/connect')
         .set('Content-Type', 'application/json')
         .set('stripe-signature', signature)
         .send(payload);
@@ -377,6 +383,7 @@ describe('Stripe Connect End-to-End Automated Integration Test Suite', () => {
       const mockAccountUpdatedEvent: Stripe.Event = {
         id: `evt_acct_up_${Date.now()}`,
         object: 'event',
+        account: testConnectedAccountId,
         api_version: '2023-10-16',
         created: Math.floor(Date.now() / 1000),
         type: 'account.updated',

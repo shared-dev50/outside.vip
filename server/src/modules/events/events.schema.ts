@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { EventCategory, EventStatus, TicketTierStatus } from '@prisma/client';
+import { requiredSafeHttpUrlSchema } from '../../utils/safeUrl.js';
 import { validateAndResolveTicketTierPricing } from '../checkout/checkout.financials.js';
 import { isSupportedPlatformCurrency } from '../finance/stripeCountries.js';
 
@@ -87,8 +88,8 @@ export const createEventSchema = z.object({
   tagline: z.string().optional(),
   description: z.string().min(10, 'Description must be at least 10 characters'),
   category: z.nativeEnum(EventCategory).default(EventCategory.MUSIC),
-  coverImageUrl: z.string().url('Cover image must be a valid URL'),
-  thumbnailUrl: z.string().url().optional(),
+  coverImageUrl: requiredSafeHttpUrlSchema('Cover image URL', 2000),
+  thumbnailUrl: requiredSafeHttpUrlSchema('Thumbnail URL', 2000).optional(),
   venueName: z.string().min(2, 'Venue name is required'),
   venueAddress: z.string().min(3, 'Venue address is required'),
   city: z.string().min(2, 'City is required'),

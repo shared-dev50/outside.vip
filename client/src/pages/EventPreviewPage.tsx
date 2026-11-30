@@ -8,6 +8,7 @@ import { invalidateEventAvailabilityQueries } from '../lib/queryCache';
 import { TicketTier, User } from '../types';
 import { calculateDisplayPriceFromGross, calculateCheckoutFeeBreakdown } from '../lib/fees';
 import { EventCoverImage } from '../components/events/EventCoverImage';
+import { sanitizeExternalHttpUrl } from '../lib/utils';
 import {
   Calendar,
   MapPin,
@@ -341,9 +342,9 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                     Venue
                   </span>
                   <a
-                    href={mapSearchUrl}
+                    href={sanitizeExternalHttpUrl(mapSearchUrl) ?? undefined}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-gray-600 hover:text-black hover:underline flex items-center gap-0.5"
                   >
                     <span>Google Maps</span>
