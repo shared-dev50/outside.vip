@@ -122,6 +122,12 @@ export async function loadAuthoritativeMinSessionVersionFromPostgres(
     !prisma.sessionInvalidation ||
     typeof prisma.sessionInvalidation.findUnique !== 'function'
   ) {
+    if ((process.env.NODE_ENV || env.NODE_ENV) === 'production') {
+      throw new ServiceUnavailableError(
+        'Durable session invalidation store is unavailable.',
+        'SESSION_INVALIDATION_STORE_UNAVAILABLE'
+      );
+    }
     return null;
   }
 
@@ -282,6 +288,7 @@ export async function authenticateUser(
     if (cachedMinVer !== null && sessionVer < cachedMinVer) {
       await revokeSession(sessionRecord.sessionId, sessionRecord.userId).catch(() => {});
       await invalidateUserAuthCache(sessionRecord.userId).catch(() => {});
+      await setCachedUserSessionVersion(sessionRecord.userId, cachedMinVer).catch(() => {});
       if (cookieToken) {
         clearSessionCookie(res);
       }

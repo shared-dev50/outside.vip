@@ -1,6 +1,7 @@
 import { env } from '../../config/env.js';
 import { BadRequestError } from '../../utils/errors.js';
 import { inferTimezoneFromLocation } from '../../utils/timezone.js';
+import { redactLogString } from '../../utils/logRedaction.js';
 
 export interface PlaceSuggestion {
   placeId: string;
@@ -97,7 +98,7 @@ export async function getAutocompleteSuggestions(params: {
 
     if (!response.ok) {
       const errText = await response.text();
-      console.error(`Google Places Autocomplete HTTP ${response.status}:`, errText);
+      console.error(`Google Places Autocomplete HTTP ${response.status}:`, redactLogString(errText));
       return {
         configured: true,
         suggestions: [],
@@ -134,7 +135,7 @@ export async function getAutocompleteSuggestions(params: {
       suggestions,
     };
   } catch (error: any) {
-    console.error('Error fetching Google Places autocomplete suggestions:', error.message);
+    console.error('Error fetching Google Places autocomplete suggestions:', redactLogString(String(error?.message || 'Unknown error')));
     return {
       configured: true,
       suggestions: [],
@@ -182,7 +183,7 @@ export async function getPlaceDetails(params: {
 
     if (!response.ok) {
       const errText = await response.text();
-      console.error(`Google Places Details HTTP ${response.status}:`, errText);
+      console.error(`Google Places Details HTTP ${response.status}:`, redactLogString(errText));
       if (response.status === 404 || response.status === 400) {
         throw new BadRequestError(`Invalid or unrecognized Google Place ID: ${cleanPlaceId}`);
       }
@@ -256,7 +257,7 @@ export async function getPlaceDetails(params: {
     if (error instanceof BadRequestError) {
       throw error;
     }
-    console.error('Error fetching Google Place details:', error.message);
+    console.error('Error fetching Google Place details:', redactLogString(String(error?.message || 'Unknown error')));
     throw new BadRequestError(`Failed to fetch details for Place ID: ${cleanPlaceId}`);
   }
 }

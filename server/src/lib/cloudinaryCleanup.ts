@@ -14,6 +14,7 @@ import {
   ForbiddenError,
   ServiceUnavailableError,
 } from '../utils/errors.js';
+import { summarizeSafeErrorForLog } from '../utils/logRedaction.js';
 
 export const CLOUDINARY_ASSET_LOCK_TTL_MS = 20_000;
 const CLOUDINARY_LOCK_RENEW_INTERVAL_MS = 5_000;
@@ -128,7 +129,7 @@ export async function withCloudinaryAssetAttachLocks<T>(
         'REDIS_UNAVAILABLE'
       );
     }
-    console.warn('[Cloudinary] Redis unavailable in non-production; falling back to DB advisory lock:', err);
+    console.warn('[Cloudinary] Redis unavailable in non-production; falling back to DB advisory lock:', summarizeSafeErrorForLog(err));
     redis = null;
   }
 
@@ -161,7 +162,7 @@ export async function withCloudinaryAssetAttachLocks<T>(
               'CLOUDINARY_ASSET_LOCK_FAILED'
             );
           }
-          console.warn('[Cloudinary] Redis attach lock unavailable, falling back to DB advisory lock:', err);
+          console.warn('[Cloudinary] Redis attach lock unavailable, falling back to DB advisory lock:', summarizeSafeErrorForLog(err));
           redisLockOperational = false;
           break;
         }
@@ -292,7 +293,7 @@ export async function cleanupOrphanedCloudinaryAssets(
       redis = getRedisClient();
       lockAcquired = await redis.setNxPx(lockKey, lockId, CLOUDINARY_ASSET_LOCK_TTL_MS);
     } catch (lockErr) {
-      console.warn(`[Cloudinary] Skipping cleanup for "${pid}" because lock coordination failed:`, lockErr);
+      console.warn(`[Cloudinary] Skipping cleanup for "${pid}" because lock coordination failed:`, summarizeSafeErrorForLog(lockErr));
       skipped.push(pid);
       continue;
     }
@@ -337,7 +338,7 @@ export async function cleanupOrphanedCloudinaryAssets(
         skipped.push(pid);
       }
     } catch (err) {
-      console.error(`[Cloudinary] Failed safe cleanup check for asset "${pid}":`, err);
+      console.error(`[Cloudinary] Failed safe cleanup check for asset "${pid}":`, summarizeSafeErrorForLog(err));
       skipped.push(pid);
     } finally {
       clearInterval(renewTimer);

@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { Readable } from 'stream';
 import { env } from '../config/env';
 import { BadRequestError, ServiceUnavailableError } from '../utils/errors';
+import { summarizeSafeErrorForLog } from '../utils/logRedaction.js';
 
 export const CLOUDINARY_FOLDER = 'outside-vip/event-covers';
 export const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
@@ -516,7 +517,7 @@ export async function deleteCloudinaryAsset(
     const res = await Promise.race([destroyPromise, timeoutPromise]);
     return res?.result === 'ok';
   } catch (err) {
-    console.error(`[Cloudinary] Error destroying asset "${parsed.publicId}":`, err);
+    console.error(`[Cloudinary] Error destroying asset "${parsed.publicId}":`, summarizeSafeErrorForLog(err));
     return false;
   } finally {
     if (timeoutHandle !== null) {

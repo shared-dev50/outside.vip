@@ -4,6 +4,7 @@ import multer from 'multer';
 import { Prisma } from '@prisma/client';
 import { AppError, TooManyRequestsError } from '../utils/errors.js';
 import { sanitizeErrorMessage } from '../modules/finance/stripeError.js';
+import { summarizeSafeErrorForLog } from '../utils/logRedaction.js';
 
 export function errorHandler(
   err: unknown,
@@ -96,7 +97,7 @@ export function errorHandler(
     }
   }
 
-  console.error('Unhandled Server Error:', err);
+  console.error('Unhandled Server Error:', summarizeSafeErrorForLog(err));
 
   res.status(500).json({
     success: false,

@@ -82,6 +82,7 @@ import {
   getUserAuthCacheVersion,
   populateUserAuthCacheAtomically,
   recordDurableSessionInvalidationTx,
+  finalizeStrictSessionInvalidation,
   recordEmergencySessionVersionFloor,
   setCachedUserSessionVersion,
   checkRedisRateLimit,
@@ -1225,7 +1226,21 @@ export async function logoutAll(req: Request, res: Response, next: NextFunction)
       throw new UnauthorizedError('Not authenticated');
     }
 
-    const revokedCount = await revokeAllUserSessions(req.user.userId);
+    const userId = req.user.userId;
+    const updatedUser = await prisma.$transaction(async (tx) => {
+      const nextUser = await tx.user.update({
+        where: { id: userId },
+        data: { sessionVersion: { increment: 1 } },
+        select: { id: true, sessionVersion: true },
+      });
+      await recordDurableSessionInvalidationTx(tx, userId, nextUser.sessionVersion);
+      return nextUser;
+    });
+
+    const revokedCount = await finalizeStrictSessionInvalidation(
+      userId,
+      updatedUser.sessionVersion
+    );
     clearSessionCookie(res);
 
     res.json({
@@ -1426,23 +1441,41 @@ export async function updateUserStatus(
       throw new NotFoundError('Target user account not found.');
     }
 
-    const updatedUser = await prisma.user.update({
-      where: { id: targetUserId },
-      data: {
-        status: input.status as AccountStatus,
-      },
-      select: USER_PUBLIC_SELECT,
+    const nextStatus = input.status as AccountStatus;
+    const isDeactivating = nextStatus !== AccountStatus.ACTIVE;
+
+    const updatedUserWithVersion = await prisma.$transaction(async (tx) => {
+      const nextUser = await tx.user.update({
+        where: { id: targetUserId },
+        data: {
+          status: nextStatus,
+          ...(isDeactivating ? { sessionVersion: { increment: 1 } } : {}),
+        },
+        select: {
+          ...USER_PUBLIC_SELECT,
+          sessionVersion: true,
+        },
+      });
+
+      if (isDeactivating) {
+        await recordDurableSessionInvalidationTx(tx, targetUserId, nextUser.sessionVersion);
+      }
+
+      return nextUser;
     });
 
-    // Immediately invalidate the Redis user authorization cache
-    await invalidateUserAuthCache(targetUserId);
+    const { sessionVersion: nextSessionVersion, ...updatedUser } = updatedUserWithVersion;
 
-    // If account is suspended or disabled, immediately revoke all active sessions
+    // Immediately invalidate auth cache and, when suspending/disabling, durably revoke all sessions.
     let revokedSessions = 0;
-    if (updatedUser.status !== AccountStatus.ACTIVE) {
-      revokedSessions = await revokeAllUserSessions(targetUserId);
+    if (isDeactivating) {
+      revokedSessions = await finalizeStrictSessionInvalidation(targetUserId, nextSessionVersion);
     } else {
-      await syncUserToAuthCache(updatedUser);
+      await invalidateUserAuthCache(targetUserId);
+      await syncUserToAuthCache({
+        ...updatedUser,
+        sessionVersion: nextSessionVersion,
+      });
     }
 
     await recordAdminAuditLog({

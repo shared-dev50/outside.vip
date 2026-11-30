@@ -226,11 +226,16 @@ export async function createSession(params: {
     const userSessionsKey = `${USER_SESSIONS_PREFIX}${params.userId}`;
 
     await redis.setPx(sessionKey, JSON.stringify(record), effectiveTtlMs);
-    await redis.saddWithTtl(
-      userSessionsKey,
-      sessionId,
-      Math.max(1, absoluteExpiresAt - now)
-    );
+    try {
+      await redis.saddWithTtl(
+        userSessionsKey,
+        sessionId,
+        Math.max(1, absoluteExpiresAt - now)
+      );
+    } catch (err) {
+      await redis.del(sessionKey).catch(() => {});
+      throw err;
+    }
 
     return {
       sessionId,
@@ -416,6 +421,20 @@ export async function revokeAllUserSessions(
   } catch (err) {
     wrapRedisError(err);
   }
+}
+
+/**
+ * Applies fail-closed in-process and Redis bulk invalidation after a durable
+ * `sessionVersion` increment and `SessionInvalidation` floor commit in PostgreSQL.
+ */
+export async function finalizeStrictSessionInvalidation(
+  userId: string,
+  nextSessionVersion: number
+): Promise<number> {
+  recordEmergencySessionVersionFloor(userId, nextSessionVersion);
+  await invalidateUserAuthCache(userId);
+  await setCachedUserSessionVersion(userId, nextSessionVersion);
+  return await revokeAllUserSessions(userId);
 }
 
 export async function listUserSessions(userId: string): Promise<

@@ -4,6 +4,7 @@ import { prisma } from '../../db/prisma.js';
 import { stripe } from '../../lib/stripe.js';
 import { fulfillPaidOrder, cancelOrderFromPaymentIntent } from '../webhooks/webhook.service.js';
 import { NotFoundError, ForbiddenError, UnauthorizedError, BadRequestError } from '../../utils/errors.js';
+import { redactLogString } from '../../utils/logRedaction.js';
 import {
   filterEligiblePdfTickets,
   generateTicketsPdf,
@@ -159,7 +160,7 @@ async function fetchAndAuthorizeOrder(req: Request, orderNumber: string) {
         }
       }
     } catch (err: any) {
-      console.warn(`Payment reconciliation fallback failed for order ${orderNumber}:`, err.message);
+      console.warn(`Payment reconciliation fallback failed for order ${orderNumber}:`, redactLogString(String(err?.message || 'Unknown error')));
     }
   }
 

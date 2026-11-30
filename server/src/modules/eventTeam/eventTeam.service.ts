@@ -23,6 +23,7 @@ import {
   hasEventPermission,
 } from './eventTeam.permissions.js';
 import { sendTeamInvitationEmail } from '../../lib/email.service.js';
+import { summarizeSafeErrorForLog } from '../../utils/logRedaction.js';
 import {
   checkRedisRateLimitWithRetryAfter,
   acquireRedisCooldown,
@@ -305,7 +306,7 @@ export async function inviteTeamMember(params: InviteTeamMemberParams) {
     inviteUrl,
     expiresInDays,
   }).catch((err) => {
-    console.warn('[EventTeam] Failed to dispatch invitation email:', err);
+    console.warn('[EventTeam] Failed to dispatch invitation email:', summarizeSafeErrorForLog(err));
   });
 
   return {
@@ -874,7 +875,7 @@ export async function resendTeamInvitation(
     inviteUrl,
     expiresInDays,
   }).catch((err) => {
-    console.warn('[EventTeam] Failed to dispatch resend email:', err);
+    console.warn('[EventTeam] Failed to dispatch resend email:', summarizeSafeErrorForLog(err));
   });
 
   return {

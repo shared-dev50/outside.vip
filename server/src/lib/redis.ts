@@ -28,7 +28,16 @@ return count
 
 export const SADD_WITH_TTL_LUA = `
 redis.call('SADD', KEYS[1], ARGV[1])
-redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]))
+local requestedTtl = tonumber(ARGV[2])
+if not requestedTtl or requestedTtl < 1 then
+  requestedTtl = 1
+else
+  requestedTtl = math.floor(requestedTtl)
+end
+local currentPttl = redis.call('PTTL', KEYS[1])
+if currentPttl < 0 or currentPttl < requestedTtl then
+  redis.call('PEXPIRE', KEYS[1], requestedTtl)
+end
 return 1
 `;
 
@@ -292,6 +301,7 @@ export interface RedisStoreClient {
   ): Promise<SlidingWindowRateLimitResult>;
   delByPrefixForTests?(prefix: string): Promise<number>;
   flushAllForTests?(): Promise<void>;
+  addUnboundedSetMemberForTests?(key: string, member: string): Promise<void>;
 }
 
 let simulatedRedisFailure = false;
@@ -658,6 +668,14 @@ export class IoRedisStoreAdapter implements RedisStoreClient {
       await this.client.quit();
     }
   }
+
+  async addUnboundedSetMemberForTests(key: string, member: string): Promise<void> {
+    if ((process.env.NODE_ENV || env.NODE_ENV) === 'production') {
+      throw new Error('addUnboundedSetMemberForTests is not permitted in production');
+    }
+    assertRedisAvailable();
+    await this.client.sadd(key, member);
+  }
 }
 
 interface MemoryZSetEntry {
@@ -979,17 +997,20 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
 
   async saddWithTtl(key: string, member: string, ttlMs: number): Promise<void> {
     assertRedisAvailable();
-    const expiresAt = Date.now() + Math.max(1, Math.floor(ttlMs));
+    const requestedExpiresAt = Date.now() + Math.max(1, Math.floor(ttlMs));
     const existing = this.getValidSetEntry(key);
     if (!existing) {
       this.sets.set(key, {
         members: new Set([member]),
-        expiresAt,
+        expiresAt: requestedExpiresAt,
       });
       return;
     }
     existing.members.add(member);
-    existing.expiresAt = expiresAt;
+    // Preserve longer existing TTLs while ensuring keys without an expiry get bounded.
+    if (existing.expiresAt === null || existing.expiresAt < requestedExpiresAt) {
+      existing.expiresAt = requestedExpiresAt;
+    }
   }
 
   async srem(key: string, ...members: string[]): Promise<number> {
@@ -1140,6 +1161,22 @@ class AtomicMemoryRedisAdapter implements RedisStoreClient {
     this.kv.clear();
     this.sets.clear();
     this.zsets.clear();
+  }
+
+  async addUnboundedSetMemberForTests(key: string, member: string): Promise<void> {
+    if ((process.env.NODE_ENV || env.NODE_ENV) === 'production') {
+      throw new Error('addUnboundedSetMemberForTests is not permitted in production');
+    }
+    assertRedisAvailable();
+    const existing = this.getValidSetEntry(key);
+    if (!existing) {
+      this.sets.set(key, {
+        members: new Set([member]),
+        expiresAt: null,
+      });
+      return;
+    }
+    existing.members.add(member);
   }
 }
 

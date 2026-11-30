@@ -20,6 +20,7 @@ import { hashOfferToken, processWaitlistForTier } from '../waitlist/waitlist.ser
 import { isSupportedPlatformCurrency } from '../finance/stripeCountries.js';
 import { fulfillOrderCompletionInTx } from '../orders/orderFulfillment.service.js';
 import { triggerEmailOutboxDispatch } from '../notifications/emailOutboxWorker.js';
+import { summarizeSafeErrorForLog } from '../../utils/logRedaction.js';
 import {
   calculateFinancialBreakdown,
   calculateCheckoutFeeBreakdown,
@@ -498,7 +499,7 @@ export async function releaseExpiredReservations(
 
   for (const tierId of Array.from(affectedTierIds).sort()) {
     await processWaitlistForTier(tierId).catch((err) => {
-      console.error(`Error advancing waitlist after releasing reservations for tier ${tierId}:`, err);
+      console.error(`Error advancing waitlist after releasing reservations for tier ${tierId}:`, summarizeSafeErrorForLog(err));
     });
   }
 
@@ -1184,7 +1185,7 @@ export async function createCheckoutSession(
     ) {
       throw error;
     }
-    console.error('Reservation transaction failed:', error);
+    console.error('Reservation transaction failed:', summarizeSafeErrorForLog(error));
     throw new BadRequestError('Could not secure ticket reservation. Please try again.');
   }
 
@@ -1198,7 +1199,7 @@ export async function createCheckoutSession(
     }
     for (const tierId of reservationResult.releasedWaitlistTierIds.sort()) {
       processWaitlistForTier(tierId).catch((err) => {
-        console.error(`Error advancing waitlist after free waitlist partial claim for tier ${tierId}:`, err);
+        console.error(`Error advancing waitlist after free waitlist partial claim for tier ${tierId}:`, summarizeSafeErrorForLog(err));
       });
     }
     return buildFreeCheckoutResult(reservationResult.order, reservationResult.feeBreakdown);
@@ -1293,7 +1294,7 @@ export async function createCheckoutSession(
       breakdown: createdFeeBreakdown || undefined,
     };
   } catch (stripeError) {
-    console.error('Stripe PaymentIntent creation failed; initiating reservation rollback:', stripeError);
+    console.error('Stripe PaymentIntent creation failed; initiating reservation rollback:', summarizeSafeErrorForLog(stripeError, [orderAccessToken]));
 
     // Roll back reservations on payment setup failure using canonical lock order:
     // Order (FOR UPDATE) -> TicketReservation (ACTIVE FOR UPDATE) -> TicketWaitlistOffer (FOR UPDATE) -> TicketTier (sorted id ASC FOR UPDATE)
