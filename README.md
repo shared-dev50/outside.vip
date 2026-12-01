@@ -164,8 +164,8 @@ stripe listen \
 ```
 ```
 stripe listen \
-  --events account.updated,capability.updated,payout.canceled,payout.created,payout.failed,payout.paid,payout.updated,transfer.canceled,transfer.created,transfer.reversed \
-  --forward-to localhost:4000/api/webhooks/stripe
+  --events account.updated,capability.updated,payout.canceled,payout.created,payout.failed,payout.paid,payout.updated \
+  --forward-to localhost:4000/api/webhooks/stripe/connect
   ```
 
 Keep this terminal running. The CLI will print a webhook signing secret beginning with `whsec_`.
