@@ -5,6 +5,7 @@ import { ServiceUnavailableError } from '../utils/errors.js';
 import { redactLogString } from '../utils/logRedaction.js';
 
 export const DEFAULT_EMAIL_FROM = 'Outside.vip <no-reply@out-side.vip>';
+export const OUTSIDE_CONTACT_RECIPIENT_EMAIL = 'outsidevip.events@gmail.com';
 export const DEFAULT_EMAIL_TIMEOUT_MS = 10_000;
 export const DEFAULT_EMAIL_RETRY_DELAY_MS = 150;
 export const DEFAULT_EMAIL_MAX_RETRIES = 1;
@@ -94,6 +95,21 @@ export const sentBuyerRefundEmails: BuyerRefundEmailMessage[] = [];
 export const sentEventCancelledBuyerEmails: EventCancelledBuyerEmailMessage[] = [];
 export const sentEventCancelledOrganizerEmails: EventCancelledOrganizerEmailMessage[] = [];
 export const sentPasswordResetEmails: PasswordResetEmailMessage[] = [];
+
+export interface ContactFormEmailMessage {
+  to: string;
+  from: string;
+  replyTo: string;
+  subject: string;
+  text: string;
+  html: string;
+  senderName: string;
+  visitorSubject: string;
+  messageBody: string;
+  submittedAt: Date;
+}
+
+export const sentContactFormEmails: ContactFormEmailMessage[] = [];
 
 export const ORDER_CONFIRMATION_TEMPLATE_VERSION = 1;
 export const LATE_PAYMENT_REFUND_TEMPLATE_VERSION = 1;
@@ -407,6 +423,10 @@ export function resetSentPasswordResetEmails(): void {
   sentPasswordResetEmails.length = 0;
 }
 
+export function resetSentContactFormEmails(): void {
+  sentContactFormEmails.length = 0;
+}
+
 export function getLatestPasswordResetEmail(
   email: string
 ): PasswordResetEmailMessage | undefined {
@@ -671,6 +691,7 @@ async function sendSingleResendAttempt(params: {
   resend: Resend;
   from: string;
   to: string;
+  replyTo?: string;
   subject: string;
   text: string;
   html: string;
@@ -712,22 +733,23 @@ async function sendSingleResendAttempt(params: {
       {
         from: params.from,
         to: [params.to],
+        ...(params.replyTo ? { replyTo: params.replyTo } : {}),
         subject: params.subject,
         text: params.text,
         html: params.html,
         ...(params.attachments && params.attachments.length > 0
           ? {
-              attachments: params.attachments.map((att) => ({
-                filename: att.filename,
-                content: att.content,
-              })),
-            }
+            attachments: params.attachments.map((att) => ({
+              filename: att.filename,
+              content: att.content,
+            })),
+          }
           : {}),
       },
       requestOptions as any
     );
     // Prevent unhandled rejection warnings if timeout rejects first
-    sendPromise.catch(() => {});
+    sendPromise.catch(() => { });
 
     const response = await Promise.race([sendPromise, timeoutPromise]);
 
@@ -1875,15 +1897,15 @@ export function renderOrderConfirmationEmail(params: {
     const hasCustomValidity = Boolean(item.validityStartAtIso || item.validityEndAtIso);
     const validityLabel = hasCustomValidity
       ? formatDeterministicDateRange(
-          item.validityStartAtIso || snapshot.eventStartAtIso,
-          item.validityEndAtIso || snapshot.eventEndAtIso,
-          snapshot.eventTimezone
-        )
+        item.validityStartAtIso || snapshot.eventStartAtIso,
+        item.validityEndAtIso || snapshot.eventEndAtIso,
+        snapshot.eventTimezone
+      )
       : eventDateRange;
 
     ticketLinesText.push(
       `- ${qty}x ${tierName} (${subtotalStr})` +
-        (hasCustomValidity ? `\n  Entry validity: ${validityLabel}` : '')
+      (hasCustomValidity ? `\n  Entry validity: ${validityLabel}` : '')
     );
 
     ticketRowsHtml.push(`
@@ -2096,9 +2118,9 @@ export async function sendOrderConfirmationEmail(params: {
       ...(params.snapshot.targetTicketId ? { targetTicketId: params.snapshot.targetTicketId } : {}),
       ...(params.attachments?.length
         ? {
-            attachmentFilenames: params.attachments.map((a) => a.filename),
-            attachments: params.attachments,
-          }
+          attachmentFilenames: params.attachments.map((a) => a.filename),
+          attachments: params.attachments,
+        }
         : {}),
     };
     recordCapturedEmail(sentOrderConfirmationEmails, message);
@@ -2181,7 +2203,6 @@ export async function sendOrderConfirmationEmail(params: {
     });
   }
 }
-
 /**
  * Pure deterministic renderer for late-payment refund notifications.
  * Produces identical subject/text/HTML across retries for Resend idempotency compliance.
@@ -2208,7 +2229,7 @@ export function renderLatePaymentRefundEmail(params: {
   const cleanBuyerName = sanitizeHeaderField(snapshot.buyerName || 'Customer') || 'Customer';
   const cleanReasonSummary = sanitizeHeaderField(
     snapshot.reasonSummary ||
-      'Your ticket reservation expired before payment settled and the capacity was no longer available.'
+    'Your ticket reservation expired before payment settled and the capacity was no longer available.'
   );
   const amountFormatted = formatDeterministicMoney(
     snapshot.refundAmountInCents,
@@ -2427,7 +2448,6 @@ export async function sendLatePaymentRefundEmail(params: {
     });
   }
 }
-
 /**
  * Pure deterministic renderer for organizer/admin ticket-refund notifications.
  * Confirmation emails only reflect confirmed Stripe refunds; manual-review emails
@@ -2649,7 +2669,6 @@ export async function sendBuyerRefundEmail(params: {
     });
   }
 }
-
 export function renderEventCancelledBuyerEmail(params: {
   to: string;
   from?: string;
@@ -2835,7 +2854,6 @@ export async function sendEventCancelledBuyerEmail(params: {
     });
   }
 }
-
 export function renderEventCancelledOrganizerEmail(params: {
   to: string;
   from?: string;
@@ -3012,7 +3030,6 @@ export async function sendEventCancelledOrganizerEmail(params: {
     });
   }
 }
-
 /**
  * Deterministic renderer for Outside.vip password-reset emails.
  * Produces identical subject/text/HTML across outbox retries for Resend idempotency.
@@ -3226,4 +3243,177 @@ export async function sendPasswordResetEmail(params: {
       providerDetail: safeDetail,
     });
   }
+}
+
+/**
+ * Delivers a visitor Contact Form submission strictly to the fixed Outside.vip inbox
+ * (`outsidevip.events@gmail.com`) with sanitized Reply-To set to the visitor's email.
+ */
+export async function sendContactFormEmail(params: {
+  name: string;
+  senderEmail: string;
+  subject: string;
+  message: string;
+  submittedAt?: Date;
+}): Promise<EmailDeliveryResult> {
+  const from = resolveEmailFrom();
+  const to = OUTSIDE_CONTACT_RECIPIENT_EMAIL;
+  const cleanName = sanitizeHeaderField(params.name).replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  const cleanReplyTo = sanitizeHeaderField(normalizeEmail(params.senderEmail))
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim();
+  const cleanVisitorSubject = sanitizeHeaderField(params.subject)
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim();
+  const cleanMessage = String(params.message || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\u0000/g, '')
+    .trim();
+
+  const formattedSubject = `Outside.vip Contact: ${cleanVisitorSubject}`;
+  const submittedAt = params.submittedAt ?? new Date();
+  const submittedIso = submittedAt.toISOString();
+
+  const text = [
+    'New message from Outside.vip Contact Form',
+    '===========================================',
+    `From: ${cleanName} <${cleanReplyTo}>`,
+    `Reply-To: ${cleanReplyTo}`,
+    `Subject: ${cleanVisitorSubject}`,
+    `Submitted At: ${submittedIso}`,
+    '',
+    'Message:',
+    cleanMessage,
+  ].join('\n');
+
+  const escapedName = escapeHtml(cleanName);
+  const escapedEmail = escapeHtml(cleanReplyTo);
+  const escapedSubject = escapeHtml(cleanVisitorSubject);
+  const escapedTimestamp = escapeHtml(submittedIso);
+  const escapedMessageHtml = escapeHtml(cleanMessage).replace(/\n/g, '<br />');
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #FAF9F6; color: #1C1917; padding: 28px; border-radius: 16px; max-width: 600px; margin: 0 auto; border: 1px solid #E7E5E4;">
+      <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.16em; color: #78716C; margin: 0 0 8px; font-family: monospace;">Outside.vip Contact Inquiry</p>
+      <h1 style="font-size: 20px; margin: 0 0 18px; color: #1C1917;">${escapedSubject}</h1>
+      <div style="background: #FFFFFF; border: 1px solid #E7E5E4; border-radius: 12px; padding: 16px; margin-bottom: 18px; font-size: 14px; line-height: 1.6;">
+        <p style="margin: 0 0 6px;"><strong>Name:</strong> ${escapedName}</p>
+        <p style="margin: 0 0 6px;"><strong>Email:</strong> ${escapedEmail}</p>
+        <p style="margin: 0;"><strong>Submitted:</strong> <span style="font-family: monospace; font-size: 12px; color: #57534E;">${escapedTimestamp}</span></p>
+      </div>
+      <div style="background: #FFFFFF; border: 1px solid #E7E5E4; border-radius: 12px; padding: 18px; font-size: 14px; line-height: 1.65; color: #1C1917;">
+        ${escapedMessageHtml}
+      </div>
+      <p style="font-size: 12px; color: #78716C; margin: 16px 0 0;">
+        Replying to this email goes directly to ${escapedName} (${escapedEmail}).
+      </p>
+    </div>
+  `.trim();
+
+  const activeNodeEnv = getActiveNodeEnv();
+  const shouldUseResendInTest = env.NODE_ENV === 'test' && Boolean(testOptions.useResendInTest);
+
+  if (activeNodeEnv === 'test' && !shouldUseResendInTest) {
+    const captured: ContactFormEmailMessage = {
+      to,
+      from,
+      replyTo: cleanReplyTo,
+      subject: formattedSubject,
+      text,
+      html,
+      senderName: cleanName,
+      visitorSubject: cleanVisitorSubject,
+      messageBody: cleanMessage,
+      submittedAt,
+    };
+    recordCapturedEmail(sentContactFormEmails, captured);
+    return {
+      sent: true,
+      status: 'recorded',
+      provider: 'test-recorder',
+      messageId: `test_contact_${crypto.randomUUID()}`,
+      from,
+      to,
+      expiresInMinutes: 0,
+      sentAt: submittedAt,
+    };
+  }
+
+  const resendApiKey = resolveResendApiKey();
+  if (!resendApiKey) {
+    console.error(
+      `[EmailService] Contact email aborted (${maskEmailForLog(cleanReplyTo)} -> ${maskEmailForLog(to)}): RESEND_API_KEY is not configured.`
+    );
+    throw new EmailDeliveryError(
+      'Unable to deliver your message right now. Please try again later.',
+      {
+        code: 'EMAIL_SERVICE_UNCONFIGURED',
+        providerStatusCode: null,
+        retryable: false,
+      }
+    );
+  }
+
+  const resend = new Resend(resendApiKey);
+  const timeoutMs = getEffectiveTimeoutMs();
+  const retryDelayMs = getEffectiveRetryDelayMs();
+  const maxRetries = getEffectiveMaxRetries();
+  const sensitiveValues = [resendApiKey];
+
+  let lastError: EmailDeliveryError | null = null;
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    try {
+      const { messageId } = await sendSingleResendAttempt({
+        resend,
+        from,
+        to,
+        replyTo: cleanReplyTo,
+        subject: formattedSubject,
+        text,
+        html,
+        timeoutMs,
+      });
+
+      return {
+        sent: true,
+        status: 'sent',
+        provider: 'resend',
+        messageId,
+        from,
+        to,
+        expiresInMinutes: 0,
+        sentAt: submittedAt,
+      };
+    } catch (err) {
+      const deliveryError =
+        err instanceof EmailDeliveryError
+          ? err
+          : classifyProviderError({ message: err instanceof Error ? err.message : undefined });
+      lastError = deliveryError;
+
+      const canRetry = deliveryError.retryable && attempt <= maxRetries;
+      const safeDetail = sanitizeEmailLogMessage(
+        deliveryError.providerDetail || deliveryError.message,
+        sensitiveValues
+      );
+
+      if (canRetry) {
+        console.warn(
+          `[EmailService] Contact email retry ${attempt}/${maxRetries} from ${maskEmailForLog(cleanReplyTo)} (${deliveryError.code}): ${safeDetail}`
+        );
+        await sleep(retryDelayMs * attempt);
+        continue;
+      }
+
+      console.error(
+        `[EmailService] Contact email failed from ${maskEmailForLog(cleanReplyTo)} (code=${deliveryError.code}, status=${deliveryError.providerStatusCode ?? 'network'}): ${safeDetail}`
+      );
+      throw deliveryError;
+    }
+  }
+
+  throw (
+    lastError ??
+    new EmailDeliveryError('Unable to deliver your message right now. Please try again later.')
+  );
 }

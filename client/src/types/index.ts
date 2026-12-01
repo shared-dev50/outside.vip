@@ -639,6 +639,19 @@ export interface OrganizerOrderTicketsResponse {
   tickets: OrganizerRecoveryTicket[];
 }
 
+export interface ContactSubmissionInput {
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  website?: string;
+}
+
+export interface ContactSubmissionResult {
+  submitted: boolean;
+  message: string;
+}
+
 export interface ResendTicketsResult {
   replayed: boolean;
   scope: 'ORDER' | 'TICKET';

@@ -44,6 +44,8 @@ import {
   RefundQuotePreview,
   InitiateOrderRefundPayload,
   InitiateOrderRefundResult,
+  ContactSubmissionInput,
+  ContactSubmissionResult,
 } from '../types';
 
 export interface EventStaffMember {
@@ -1341,6 +1343,14 @@ export const api = {
       return request<CustomizeSlugResult>(`/host/events/${eventId}/slug`, {
         method: 'PATCH',
         body: JSON.stringify({ slug }),
+      });
+    },
+  },
+  contact: {
+    submit: async (data: ContactSubmissionInput): Promise<ContactSubmissionResult> => {
+      return request<ContactSubmissionResult>('/contact', {
+        method: 'POST',
+        body: JSON.stringify(data),
       });
     },
   },
