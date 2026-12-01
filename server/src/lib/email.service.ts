@@ -219,6 +219,11 @@ export interface LatePaymentRefundEmailMessage {
   sentAt: Date;
 }
 
+export interface EmailAttachment {
+  filename: string;
+  content: Buffer;
+}
+
 export interface OrderConfirmationSnapshotItem {
   tierName: string;
   quantity: number;
@@ -254,6 +259,10 @@ export interface OrderConfirmationContentSnapshot {
   organizerName: string;
   totalTickets: number;
   items: OrderConfirmationSnapshotItem[];
+  recoveryScope?: 'ORDER' | 'TICKET';
+  targetTicketId?: string;
+  targetTicketCode?: string;
+  attachPdf?: boolean;
 }
 
 export interface OrderConfirmationEmailMessage {
@@ -267,6 +276,9 @@ export interface OrderConfirmationEmailMessage {
   idempotencyKey: string;
   templateVersion: number;
   sentAt: Date;
+  recoveryScope?: 'ORDER' | 'TICKET';
+  targetTicketId?: string;
+  attachmentFilenames?: string[];
 }
 
 export interface LoginOtpEmailMessage {
@@ -662,6 +674,7 @@ async function sendSingleResendAttempt(params: {
   subject: string;
   text: string;
   html: string;
+  attachments?: EmailAttachment[];
   idempotencyKey?: string;
   timeoutMs: number;
 }): Promise<{ messageId: string }> {
@@ -702,6 +715,14 @@ async function sendSingleResendAttempt(params: {
         subject: params.subject,
         text: params.text,
         html: params.html,
+        ...(params.attachments && params.attachments.length > 0
+          ? {
+              attachments: params.attachments.map((att) => ({
+                filename: att.filename,
+                content: att.content,
+              })),
+            }
+          : {}),
       },
       requestOptions as any
     );
@@ -1691,6 +1712,88 @@ export function buildOrderTicketAccessUrl(
   return `${baseUrl}/orders/${encodeURIComponent(orderNumber)}?token=${encodeURIComponent(orderAccessToken)}`;
 }
 
+function getScopedTicketAccessSecret(): string {
+  return (
+    process.env.SESSION_SECRET?.trim() ||
+    env.SESSION_SECRET?.trim() ||
+    env.JWT_SECRET.trim()
+  );
+}
+
+export const SCOPED_TICKET_ACCESS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SCOPED_TICKET_TOKEN_RE = /^st_([0-9a-z]+)\.([A-Za-z0-9_-]{43})$/;
+
+/**
+ * Computes a bounded-lifetime deterministic HMAC bearer token scoped strictly to one
+ * (orderId, ticketId) pair without exposing the order-wide orderAccessToken or the QR ticketToken.
+ */
+export function computeScopedTicketAccessToken(params: {
+  orderId: string;
+  ticketId: string;
+  orderAccessToken: string;
+  expiresAtMs?: number;
+}): string {
+  const expiresAtMs =
+    typeof params.expiresAtMs === 'number' && Number.isFinite(params.expiresAtMs)
+      ? Math.floor(params.expiresAtMs)
+      : Date.now() + SCOPED_TICKET_ACCESS_TTL_MS;
+  const expBase36 = Math.max(0, expiresAtMs).toString(36);
+  const mac = crypto
+    .createHmac('sha256', getScopedTicketAccessSecret())
+    .update(
+      `single_ticket_access_v2:${params.orderId}:${params.ticketId}:${expBase36}:${params.orderAccessToken}`,
+      'utf8'
+    )
+    .digest('base64url');
+  return `st_${expBase36}.${mac}`;
+}
+
+export function verifyScopedTicketAccessToken(params: {
+  orderId: string;
+  ticketId: string;
+  orderAccessToken: string;
+  suppliedToken: string;
+  nowMs?: number;
+}): boolean {
+  if (
+    !params.orderId ||
+    !params.ticketId ||
+    !params.orderAccessToken ||
+    !params.suppliedToken
+  ) {
+    return false;
+  }
+  const match = SCOPED_TICKET_TOKEN_RE.exec(params.suppliedToken);
+  if (!match) {
+    return false;
+  }
+  const expiresAtMs = Number.parseInt(match[1], 36);
+  const nowMs = typeof params.nowMs === 'number' ? params.nowMs : Date.now();
+  if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= nowMs) {
+    return false;
+  }
+  const expected = computeScopedTicketAccessToken({
+    orderId: params.orderId,
+    ticketId: params.ticketId,
+    orderAccessToken: params.orderAccessToken,
+    expiresAtMs,
+  });
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(params.suppliedToken, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function buildSingleTicketAccessUrl(
+  orderNumber: string,
+  ticketId: string,
+  ticketAccessToken: string,
+  clientOrigin?: string | null
+): string {
+  const baseUrl = normalizeClientOrigin(clientOrigin);
+  return `${baseUrl}/orders/${encodeURIComponent(orderNumber)}?ticketId=${encodeURIComponent(ticketId)}&ticketAccess=${encodeURIComponent(ticketAccessToken)}`;
+}
+
 /**
  * Builds the canonical frontend password-reset URL from CLIENT_URL (or snapshotted origin).
  */
@@ -1751,8 +1854,15 @@ export function renderOrderConfirmationEmail(params: {
     .filter(Boolean);
   const venueSummary = venueParts.join(', ') || 'See event page for venue details';
 
+  const isSingleTicketRecovery = snapshot.recoveryScope === 'TICKET';
+  const cleanTicketCode = snapshot.targetTicketCode
+    ? sanitizeHeaderField(snapshot.targetTicketCode)
+    : null;
+
   const subject = sanitizeHeaderField(
-    `Your tickets for ${cleanTitle} — Order #${cleanOrderNumber}`
+    isSingleTicketRecovery && cleanTicketCode
+      ? `Your ticket #${cleanTicketCode} for ${cleanTitle} — Order #${cleanOrderNumber}`
+      : `Your tickets for ${cleanTitle} — Order #${cleanOrderNumber}`
   );
 
   const ticketLinesText: string[] = [];
@@ -1792,14 +1902,27 @@ export function renderOrderConfirmationEmail(params: {
   }
 
   const ticketPlural = snapshot.totalTickets === 1 ? 'ticket' : 'tickets';
+  const headerEyebrow = isSingleTicketRecovery
+    ? 'Outside.vip Ticket Pass'
+    : 'Outside.vip Order Confirmation';
+  const headerTitle = isSingleTicketRecovery
+    ? 'Your ticket pass'
+    : 'Your tickets are confirmed';
+  const ctaLabel = isSingleTicketRecovery ? 'View &amp; Download Ticket' : 'View &amp; Download Tickets';
+  const ticketRefTextLine =
+    isSingleTicketRecovery && cleanTicketCode ? `Ticket Reference: #${cleanTicketCode}\n` : '';
+  const introText = isSingleTicketRecovery
+    ? `Here is your requested ticket pass${cleanTicketCode ? ` (#${cleanTicketCode})` : ''} for "${cleanTitle}" on Outside.vip.`
+    : `Your order is confirmed! Thank you for purchasing ${snapshot.totalTickets} ${ticketPlural} for "${cleanTitle}" on Outside.vip.`;
 
   const text = [
     `Hi ${cleanBuyerName},`,
     '',
-    `Your order is confirmed! Thank you for purchasing ${snapshot.totalTickets} ${ticketPlural} for "${cleanTitle}" on Outside.vip.`,
+    introText,
     '',
     `ORDER SUMMARY`,
     `Order Reference: #${cleanOrderNumber}`,
+    ...(ticketRefTextLine ? [`Ticket Reference: #${cleanTicketCode}`] : []),
     `Purchase Date: ${purchaseDateFormatted}`,
     `Total Paid: ${totalFormatted}`,
     '',
@@ -1809,14 +1932,18 @@ export function renderOrderConfirmationEmail(params: {
     `Date & Time: ${eventDateRange}`,
     `Location: ${venueSummary}`,
     '',
-    `YOUR TICKETS (${snapshot.totalTickets})`,
+    `${isSingleTicketRecovery ? 'YOUR TICKET (1)' : `YOUR TICKETS (${snapshot.totalTickets})`}`,
     ...ticketLinesText,
     '',
-    `HOW TO ACCESS YOUR TICKETS`,
-    `Open your private ticket link below to view your QR passes on your phone or download printable PDF passes for entry:`,
+    `${isSingleTicketRecovery ? 'HOW TO ACCESS YOUR TICKET' : 'HOW TO ACCESS YOUR TICKETS'}`,
+    isSingleTicketRecovery
+      ? `Open your private ticket link below to view your QR pass on your phone or download your printable PDF pass for entry:`
+      : `Open your private ticket link below to view your QR passes on your phone or download printable PDF passes for entry:`,
     cleanUrl,
     '',
-    `Keep this link private — anyone with this link can view and download your passes.`,
+    isSingleTicketRecovery
+      ? `Keep this link private — anyone with this link can view and download this pass.`
+      : `Keep this link private — anyone with this link can view and download your passes.`,
     '',
     `Outside.vip`,
   ].join('\n');
@@ -1831,6 +1958,11 @@ export function renderOrderConfirmationEmail(params: {
   const escapedVenue = escapeHtml(venueSummary);
   const escapedUrl = escapeHtml(cleanUrl);
   const escapedTotalTickets = escapeHtml(String(snapshot.totalTickets));
+  const escapedTicketCode = cleanTicketCode ? escapeHtml(cleanTicketCode) : null;
+
+  const introHtml = isSingleTicketRecovery
+    ? `Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, here is your requested ticket pass${escapedTicketCode ? ` (<strong style="color: #FFFFFF;">#${escapedTicketCode}</strong>)` : ''} for <strong style="color: #FFFFFF;">${escapedTitle}</strong>.`
+    : `Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, your purchase of <strong style="color: #FFFFFF;">${escapedTotalTickets} ${ticketPlural}</strong> for <strong style="color: #FFFFFF;">${escapedTitle}</strong> is confirmed.`;
 
   const html = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
@@ -1843,10 +1975,10 @@ export function renderOrderConfirmationEmail(params: {
     <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 580px; margin: 0 auto; background: #121216; border: 1px solid #22222A; border-radius: 16px; overflow: hidden;">
       <tr>
         <td style="padding: 32px;">
-          <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; color: #FF5500; font-weight: 700; margin: 0 0 10px 0;">Outside.vip Order Confirmation</p>
-          <h1 style="font-size: 24px; font-weight: 700; margin: 0 0 12px 0; color: #FFFFFF; line-height: 1.3;">Your tickets are confirmed</h1>
+          <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; color: #FF5500; font-weight: 700; margin: 0 0 10px 0;">${headerEyebrow}</p>
+          <h1 style="font-size: 24px; font-weight: 700; margin: 0 0 12px 0; color: #FFFFFF; line-height: 1.3;">${headerTitle}</h1>
           <p style="font-size: 15px; line-height: 1.6; color: #B8B8C2; margin: 0 0 24px 0;">
-            Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, your purchase of <strong style="color: #FFFFFF;">${escapedTotalTickets} ${ticketPlural}</strong> for <strong style="color: #FFFFFF;">${escapedTitle}</strong> is confirmed.
+            ${introHtml}
           </p>
 
           <!-- Primary CTA Button -->
@@ -1855,7 +1987,7 @@ export function renderOrderConfirmationEmail(params: {
               <td align="center" bgcolor="#FF5500" style="border-radius: 10px;">
                 <a href="${escapedUrl}" target="_blank" rel="noopener noreferrer" style="font-size: 15px; font-weight: 600; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #FFFFFF; text-decoration: none; padding: 14px 32px; border-radius: 10px; border: 1px solid #FF5500; display: inline-block; mso-padding-alt: 0;">
                   <!--[if mso]><i style="letter-spacing: 32px; mso-font-width: -100%; mso-text-raise: 20pt">&nbsp;</i><![endif]-->
-                  <span style="mso-text-raise: 10pt; font-weight: 600; color: #FFFFFF;">View &amp; Download Tickets</span>
+                  <span style="mso-text-raise: 10pt; font-weight: 600; color: #FFFFFF;">${ctaLabel}</span>
                   <!--[if mso]><i style="letter-spacing: 32px; mso-font-width: -100%">&nbsp;</i><![endif]-->
                 </a>
               </td>
@@ -1935,6 +2067,7 @@ export async function sendOrderConfirmationEmail(params: {
   ticketAccessUrl: string;
   orderAccessToken: string;
   idempotencyKey: string;
+  attachments?: EmailAttachment[];
 }): Promise<EmailDeliveryResult> {
   const rendered = renderOrderConfirmationEmail({
     to: params.to,
@@ -1959,6 +2092,14 @@ export async function sendOrderConfirmationEmail(params: {
       idempotencyKey: params.idempotencyKey,
       templateVersion: params.snapshot.templateVersion,
       sentAt,
+      ...(params.snapshot.recoveryScope ? { recoveryScope: params.snapshot.recoveryScope } : {}),
+      ...(params.snapshot.targetTicketId ? { targetTicketId: params.snapshot.targetTicketId } : {}),
+      ...(params.attachments?.length
+        ? {
+            attachmentFilenames: params.attachments.map((a) => a.filename),
+            attachments: params.attachments,
+          }
+        : {}),
     };
     recordCapturedEmail(sentOrderConfirmationEmails, message);
     return {
@@ -2000,6 +2141,7 @@ export async function sendOrderConfirmationEmail(params: {
       subject: rendered.subject,
       text: rendered.text,
       html: rendered.html,
+      attachments: params.attachments,
       idempotencyKey: params.idempotencyKey,
       timeoutMs,
     });

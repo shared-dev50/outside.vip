@@ -346,7 +346,8 @@ async function generateQrBuffer(token: string): Promise<Buffer> {
 
 export async function generateTicketsPdf(
   order: TicketPdfOrder,
-  specificTicketId?: string
+  specificTicketId?: string,
+  options?: { skipCoverImageFetch?: boolean }
 ): Promise<Buffer> {
   if (order.event?.status === 'CANCELLED') {
     throw new BadRequestError(
@@ -362,7 +363,9 @@ export async function generateTicketsPdf(
   }
 
   // Pre-fetch cover image buffer once for all pages
-  const coverImageBuffer = await fetchImageBuffer(order.event.coverImageUrl);
+  const coverImageBuffer = options?.skipCoverImageFetch
+    ? null
+    : await fetchImageBuffer(order.event.coverImageUrl);
 
   return new Promise(async (resolve, reject) => {
     try {

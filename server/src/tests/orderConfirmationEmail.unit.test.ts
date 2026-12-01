@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   buildOrderTicketAccessUrl,
+  buildSingleTicketAccessUrl,
+  computeScopedTicketAccessToken,
   DEFAULT_EMAIL_TIMEOUT_MS,
   EmailDeliveryError,
   normalizeClientOrigin,
@@ -11,8 +13,10 @@ import {
   resetSentOrderConfirmationEmails,
   resolveEmailFrom,
   sanitizeEmailLogMessage,
+  SCOPED_TICKET_ACCESS_TTL_MS,
   sendOrderConfirmationEmail,
   setEmailServiceTestOptions,
+  verifyScopedTicketAccessToken,
 } from '../lib/email.service.js';
 import {
   buildOrderConfirmationDedupeKey,
@@ -641,6 +645,136 @@ describe('P1-01 Buyer Ticket Confirmation Email — Unit Tests', () => {
       const cls = classifyOutboxFailure(err);
       expect(cls.disposition).toBe('PERMANENT');
       expect(cls.code).toBe('EMAIL_DELIVERY_REJECTED');
+    });
+  });
+
+  describe('5. Scoped Single-Ticket HMAC Access Token Isolation', () => {
+    it('binds token strictly to exact orderId, ticketId, orderAccessToken, and expiry and rejects cross-ticket/tampered/expired tokens', () => {
+      const nowMs = 1_760_000_000_000;
+      const expiresAtMs = nowMs + SCOPED_TICKET_ACCESS_TTL_MS;
+      const tokenForA = computeScopedTicketAccessToken({
+        orderId: 'ord-1',
+        ticketId: 'tkt-a',
+        orderAccessToken: 'oat_secret_order_1',
+        expiresAtMs,
+      });
+
+      expect(tokenForA).toMatch(/^st_[0-9a-z]+\.[A-Za-z0-9_-]{43}$/);
+
+      // Valid match succeeds before expiry
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: 'ord-1',
+          ticketId: 'tkt-a',
+          orderAccessToken: 'oat_secret_order_1',
+          suppliedToken: tokenForA,
+          nowMs: nowMs + 1000,
+        })
+      ).toBe(true);
+
+      // Cannot authorize sibling ticket in same order
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: 'ord-1',
+          ticketId: 'tkt-b',
+          orderAccessToken: 'oat_secret_order_1',
+          suppliedToken: tokenForA,
+          nowMs: nowMs + 1000,
+        })
+      ).toBe(false);
+
+      // Cannot authorize different orderId or mismatched orderAccessToken
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: 'ord-2',
+          ticketId: 'tkt-a',
+          orderAccessToken: 'oat_secret_order_1',
+          suppliedToken: tokenForA,
+          nowMs: nowMs + 1000,
+        })
+      ).toBe(false);
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: 'ord-1',
+          ticketId: 'tkt-a',
+          orderAccessToken: 'oat_other_order',
+          suppliedToken: tokenForA,
+          nowMs: nowMs + 1000,
+        })
+      ).toBe(false);
+
+      // Tampering with signature or expiry fails verification
+      const [prefixPart, sigPart] = tokenForA.split('.');
+      const tamperedSig =
+        prefixPart + '.' + (sigPart[0] === 'A' ? 'B' : 'A') + sigPart.slice(1);
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: 'ord-1',
+          ticketId: 'tkt-a',
+          orderAccessToken: 'oat_secret_order_1',
+          suppliedToken: tamperedSig,
+          nowMs: nowMs + 1000,
+        })
+      ).toBe(false);
+
+      const tamperedExp = `st_${(expiresAtMs + 60_000).toString(36)}.${sigPart}`;
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: 'ord-1',
+          ticketId: 'tkt-a',
+          orderAccessToken: 'oat_secret_order_1',
+          suppliedToken: tamperedExp,
+          nowMs: nowMs + 1000,
+        })
+      ).toBe(false);
+
+      // Expired token is rejected even when cryptographic signature matches
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: 'ord-1',
+          ticketId: 'tkt-a',
+          orderAccessToken: 'oat_secret_order_1',
+          suppliedToken: tokenForA,
+          nowMs: expiresAtMs,
+        })
+      ).toBe(false);
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: 'ord-1',
+          ticketId: 'tkt-a',
+          orderAccessToken: 'oat_secret_order_1',
+          suppliedToken: tokenForA,
+          nowMs: expiresAtMs + 5000,
+        })
+      ).toBe(false);
+
+      // Malformed / legacy untimed / empty inputs are rejected
+      for (const badToken of ['', 'invalid', 'st_onlyonepart', 'st_0.short', 'oat_secret_order_1']) {
+        expect(
+          verifyScopedTicketAccessToken({
+            orderId: 'ord-1',
+            ticketId: 'tkt-a',
+            orderAccessToken: 'oat_secret_order_1',
+            suppliedToken: badToken,
+            nowMs,
+          })
+        ).toBe(false);
+      }
+      expect(
+        verifyScopedTicketAccessToken({
+          orderId: '',
+          ticketId: 'tkt-a',
+          orderAccessToken: 'oat_secret_order_1',
+          suppliedToken: tokenForA,
+          nowMs,
+        })
+      ).toBe(false);
+
+      const url = buildSingleTicketAccessUrl('OUT-2026-48291', 'tkt-a', tokenForA, 'https://out-side.vip');
+      expect(url).not.toContain('oat_secret_order_1');
+      expect(url).toContain('/orders/OUT-2026-48291?');
+      expect(url).toContain('ticketId=tkt-a');
+      expect(url).toContain(`ticketAccess=${encodeURIComponent(tokenForA)}`);
     });
   });
 });

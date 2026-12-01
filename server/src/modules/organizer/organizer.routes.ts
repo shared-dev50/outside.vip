@@ -31,6 +31,9 @@ import {
   getOrganizerWorkspace,
   upsertOrganizerWorkspace,
   getOrganizerOrders,
+  handleGetOrganizerOrderTickets,
+  handleResendOrganizerOrderTickets,
+  handleResendOrganizerSingleTicket,
 } from './organizer.controller.js';
 import {
   handleGetOrderRefunds,
@@ -78,6 +81,12 @@ organizerRouter.post(
 
 organizerRouter.get('/dashboard', getDashboardStats);
 organizerRouter.get('/orders', getOrganizerOrders);
+organizerRouter.get('/orders/:orderId/tickets', handleGetOrganizerOrderTickets);
+organizerRouter.post('/orders/:orderId/tickets/resend', handleResendOrganizerOrderTickets);
+organizerRouter.post(
+  '/orders/:orderId/tickets/:ticketId/resend',
+  handleResendOrganizerSingleTicket
+);
 organizerRouter.get(
   '/orders/:orderId/refunds',
   requireRole(Role.ORGANIZER, Role.ADMIN),

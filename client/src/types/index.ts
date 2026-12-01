@@ -605,6 +605,54 @@ export interface OrderRefundSummary {
   refunds: OrderRefundHistoryItem[];
 }
 
+export interface OrganizerRecoveryTicket {
+  id: string;
+  ticketCode: string;
+  ticketTierId: string;
+  tierName: string;
+  status: TicketStatus;
+  attendeeName: string;
+  attendeeEmail: string;
+  checkedInAt: string | null;
+  refundedAt: string | null;
+  cancelledAt: string | null;
+  admissionEligible: boolean;
+  resendEligible: boolean;
+  resendIneligibleReason: string | null;
+  qrToken: string | null;
+}
+
+export interface OrganizerOrderTicketsResponse {
+  order: {
+    id: string;
+    orderNumber: string;
+    status: OrderStatus;
+    customerName: string;
+    customerEmail: string;
+    currency: string;
+    eventId: string;
+    eventTitle: string;
+    eventStatus: Event['status'];
+  };
+  canManageRecovery: boolean;
+  eligibleTicketsCount: number;
+  tickets: OrganizerRecoveryTicket[];
+}
+
+export interface ResendTicketsResult {
+  replayed: boolean;
+  scope: 'ORDER' | 'TICKET';
+  orderId: string;
+  orderNumber: string;
+  recipientEmail: string;
+  resentTicketCount: number;
+  ticketIds: string[];
+  outboxId: string;
+  status: 'SENT';
+  providerMessageId: string | null;
+  sentAt: string | null;
+}
+
 export interface RefundQuotePreview {
   orderId: string;
   orderNumber: string;

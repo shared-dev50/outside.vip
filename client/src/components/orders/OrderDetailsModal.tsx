@@ -1,16 +1,20 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import QRCode from 'qrcode';
 import {
   AlertCircle,
   Calendar,
   CheckCircle2,
   Clock,
+  Download,
   Info,
   Loader2,
   Mail,
   Phone,
+  QrCode,
   RefreshCw,
   RotateCcw,
+  Send,
   Ticket as TicketIcon,
   User as UserIcon,
   X,
@@ -20,8 +24,53 @@ import {
   OrderRefundStatus,
   OrderStatus,
   OrganizerOrderItem,
+  OrganizerRecoveryTicket,
+  RefundSummaryTicket,
   TicketStatus,
 } from '../../types';
+
+const TicketQrPreview: React.FC<{ token: string; size?: number }> = ({ token, size = 96 }) => {
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!token) return;
+    QRCode.toDataURL(token, {
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      width: size * 2,
+      color: {
+        dark: '#111827',
+        light: '#FFFFFF',
+      },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, size]);
+
+  if (!qrDataUrl) {
+    return (
+      <div className="w-24 h-24 rounded-lg bg-stone-100 border border-stone-200 flex items-center justify-center text-[10px] font-mono text-stone-400">
+        Loading QR...
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={qrDataUrl}
+      alt="Ticket QR code"
+      className="w-24 h-24 rounded-lg bg-white border border-stone-200 p-1"
+    />
+  );
+};
 
 interface OrderDetailsModalProps {
   order: OrganizerOrderItem;
@@ -101,6 +150,26 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 }) => {
   const canManageRefunds = Boolean(order.canManageRefunds);
 
+  const [isResendingAll, setIsResendingAll] = useState(false);
+  const [resendingTicketId, setResendingTicketId] = useState<string | null>(null);
+  const [downloadingTicketId, setDownloadingTicketId] = useState<string | null>(null);
+  const [expandedQrTicketId, setExpandedQrTicketId] = useState<string | null>(null);
+  const [recoveryFeedback, setRecoveryFeedback] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  const {
+    data: recoveryTicketsData,
+    isLoading: isLoadingRecoveryTickets,
+    error: recoveryTicketsError,
+    refetch: refetchRecoveryTickets,
+  } = useQuery({
+    queryKey: ['order-recovery-tickets', order.id],
+    queryFn: () => api.organizer.getOrderTickets(order.id),
+    retry: false,
+  });
+
   const {
     data: refundSummary,
     isLoading: isLoadingRefundSummary,
@@ -112,6 +181,72 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     enabled: canManageRefunds,
     retry: false,
   });
+
+  const createRequestKey = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+  const handleResendAllTickets = async () => {
+    setRecoveryFeedback(null);
+    setIsResendingAll(true);
+    try {
+      const res = await api.organizer.resendOrderTickets(order.id, createRequestKey());
+      setRecoveryFeedback({
+        type: 'success',
+        message: `Sent ${res.resentTicketCount} ${res.resentTicketCount === 1 ? 'ticket' : 'tickets'} to ${res.recipientEmail}.`,
+      });
+    } catch (err: any) {
+      setRecoveryFeedback({
+        type: 'error',
+        message: err?.message || 'Failed to resend tickets. Please try again.',
+      });
+    } finally {
+      setIsResendingAll(false);
+    }
+  };
+
+  const handleResendSingleTicket = async (ticket: OrganizerRecoveryTicket) => {
+    setRecoveryFeedback(null);
+    setResendingTicketId(ticket.id);
+    try {
+      const res = await api.organizer.resendSingleTicket(order.id, ticket.id, createRequestKey());
+      setRecoveryFeedback({
+        type: 'success',
+        message: `Sent ticket #${ticket.ticketCode} to ${res.recipientEmail}.`,
+      });
+    } catch (err: any) {
+      setRecoveryFeedback({
+        type: 'error',
+        message: err?.message || `Failed to resend ticket #${ticket.ticketCode}. Please try again.`,
+      });
+    } finally {
+      setResendingTicketId(null);
+    }
+  };
+
+  const handleDownloadTicketPdf = async (ticket: OrganizerRecoveryTicket) => {
+    setRecoveryFeedback(null);
+    setDownloadingTicketId(ticket.id);
+    try {
+      await api.orders.downloadTicketsPdf(order.orderNumber, null, ticket.id);
+    } catch (err: any) {
+      setRecoveryFeedback({
+        type: 'error',
+        message: err?.message || `Failed to download PDF for ticket #${ticket.ticketCode}.`,
+      });
+    } finally {
+      setDownloadingTicketId(null);
+    }
+  };
+
+  const refundTicketById = useMemo(() => {
+    const map = new Map<string, RefundSummaryTicket>();
+    for (const t of refundSummary?.tickets || []) {
+      map.set(t.id, t);
+    }
+    return map;
+  }, [refundSummary]);
 
   const effectiveStatus = refundSummary?.order.status ?? order.status;
   const currency = (refundSummary?.order.currency ?? order.currency ?? 'USD').toUpperCase();
@@ -335,12 +470,86 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 
           {/* Tickets Section */}
           <section aria-label="Order tickets" className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-mono uppercase tracking-wider font-semibold text-stone-500 flex items-center gap-1.5">
-                <TicketIcon className="w-3.5 h-3.5" />
-                Tickets ({refundSummary ? refundSummary.tickets.length : order.ticketsCount})
-              </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="space-y-0.5">
+                <h3 className="text-xs font-mono uppercase tracking-wider font-semibold text-stone-500 flex items-center gap-1.5">
+                  <TicketIcon className="w-3.5 h-3.5" />
+                  Tickets ({recoveryTicketsData ? recoveryTicketsData.tickets.length : refundSummary ? refundSummary.tickets.length : order.ticketsCount})
+                </h3>
+                <p className="text-[11px] text-stone-500">
+                  Recipient email:{' '}
+                  <strong className="font-medium text-stone-800 break-all">
+                    {recoveryTicketsData?.order.customerEmail || order.customerEmail}
+                  </strong>
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleResendAllTickets}
+                disabled={
+                  isLoadingRecoveryTickets ||
+                  isResendingAll ||
+                  resendingTicketId !== null ||
+                  (recoveryTicketsData ? recoveryTicketsData.eligibleTicketsCount === 0 : true)
+                }
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-black text-white text-xs font-semibold transition-colors disabled:opacity-50 disabled:pointer-events-none shrink-0"
+              >
+                {isResendingAll ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>{isResendingAll ? 'Resending...' : 'Resend all tickets'}</span>
+              </button>
             </div>
+
+            {recoveryFeedback && (
+              <div
+                role={recoveryFeedback.type === 'error' ? 'alert' : 'status'}
+                className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+                  recoveryFeedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-800'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {recoveryFeedback.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  )}
+                  <span>{recoveryFeedback.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRecoveryFeedback(null)}
+                  className="p-1 rounded hover:bg-black/5 shrink-0"
+                  aria-label="Dismiss notification"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {recoveryTicketsError && (
+              <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    {(recoveryTicketsError as any)?.message ||
+                      'Unable to load ticket details for this order.'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => refetchRecoveryTickets()}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 font-semibold text-rose-700 hover:bg-rose-100 shrink-0 transition-colors"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
 
             {canManageRefunds && refundSummaryError && (
               <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
@@ -348,7 +557,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
                     {(refundSummaryError as any)?.message ||
-                      'Unable to load ticket and refund details.'}
+                      'Unable to load refund summary details.'}
                   </span>
                 </div>
                 <button
@@ -361,7 +570,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </div>
             )}
 
-            {(!canManageRefunds || refundSummaryError) && order.items.length > 0 && (
+            {(recoveryTicketsError || (canManageRefunds && refundSummaryError)) &&
+              order.items.length > 0 && (
               <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl overflow-hidden">
                 {order.items.map((item) => (
                   <div
@@ -382,92 +592,156 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </div>
             )}
 
-            {canManageRefunds && isLoadingRefundSummary && (
+            {isLoadingRecoveryTickets && (
               <div className="flex items-center justify-center py-8 text-stone-500 gap-2 text-xs border border-stone-200 rounded-xl bg-stone-50/50">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Loading ticket details and refund history...
+                Loading tickets and recovery actions...
               </div>
             )}
 
-            {canManageRefunds && refundSummary && (
+            {recoveryTicketsData && (
               <>
-                {refundSummary.tickets.length === 0 ? (
+                {recoveryTicketsData.tickets.length === 0 ? (
                   <div className="p-4 rounded-xl border border-dashed border-stone-200 text-xs text-stone-500 text-center">
                     No issued tickets exist on this order yet.
                   </div>
                 ) : (
                   <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl overflow-hidden">
-                    {refundSummary.tickets.map((ticket) => {
+                    {recoveryTicketsData.tickets.map((ticket) => {
                       const badge = ticketStatusMeta(ticket.status);
-                      const isEligible = canOverrideCheckedIn
-                        ? ticket.refundEligibleForAdmin
-                        : ticket.refundEligibleForOrganizer;
-                      const feeTotal =
-                        ticket.allocatedPlatformFeeInCents +
-                        ticket.allocatedServiceFeeInCents +
-                        ticket.allocatedProcessingFeeInCents;
+                      const refundTicket = refundTicketById.get(ticket.id);
+                      const isEligibleRefund = refundTicket
+                        ? canOverrideCheckedIn
+                          ? refundTicket.refundEligibleForAdmin
+                          : refundTicket.refundEligibleForOrganizer
+                        : false;
+                      const feeTotal = refundTicket
+                        ? refundTicket.allocatedPlatformFeeInCents +
+                          refundTicket.allocatedServiceFeeInCents +
+                          refundTicket.allocatedProcessingFeeInCents
+                        : 0;
+                      const isResendingThis = resendingTicketId === ticket.id;
+                      const isDownloadingThis = downloadingTicketId === ticket.id;
+                      const isQrExpanded = expandedQrTicketId === ticket.id;
 
                       return (
-                        <div
-                          key={ticket.id}
-                          className="px-4 py-3.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-stone-900">{ticket.tierName}</span>
-                              <span className="font-mono text-[11px] text-stone-500">
-                                #{ticket.ticketCode}
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${badge.className}`}
-                              >
-                                {badge.label}
-                              </span>
-                              {isEligible && (
-                                <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200 text-[11px] font-medium">
-                                  Eligible for Refund
+                        <div key={ticket.id} className="px-4 py-3.5 bg-white space-y-3 text-xs">
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold text-stone-900">{ticket.tierName}</span>
+                                <span className="font-mono text-[11px] text-stone-500">
+                                  #{ticket.ticketCode}
                                 </span>
-                              )}
-                            </div>
-
-                            {(ticket.attendeeName || ticket.attendeeEmail) && (
-                              <div className="text-stone-500">
-                                {ticket.attendeeName || order.customerName}
-                                {ticket.attendeeEmail ? ` (${ticket.attendeeEmail})` : ''}
+                                <span
+                                  className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                {isEligibleRefund && (
+                                  <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200 text-[11px] font-medium">
+                                    Eligible for Refund
+                                  </span>
+                                )}
                               </div>
-                            )}
 
-                            <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-3">
-                              <span>
-                                Check-in:{' '}
-                                <strong className="font-medium text-stone-700">
-                                  {ticket.checkedInAt
-                                    ? `Checked in (${new Date(ticket.checkedInAt).toLocaleString()})`
-                                    : 'Not checked in'}
-                                </strong>
-                              </span>
-                              {ticket.refundedAt && (
-                                <span className="text-rose-700">
-                                  Refunded {new Date(ticket.refundedAt).toLocaleString()}
+                              <div className="text-stone-600">
+                                Holder:{' '}
+                                <span className="font-medium text-stone-800">
+                                  {ticket.attendeeName || order.customerName}
                                 </span>
-                              )}
-                              {!isFreeOrder && (
+                              </div>
+
+                              <div className="text-[11px] text-stone-500 flex flex-wrap items-center gap-3">
                                 <span>
-                                  Allocation: {formatCentsExact(ticket.allocatedGrossInCents, currency)} +{' '}
-                                  {formatCentsExact(feeTotal, currency)} fees
+                                  Check-in:{' '}
+                                  <strong className="font-medium text-stone-700">
+                                    {ticket.checkedInAt
+                                      ? `Checked in (${new Date(ticket.checkedInAt).toLocaleString()})`
+                                      : 'Not checked in'}
+                                  </strong>
                                 </span>
+                                {ticket.refundedAt && (
+                                  <span className="text-rose-700">
+                                    Refunded {new Date(ticket.refundedAt).toLocaleString()}
+                                  </span>
+                                )}
+                                {canManageRefunds && refundTicket && !isFreeOrder && (
+                                  <span>
+                                    Allocation:{' '}
+                                    {formatCentsExact(refundTicket.allocatedGrossInCents, currency)} +{' '}
+                                    {formatCentsExact(feeTotal, currency)} fees
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {ticket.admissionEligible && ticket.qrToken && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedQrTicketId(isQrExpanded ? null : ticket.id)
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-semibold transition-colors"
+                                  >
+                                    <QrCode className="w-3.5 h-3.5" />
+                                    <span>{isQrExpanded ? 'Hide QR' : 'View QR'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadTicketPdf(ticket)}
+                                    disabled={isDownloadingThis}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                                  >
+                                    {isDownloadingThis ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Download className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>PDF</span>
+                                  </button>
+                                </>
                               )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleResendSingleTicket(ticket)}
+                                disabled={
+                                  !ticket.resendEligible ||
+                                  isResendingAll ||
+                                  resendingTicketId !== null
+                                }
+                                title={ticket.resendIneligibleReason || undefined}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-300 bg-stone-50 hover:bg-stone-100 text-stone-900 text-[11px] font-semibold transition-colors disabled:opacity-45 disabled:pointer-events-none"
+                              >
+                                {isResendingThis ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Send className="w-3.5 h-3.5" />
+                                )}
+                                <span>{isResendingThis ? 'Sending...' : 'Resend this ticket'}</span>
+                              </button>
                             </div>
                           </div>
 
-                          <div className="text-left sm:text-right shrink-0">
-                            <div className="font-mono font-semibold text-stone-900">
-                              {isFreeOrder
-                                ? 'FREE'
-                                : formatCentsExact(ticket.allocatedBuyerTotalInCents, currency)}
+                          {isQrExpanded && ticket.admissionEligible && ticket.qrToken && (
+                            <div className="pt-3 border-t border-stone-100 flex flex-col sm:flex-row items-start sm:items-center gap-3 bg-stone-50/70 rounded-lg p-3">
+                              <TicketQrPreview token={ticket.qrToken} size={96} />
+                              <div className="space-y-1 text-[11px]">
+                                <div className="font-semibold text-stone-800">
+                                  Existing Admission QR Pass
+                                </div>
+                                <div className="font-mono text-stone-600 break-all">
+                                  {ticket.qrToken}
+                                </div>
+                                <div className="text-stone-500">
+                                  Same active QR token used at door check-in — unchanged on resend.
+                                </div>
+                              </div>
                             </div>
-                            <div className="text-[11px] text-stone-400">Buyer allocation</div>
-                          </div>
+                          )}
                         </div>
                       );
                     })}

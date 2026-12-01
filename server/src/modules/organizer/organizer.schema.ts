@@ -435,3 +435,12 @@ export const manualSoldOutBodySchema = z.object({
 
 export type ManualSoldOutBodyInput = z.infer<typeof manualSoldOutBodySchema>;
 
+export const organizerOrderParamsSchema = z.object({
+  orderId: z.string().trim().min(1, 'Order ID is required').max(128, 'Order ID is invalid'),
+});
+
+export const organizerOrderTicketParamsSchema = z.object({
+  orderId: z.string().trim().min(1, 'Order ID is required').max(128, 'Order ID is invalid'),
+  ticketId: z.string().trim().min(1, 'Ticket ID is required').max(128, 'Ticket ID is invalid'),
+});
+

@@ -39,6 +39,8 @@ import {
   HostAssignedEventItem,
   HostPromotionalAnalytics,
   OrderRefundSummary,
+  OrganizerOrderTicketsResponse,
+  ResendTicketsResult,
   RefundQuotePreview,
   InitiateOrderRefundPayload,
   InitiateOrderRefundResult,
@@ -535,6 +537,28 @@ export const api = {
       }),
     getWaitlist: (eventId: string) =>
       request<OrganizerWaitlistResponse>(`/organizer/events/${eventId}/waitlist`),
+    getOrderTickets: (orderId: string) =>
+      request<OrganizerOrderTicketsResponse>(
+        `/organizer/orders/${encodeURIComponent(orderId)}/tickets`
+      ),
+    resendOrderTickets: (orderId: string, idempotencyKey?: string) =>
+      request<ResendTicketsResult>(
+        `/organizer/orders/${encodeURIComponent(orderId)}/tickets/resend`,
+        {
+          method: 'POST',
+          headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+          body: JSON.stringify({}),
+        }
+      ),
+    resendSingleTicket: (orderId: string, ticketId: string, idempotencyKey?: string) =>
+      request<ResendTicketsResult>(
+        `/organizer/orders/${encodeURIComponent(orderId)}/tickets/${encodeURIComponent(ticketId)}/resend`,
+        {
+          method: 'POST',
+          headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+          body: JSON.stringify({}),
+        }
+      ),
     getOrderRefunds: (orderId: string) =>
       request<OrderRefundSummary>(`/organizer/orders/${encodeURIComponent(orderId)}/refunds`),
     previewOrderRefund: (
@@ -840,8 +864,16 @@ export const api = {
       }),
   },
   orders: {
-    getByOrderNumber: (orderNumber: string, token?: string | null) => {
-      const query = token ? `?token=${encodeURIComponent(token)}` : '';
+    getByOrderNumber: (
+      orderNumber: string,
+      token?: string | null,
+      scoped?: { ticketId?: string | null; ticketAccess?: string | null }
+    ) => {
+      const params = new URLSearchParams();
+      if (token) params.set('token', token);
+      if (scoped?.ticketId) params.set('ticketId', scoped.ticketId);
+      if (scoped?.ticketAccess) params.set('ticketAccess', scoped.ticketAccess);
+      const query = params.toString() ? `?${params.toString()}` : '';
       return request<{ order: Order }>(`/orders/${orderNumber}${query}`);
     },
     getPdfDownloadUrl: (orderNumber: string, token?: string | null, ticketId?: string) => {
@@ -851,15 +883,24 @@ export const api = {
       const qs = params.toString() ? `?${params.toString()}` : '';
       return buildApiUrl(`/orders/${orderNumber}/tickets/pdf${qs}`);
     },
-    downloadTicketsPdf: async (orderNumber: string, token?: string | null, ticketId?: string): Promise<void> => {
+    downloadTicketsPdf: async (
+      orderNumber: string,
+      token?: string | null,
+      ticketId?: string,
+      ticketAccess?: string | null
+    ): Promise<void> => {
       const params = new URLSearchParams();
       if (token) params.set('token', token);
       if (ticketId) params.set('ticketId', ticketId);
+      if (ticketAccess) params.set('ticketAccess', ticketAccess);
       const qs = params.toString() ? `?${params.toString()}` : '';
 
       const headers: HeadersInit = {};
       if (token) {
         headers['x-order-token'] = token;
+      }
+      if (ticketAccess) {
+        headers['x-ticket-access-token'] = ticketAccess;
       }
 
       const res = await fetch(buildApiUrl(`/orders/${orderNumber}/tickets/pdf${qs}`), {

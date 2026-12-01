@@ -3,6 +3,8 @@ import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../../db/prisma.js';
 import { stripe } from '../../lib/stripe.js';
 import { fulfillPaidOrder, cancelOrderFromPaymentIntent } from '../webhooks/webhook.service.js';
+import { verifyScopedTicketAccessToken } from '../../lib/email.service.js';
+import { resolveEventAuthorization } from '../eventTeam/eventTeam.permissions.js';
 import { NotFoundError, ForbiddenError, UnauthorizedError, BadRequestError } from '../../utils/errors.js';
 import { redactLogString } from '../../utils/logRedaction.js';
 import {
@@ -118,8 +120,26 @@ async function fetchAndAuthorizeOrder(req: Request, orderNumber: string) {
   const rawHeaderToken =
     typeof req.headers['x-order-token'] === 'string' ? req.headers['x-order-token'] : undefined;
   const providedToken = rawQueryToken || rawHeaderToken;
+  const rawTicketAccess =
+    typeof req.query.ticketAccess === 'string'
+      ? req.query.ticketAccess
+      : typeof req.headers['x-ticket-access-token'] === 'string'
+        ? req.headers['x-ticket-access-token']
+        : undefined;
+  const paramTicketId = typeof req.params.ticketId === 'string' ? req.params.ticketId : undefined;
+  const queryTicketId = typeof req.query.ticketId === 'string' ? req.query.ticketId : undefined;
+  if (req.query.ticketId !== undefined && typeof req.query.ticketId !== 'string') {
+    throw new BadRequestError('Invalid ticketId query parameter');
+  }
+  if (paramTicketId && queryTicketId && paramTicketId !== queryTicketId) {
+    throw new ForbiddenError('Conflicting ticket identifier parameters.');
+  }
+  const requestedTicketId = paramTicketId || queryTicketId;
   const hasSuppliedTokenInput =
-    req.query.token !== undefined || req.headers['x-order-token'] !== undefined;
+    req.query.token !== undefined ||
+    req.headers['x-order-token'] !== undefined ||
+    req.query.ticketAccess !== undefined ||
+    req.headers['x-ticket-access-token'] !== undefined;
 
   let order = await prisma.order.findUnique({
     where: { orderNumber },
@@ -134,7 +154,8 @@ async function fetchAndAuthorizeOrder(req: Request, orderNumber: string) {
   // 1. Valid order access token provided in query or header (guest checkout link)
   // 2. OR authenticated user who owns the order
   // 3. OR admin user
-  // 4. OR organizer of the event
+  // 4. OR organizer of the event / delegated Event Admin with canViewOrders
+  // 5. OR scoped single-ticket recovery bearer credential bound strictly to (orderId, ticketId)
   const hasValidAccessToken = (() => {
     if (
       typeof order.orderAccessToken !== 'string' ||
@@ -158,7 +179,41 @@ async function fetchAndAuthorizeOrder(req: Request, orderNumber: string) {
   const isOrganizer =
     Boolean(req.user?.userId) && order.event?.organizerId === req.user?.userId;
 
-  if (!hasValidAccessToken && !isOwner && !isAdmin && !isOrganizer) {
+  let isTeamOrderViewer = false;
+  if (!hasValidAccessToken && !isOwner && !isAdmin && !isOrganizer && req.user && order.event?.id) {
+    try {
+      await resolveEventAuthorization(order.event.id, req.user, 'canViewOrders');
+      isTeamOrderViewer = true;
+    } catch {
+      isTeamOrderViewer = false;
+    }
+  }
+
+  const hasValidScopedTicketAccess = Boolean(
+    !hasValidAccessToken &&
+      typeof order.orderAccessToken === 'string' &&
+      order.orderAccessToken.length > 0 &&
+      typeof rawTicketAccess === 'string' &&
+      rawTicketAccess.length > 0 &&
+      typeof requestedTicketId === 'string' &&
+      requestedTicketId.length > 0 &&
+      order.tickets.some((t) => t.id === requestedTicketId) &&
+      verifyScopedTicketAccessToken({
+        orderId: order.id,
+        ticketId: requestedTicketId,
+        orderAccessToken: order.orderAccessToken,
+        suppliedToken: rawTicketAccess,
+      })
+  );
+
+  if (
+    !hasValidAccessToken &&
+    !isOwner &&
+    !isAdmin &&
+    !isOrganizer &&
+    !isTeamOrderViewer &&
+    !hasValidScopedTicketAccess
+  ) {
     if (!hasSuppliedTokenInput && !req.user) {
       throw new UnauthorizedError('Order access token or authentication required to access this order');
     }
@@ -195,7 +250,12 @@ async function fetchAndAuthorizeOrder(req: Request, orderNumber: string) {
     }
   }
 
-  return order;
+  const scopedTicketId =
+    !hasValidAccessToken && !isOwner && !isAdmin && !isOrganizer && !isTeamOrderViewer && hasValidScopedTicketAccess
+      ? requestedTicketId!
+      : null;
+
+  return { order, scopedTicketId };
 }
 
 export async function getOrderByOrderNumber(
@@ -205,7 +265,23 @@ export async function getOrderByOrderNumber(
 ): Promise<void> {
   try {
     const { orderNumber } = req.params;
-    const order = await fetchAndAuthorizeOrder(req, orderNumber);
+    const { order, scopedTicketId } = await fetchAndAuthorizeOrder(req, orderNumber);
+
+    const visibleTickets = scopedTicketId
+      ? (order.tickets || []).filter((t) => t.id === scopedTicketId)
+      : order.tickets || [];
+
+    const visibleItems = scopedTicketId
+      ? visibleTickets.map((t) => ({
+          id: `scoped_${t.id}`,
+          orderId: order.id,
+          ticketTierId: t.ticketTier?.id || '',
+          quantity: 1,
+          unitPriceInCents: t.ticketTier?.priceInCents ?? 0,
+          subtotalInCents: t.ticketTier?.priceInCents ?? 0,
+          ticketTier: t.ticketTier,
+        }))
+      : order.items;
 
     res.json({
       success: true,
@@ -219,15 +295,17 @@ export async function getOrderByOrderNumber(
           customerPhone: order.customerPhone,
           marketingConsent: order.marketingConsent,
           marketingConsentAt: order.marketingConsentAt,
-          totalInCents: order.totalInCents,
+          totalInCents: scopedTicketId
+            ? visibleItems[0]?.subtotalInCents ?? 0
+            : order.totalInCents,
           currency: order.currency,
-          platformFeeInCents: order.platformFeeInCents,
-          organizerNetInCents: order.organizerNetInCents,
+          platformFeeInCents: scopedTicketId ? null : order.platformFeeInCents,
+          organizerNetInCents: scopedTicketId ? null : order.organizerNetInCents,
           createdAt: order.createdAt,
           expiresAt: order.expiresAt,
           event: order.event,
-          items: order.items,
-          tickets: (order.tickets || []).map((t) => {
+          items: visibleItems,
+          tickets: visibleTickets.map((t) => {
             const admissionEligible =
               order.status === 'COMPLETED' &&
               order.event?.status !== 'CANCELLED' &&
@@ -256,7 +334,15 @@ export async function downloadOrderTicketsPdf(
 ): Promise<void> {
   try {
     const { orderNumber } = req.params;
-    const specificTicketId = (req.query.ticketId as string | undefined) || (req.params.ticketId as string | undefined);
+    if (req.query.ticketId !== undefined && typeof req.query.ticketId !== 'string') {
+      throw new BadRequestError('Invalid ticketId query parameter');
+    }
+    const paramTicketId = typeof req.params.ticketId === 'string' ? req.params.ticketId : undefined;
+    const queryTicketId = typeof req.query.ticketId === 'string' ? req.query.ticketId : undefined;
+    if (paramTicketId && queryTicketId && paramTicketId !== queryTicketId) {
+      throw new ForbiddenError('Conflicting ticket identifier parameters.');
+    }
+    const specificTicketId = paramTicketId || queryTicketId;
     const authenticatedUserId = req.user?.userId;
     const ipHash = hashRateLimitIdentifier(extractClientIpForRateLimit(req));
 
@@ -286,7 +372,11 @@ export async function downloadOrderTicketsPdf(
       });
     }
 
-    const order = await fetchAndAuthorizeOrder(req, orderNumber);
+    const { order, scopedTicketId } = await fetchAndAuthorizeOrder(req, orderNumber);
+
+    if (scopedTicketId && specificTicketId !== scopedTicketId) {
+      throw new ForbiddenError('Access is restricted to the authorized ticket pass only.');
+    }
 
     if (order.status !== 'COMPLETED') {
       throw new BadRequestError(
