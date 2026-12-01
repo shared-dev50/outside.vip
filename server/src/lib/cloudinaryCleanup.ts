@@ -93,10 +93,10 @@ export async function acquireCloudinaryAssetLocksInTx(
   tx: any,
   publicIds: Array<string | null | undefined>
 ): Promise<void> {
-  if (!tx || typeof tx.$queryRaw !== 'function') return;
+  if (!tx || typeof tx.$executeRaw !== 'function') return;
   const scopedIds = extractScopedAssetIds(publicIds);
   for (const pid of scopedIds) {
-    await tx.$queryRaw`
+    await tx.$executeRaw`
       SELECT pg_advisory_xact_lock(hashtext('cloudinary_asset'), hashtext(${pid}))
     `;
   }

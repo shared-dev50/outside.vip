@@ -338,6 +338,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
       vi.spyOn(prisma, '$transaction').mockImplementation(async (cb: any) => {
         const tx = {
           $queryRaw: vi.fn().mockResolvedValue([{ id: 'evt-b' }]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: {
             findUnique: vi.fn().mockResolvedValue({
               id: 'evt-b',
@@ -378,6 +379,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
       return vi.spyOn(prisma, '$transaction').mockImplementation(async (cb: any) => {
         const tx = {
           $queryRaw: vi.fn().mockResolvedValue([]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: { count: vi.fn().mockResolvedValue(counts.event) },
           eventGalleryImage: { count: vi.fn().mockResolvedValue(counts.gallery) },
           eventFeature: { count: vi.fn().mockResolvedValue(counts.feature) },
@@ -486,6 +488,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
           };
           return cb({
             $queryRaw: vi.fn().mockResolvedValue([{ id: 'evt-owner-1', status: EventStatus.DRAFT, startAt: existingEvent.startAt }]),
+            $executeRaw: vi.fn().mockResolvedValue(0),
             event: {
               update: vi.fn().mockResolvedValue(updatedRecord),
               findUnique: vi.fn().mockResolvedValue(updatedRecord),
@@ -497,6 +500,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
         // Cleanup verification transactions (0 remaining refs across all 3 tables)
         return cb({
           $queryRaw: vi.fn().mockResolvedValue([]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: { count: vi.fn().mockResolvedValue(0) },
           eventGalleryImage: { count: vi.fn().mockResolvedValue(0) },
           eventFeature: { count: vi.fn().mockResolvedValue(0) },
@@ -561,6 +565,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
         if (txCallIndex === 1) {
           return cb({
             $queryRaw: vi.fn().mockResolvedValue([{ id: 'evt-del-1' }]),
+            $executeRaw: vi.fn().mockResolvedValue(0),
             event: {
               findUnique: vi.fn().mockResolvedValue(eventRecord),
               delete: vi.fn().mockResolvedValue({ id: 'evt-del-1' }),
@@ -569,6 +574,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
         }
         return cb({
           $queryRaw: vi.fn().mockResolvedValue([]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: { count: vi.fn().mockResolvedValue(0) },
           eventGalleryImage: { count: vi.fn().mockResolvedValue(0) },
           eventFeature: { count: vi.fn().mockResolvedValue(0) },
@@ -638,6 +644,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
       vi.spyOn(prisma, '$transaction').mockImplementation(async (cb: any) =>
         cb({
           $queryRaw: vi.fn().mockResolvedValue([{ id: 'evt-team-1', status: EventStatus.DRAFT, startAt: existingEvent.startAt }]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: {
             update: vi.fn().mockResolvedValue({ ...existingEvent, title: 'Updated By Admin' }),
             findUnique: vi.fn().mockResolvedValue({ ...existingEvent, title: 'Updated By Admin', payoutDetails: null }),
@@ -919,6 +926,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
         expect(opts?.timeout).toBeGreaterThanOrEqual(8_000);
         const result = await cb({
           $queryRaw: vi.fn().mockResolvedValue([]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: { count: vi.fn().mockResolvedValue(0) },
           eventGalleryImage: { count: vi.fn().mockResolvedValue(0) },
           eventFeature: { count: vi.fn().mockResolvedValue(0) },
@@ -980,6 +988,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
       vi.spyOn(prisma, '$transaction').mockImplementationOnce(async (cb: any) =>
         cb({
           $queryRaw: vi.fn().mockResolvedValue([]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: { count: vi.fn().mockResolvedValue(0) },
           eventGalleryImage: { count: vi.fn().mockResolvedValue(0) },
           eventFeature: { count: vi.fn().mockResolvedValue(0) },
@@ -1001,6 +1010,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
       vi.spyOn(prisma, '$transaction').mockImplementationOnce(async (cb: any) =>
         cb({
           $queryRaw: vi.fn().mockResolvedValue([]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: { count: vi.fn().mockResolvedValue(0) },
           eventGalleryImage: { count: vi.fn().mockResolvedValue(0) },
           eventFeature: { count: vi.fn().mockResolvedValue(0) },
@@ -1067,8 +1077,11 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
         txCallIndex += 1;
         if (txCallIndex === 1) {
           return cb({
-            $queryRaw: vi.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+            $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
               const sql = strings.join(' ');
+              if (sql.includes('pg_advisory_xact_lock')) {
+                throw new Error('pg_advisory_xact_lock must use $executeRaw, not $queryRaw (P2010 void deserialization)');
+              }
               if (sql.includes('FROM "EventSeries"')) {
                 lockCallLog.push('ROW:EventSeries');
                 return [{ id: 'series-1' }];
@@ -1080,14 +1093,18 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
                   { id: 'evt-series-2', status: EventStatus.DRAFT, startAt: futureOcc.startAt },
                 ];
               }
+              return [];
+            }),
+            $executeRaw: vi.fn(async (strings: TemplateStringsArray, ...values: any[]) => {
+              const sql = strings.join(' ');
               if (sql.includes('pg_advisory_xact_lock')) {
                 if (firstMutationSeen) {
                   lockAfterMutation = true;
                 }
                 lockCallLog.push(`ADV:${values[0]}`);
-                return [];
+                return 0;
               }
-              return [];
+              return 0;
             }),
             eventSeries: {
               update: vi.fn(async () => {
@@ -1128,6 +1145,7 @@ describe('SEC-01: Cloudinary Asset Ownership, Cross-Table References & Public Ex
         // Cleanup txs for removed assets
         return cb({
           $queryRaw: vi.fn().mockResolvedValue([]),
+          $executeRaw: vi.fn().mockResolvedValue(0),
           event: { count: vi.fn().mockResolvedValue(0) },
           eventGalleryImage: { count: vi.fn().mockResolvedValue(0) },
           eventFeature: { count: vi.fn().mockResolvedValue(0) },
