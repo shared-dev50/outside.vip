@@ -6,7 +6,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthContext } from '../src/context/AuthContext';
 import { OrdersPage, getOrderTicketSubtotalInCents } from '../src/pages/OrdersPage';
 import { api } from '../src/lib/api';
-import { OrderRefundSummary, OrganizerOrderItem, RefundQuotePreview, User } from '../src/types';
+import {
+  OrderRefundSummary,
+  OrganizerOrderItem,
+  OrganizerOrderTicketsResponse,
+  RefundQuotePreview,
+  User,
+} from '../src/types';
 
 class MiniEvent {
   type: string;
@@ -485,6 +491,56 @@ describe('Organizer Orders Page Redesign & P0-03 Order Details Integration', () 
     ],
   };
 
+  const sampleRecoveryTickets: OrganizerOrderTicketsResponse = {
+    order: {
+      id: 'ord-10378',
+      orderNumber: 'OUT-2026-10378',
+      status: 'COMPLETED',
+      customerName: 'Amina Hassan',
+      customerEmail: 'amina@example.com',
+      currency: 'USD',
+      eventId: 'evt-1',
+      eventTitle: 'Nairobi Sundowner Sessions',
+      eventStatus: 'PUBLISHED',
+    },
+    canManageRecovery: true,
+    eligibleTicketsCount: 1,
+    tickets: [
+      {
+        id: 'tkt-refunded-1',
+        ticketCode: 'AAAA1111',
+        ticketTierId: 'tier-vip',
+        tierName: 'VIP Pass',
+        status: 'REFUNDED',
+        attendeeName: 'Amina Hassan',
+        attendeeEmail: 'amina@example.com',
+        checkedInAt: null,
+        refundedAt: '2026-11-21T09:00:00Z',
+        cancelledAt: null,
+        admissionEligible: false,
+        resendEligible: false,
+        resendIneligibleReason: 'Ticket is refunded and not eligible for admission.',
+        qrToken: null,
+      },
+      {
+        id: 'tkt-issued-2',
+        ticketCode: 'BBBB2222',
+        ticketTierId: 'tier-vip',
+        tierName: 'VIP Pass',
+        status: 'ISSUED',
+        attendeeName: 'Amina Hassan',
+        attendeeEmail: 'amina@example.com',
+        checkedInAt: null,
+        refundedAt: null,
+        cancelledAt: null,
+        admissionEligible: true,
+        resendEligible: true,
+        resendIneligibleReason: null,
+        qrToken: 'tkt_qr_token_bbb2222',
+      },
+    ],
+  };
+
   const createMockAuth = (user: User | null) => ({
     user,
     token: user ? 'cookie-session' : null,
@@ -508,6 +564,7 @@ describe('Organizer Orders Page Redesign & P0-03 Order Details Integration', () 
     });
     vi.restoreAllMocks();
     vi.spyOn(api.organizer, 'listEvents').mockResolvedValue({ events: [] });
+    vi.spyOn(api.organizer, 'getOrderTickets').mockResolvedValue(sampleRecoveryTickets);
   });
 
   afterEach(async () => {
@@ -948,5 +1005,255 @@ describe('Organizer Orders Page Redesign & P0-03 Order Details Integration', () 
     expect(
       rows[2].findAll((el) => el.getAttribute('aria-label') === 'Ticket subtotal unavailable')
     ).toHaveLength(1);
+  });
+
+  it('displays recipient email, inline QR pass view, Resend all tickets, and Resend this ticket inside OrderDetailsModal', async () => {
+    vi.spyOn(api.organizer, 'getOrders').mockResolvedValueOnce({
+      orders: [sampleOrder],
+      pagination: {
+        page: 1,
+        limit: 12,
+        total: 1,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPreviousPage: false,
+      },
+    });
+    vi.spyOn(api.organizer, 'getOrderRefunds').mockResolvedValue(sampleSummary);
+
+    let resolveAll!: (val: any) => void;
+    const resendAllSpy = vi.spyOn(api.organizer, 'resendOrderTickets').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveAll = resolve;
+        })
+    );
+    const resendSingleSpy = vi.spyOn(api.organizer, 'resendSingleTicket').mockResolvedValueOnce({
+      replayed: false,
+      scope: 'TICKET',
+      orderId: sampleOrder.id,
+      orderNumber: sampleOrder.orderNumber,
+      recipientEmail: 'amina@example.com',
+      resentTicketCount: 1,
+      ticketIds: ['tkt-issued-2'],
+      outboxId: 'outbox-single-1',
+      status: 'SENT',
+      providerMessageId: 're_single_1',
+      sentAt: '2026-12-01T12:00:00Z',
+    });
+
+    await renderOrdersPage();
+
+    const viewBtn = container
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('View Order'));
+    await act(async () => {
+      viewBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+
+    const dialog = container.findAll((el) => el.getAttribute('role') === 'dialog')[0];
+    expect(dialog.textContent).toContain('Recipient email: amina@example.com');
+    expect(dialog.textContent).toContain('#AAAA1111');
+    expect(dialog.textContent).toContain('#BBBB2222');
+
+    // Refunded ticket's Resend button must be disabled, active ticket's Resend button enabled
+    const singleResendBtns = dialog
+      .findAll((el) => el.tagName === 'BUTTON')
+      .filter((b) => b.textContent.includes('Resend this ticket'));
+    expect(singleResendBtns).toHaveLength(2);
+    expect(singleResendBtns[0].disabled).toBe(true);
+    expect(singleResendBtns[1].disabled).toBe(false);
+
+    // Toggle inline QR preview on the active ticket
+    const viewQrBtn = dialog
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('View QR'));
+    expect(viewQrBtn).toBeDefined();
+    await act(async () => {
+      viewQrBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+    expect(dialog.textContent).toContain('Existing Admission QR Pass');
+    expect(dialog.textContent).toContain('tkt_qr_token_bbb2222');
+
+    // Click Resend all tickets -> verifies loading/disabled state while pending
+    const resendAllBtn = dialog
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('Resend all tickets'));
+    expect(resendAllBtn).toBeDefined();
+    await act(async () => {
+      resendAllBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+
+    expect(resendAllSpy).toHaveBeenCalledWith(sampleOrder.id, expect.any(String));
+    const loadingBtn = dialog
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('Resending...'));
+    expect(loadingBtn?.disabled).toBe(true);
+
+    await act(async () => {
+      resolveAll({
+        replayed: false,
+        scope: 'ORDER',
+        orderId: sampleOrder.id,
+        orderNumber: sampleOrder.orderNumber,
+        recipientEmail: 'amina@example.com',
+        resentTicketCount: 1,
+        ticketIds: ['tkt-issued-2'],
+        outboxId: 'outbox-all-1',
+        status: 'SENT',
+        providerMessageId: 're_all_1',
+        sentAt: '2026-12-01T12:00:00Z',
+      });
+    });
+    await flushMicrotasks();
+    expect(dialog.textContent).toContain('Sent 1 ticket to amina@example.com.');
+
+    // Click Resend this ticket on active ticket
+    await act(async () => {
+      singleResendBtns[1].dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+    expect(resendSingleSpy).toHaveBeenCalledWith(
+      sampleOrder.id,
+      'tkt-issued-2',
+      expect.any(String)
+    );
+    expect(dialog.textContent).toContain('Sent ticket #BBBB2222 to amina@example.com.');
+    expect(
+      dialog.findAll((el) => el.tagName === 'BUTTON').some((b) => b.textContent.includes('Refund Tickets'))
+    ).toBe(true);
+  });
+
+  it('allows delegated Event Admin (canManageRefunds=false) to view and resend checked-in tickets without refund controls', async () => {
+    const teamAdminOrder: OrganizerOrderItem = {
+      ...sampleOrder,
+      id: 'ord-team-recovery',
+      canManageRefunds: false,
+    };
+    vi.spyOn(api.organizer, 'getOrders').mockResolvedValueOnce({
+      orders: [teamAdminOrder],
+      pagination: {
+        page: 1,
+        limit: 12,
+        total: 1,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPreviousPage: false,
+      },
+    });
+    vi.spyOn(api.organizer, 'getOrderTickets').mockResolvedValueOnce({
+      ...sampleRecoveryTickets,
+      order: { ...sampleRecoveryTickets.order, id: 'ord-team-recovery' },
+      eligibleTicketsCount: 1,
+      tickets: [
+        {
+          ...sampleRecoveryTickets.tickets[1],
+          id: 'tkt-checkedin-team',
+          ticketCode: 'CHK12345',
+          status: 'CHECKED_IN',
+          checkedInAt: '2026-12-10T18:05:00Z',
+          admissionEligible: true,
+          resendEligible: true,
+          resendIneligibleReason: null,
+        },
+      ],
+    });
+    const getRefundsSpy = vi.spyOn(api.organizer, 'getOrderRefunds');
+    const resendSingleSpy = vi.spyOn(api.organizer, 'resendSingleTicket').mockResolvedValueOnce({
+      replayed: false,
+      scope: 'TICKET',
+      orderId: 'ord-team-recovery',
+      orderNumber: sampleOrder.orderNumber,
+      recipientEmail: 'amina@example.com',
+      resentTicketCount: 1,
+      ticketIds: ['tkt-checkedin-team'],
+      outboxId: 'outbox-team-1',
+      status: 'SENT',
+      providerMessageId: 're_team_1',
+      sentAt: '2026-12-01T12:00:00Z',
+    });
+
+    await renderOrdersPage();
+
+    const viewBtn = container
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('View Order'));
+    await act(async () => {
+      viewBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+
+    expect(getRefundsSpy).not.toHaveBeenCalled();
+    const dialog = container.findAll((el) => el.getAttribute('role') === 'dialog')[0];
+    expect(dialog.textContent).toContain('#CHK12345');
+    expect(dialog.textContent).toContain('Checked In');
+    expect(
+      dialog.findAll((el) => el.tagName === 'BUTTON').some((b) => b.textContent.includes('Refund Tickets'))
+    ).toBe(false);
+
+    const resendSingleBtn = dialog
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('Resend this ticket'));
+    expect(resendSingleBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      resendSingleBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+
+    expect(resendSingleSpy).toHaveBeenCalledWith(
+      'ord-team-recovery',
+      'tkt-checkedin-team',
+      expect.any(String)
+    );
+    expect(dialog.textContent).toContain('Sent ticket #CHK12345 to amina@example.com.');
+  });
+
+  it('surfaces resend delivery failures as explicit alerts without showing fake success', async () => {
+    vi.spyOn(api.organizer, 'getOrders').mockResolvedValueOnce({
+      orders: [sampleOrder],
+      pagination: {
+        page: 1,
+        limit: 12,
+        total: 1,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPreviousPage: false,
+      },
+    });
+    vi.spyOn(api.organizer, 'getOrderRefunds').mockResolvedValue(sampleSummary);
+    vi.spyOn(api.organizer, 'resendOrderTickets').mockRejectedValueOnce(
+      Object.assign(new Error('Failed to send ticket email: upstream provider rejected recipient.'), {
+        statusCode: 502,
+      })
+    );
+
+    await renderOrdersPage();
+
+    const viewBtn = container
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('View Order'));
+    await act(async () => {
+      viewBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+
+    const dialog = container.findAll((el) => el.getAttribute('role') === 'dialog')[0];
+    const resendAllBtn = dialog
+      .findAll((el) => el.tagName === 'BUTTON')
+      .find((b) => b.textContent.includes('Resend all tickets'));
+
+    await act(async () => {
+      resendAllBtn!.dispatchEvent(new MiniEvent('click'));
+    });
+    await flushMicrotasks();
+
+    const alertEl = dialog.findAll((el) => el.getAttribute('role') === 'alert')[0];
+    expect(alertEl).toBeDefined();
+    expect(alertEl.textContent).toContain('Failed to send ticket email');
+    expect(dialog.textContent).not.toContain('Sent 1 ticket');
+    expect(resendAllBtn?.disabled).toBe(false);
   });
 });

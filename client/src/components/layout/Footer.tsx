@@ -1,7 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ContactModal } from './ContactModal';
 
 export const Footer: React.FC = () => {
+  const [isContactOpen, setIsContactOpen] = useState(false);
+
   return (
     <footer className="border-t border-stone-200/80 dark:border-[#2A2F3D] bg-[#FAF9F6] dark:bg-[#0D0E12] text-stone-600 dark:text-[#CBC6BC]">
       <div className="max-w-7xl xl:max-w-[1536px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 py-12 sm:py-16">
@@ -41,6 +44,15 @@ export const Footer: React.FC = () => {
                     Discover Events
                   </Link>
                 </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setIsContactOpen(true)}
+                    className="text-stone-600 hover:text-stone-900 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 rounded-sm cursor-pointer"
+                  >
+                    Contact
+                  </button>
+                </li>
               </ul>
             </div>
 
@@ -79,6 +91,7 @@ export const Footer: React.FC = () => {
           </div>
         </div>
       </div>
+      {isContactOpen && <ContactModal onClose={() => setIsContactOpen(false)} />}
     </footer>
   );
 };

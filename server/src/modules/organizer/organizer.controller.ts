@@ -11,9 +11,16 @@ import {
   earningsPreviewInputSchema,
   organizerWorkspaceSchema,
   organizerOrdersQuerySchema,
+  organizerOrderParamsSchema,
+  organizerOrderTicketParamsSchema,
   cancelEventBodySchema,
   manualSoldOutBodySchema,
 } from './organizer.schema.js';
+import {
+  getOrganizerOrderTickets,
+  resendOrganizerOrderTickets,
+  resendOrganizerSingleTicket,
+} from './orderRecovery.service.js';
 import { calculateCombinedEarnings } from '../checkout/checkout.financials.js';
 import {
   cancelEventsTransactionally,
@@ -25,6 +32,7 @@ import { NotFoundError, ForbiddenError, BadRequestError, ConflictError, Unauthor
 import { getRedisClient } from '../../lib/redis.js';
 import {
   checkRedisSlidingWindowRateLimit,
+  extractClientIpForRateLimit,
   invalidateUserAuthCache,
 } from '../../lib/session.service.js';
 import { calculateOccurrences, formatOccurrenceSlugSuffix } from '../events/recurrence.service.js';
@@ -4415,8 +4423,9 @@ export async function getOrganizerOrders(
     }
 
     if (search) {
-      const normalizedOrderSearch =
-        search.startsWith('#') && search.length > 1 ? search.slice(1).trim() : '';
+      const normalizedOrderSearch = search.startsWith('#')
+        ? search.replace(/^#+/, '').trim()
+        : '';
       andConditions.push({
         OR: [
           { orderNumber: { contains: search, mode: 'insensitive' } },
@@ -4557,6 +4566,88 @@ export async function getOrganizerOrders(
         orders: formattedOrders,
         pagination,
       },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+function getRecoveryActor(req: Request) {
+  if (!req.user) {
+    throw new UnauthorizedError('Authentication required to manage order tickets.');
+  }
+  return {
+    userId: req.user.userId,
+    role: req.user.role,
+    email: req.user.email,
+  };
+}
+
+export async function handleGetOrganizerOrderTickets(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const actor = getRecoveryActor(req);
+    const { orderId } = organizerOrderParamsSchema.parse(req.params);
+    const data = await getOrganizerOrderTickets(orderId, actor);
+
+    res.json({
+      success: true,
+      data,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function handleResendOrganizerOrderTickets(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const actor = getRecoveryActor(req);
+    const { orderId } = organizerOrderParamsSchema.parse(req.params);
+    const headerKeyRaw = req.header('idempotency-key') || req.header('Idempotency-Key');
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : null;
+
+    const data = await resendOrganizerOrderTickets(orderId, actor, {
+      headerIdempotencyKey: headerKeyRaw?.trim() || undefined,
+      ipAddress: extractClientIpForRateLimit(req),
+      clientOrigin: originHeader,
+    });
+
+    res.json({
+      success: true,
+      data,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function handleResendOrganizerSingleTicket(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const actor = getRecoveryActor(req);
+    const { orderId, ticketId } = organizerOrderTicketParamsSchema.parse(req.params);
+    const headerKeyRaw = req.header('idempotency-key') || req.header('Idempotency-Key');
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : null;
+
+    const data = await resendOrganizerSingleTicket(orderId, ticketId, actor, {
+      headerIdempotencyKey: headerKeyRaw?.trim() || undefined,
+      ipAddress: extractClientIpForRateLimit(req),
+      clientOrigin: originHeader,
+    });
+
+    res.json({
+      success: true,
+      data,
     });
   } catch (error) {
     next(error);

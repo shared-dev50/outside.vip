@@ -56,14 +56,20 @@ export const OrderConfirmationPage: React.FC = () => {
   const { orderNumber } = useParams<{ orderNumber: string }>();
   const [searchParams] = useSearchParams();
   const token = searchParams.get('token');
+  const scopedTicketId = searchParams.get('ticketId');
+  const ticketAccess = searchParams.get('ticketAccess');
 
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
   const [downloadingTicketId, setDownloadingTicketId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['order', orderNumber, token],
-    queryFn: () => api.orders.getByOrderNumber(orderNumber!, token),
+    queryKey: ['order', orderNumber, token, scopedTicketId, ticketAccess],
+    queryFn: () =>
+      api.orders.getByOrderNumber(orderNumber!, token, {
+        ticketId: scopedTicketId,
+        ticketAccess,
+      }),
     enabled: Boolean(orderNumber),
     refetchInterval: (query) => {
       const status = query.state.data?.order?.status;
@@ -104,7 +110,8 @@ export const OrderConfirmationPage: React.FC = () => {
     }
 
     try {
-      await api.orders.downloadTicketsPdf(order.orderNumber, token, ticketId);
+      const targetTicketId = ticketId || (ticketAccess && scopedTicketId ? scopedTicketId : undefined);
+      await api.orders.downloadTicketsPdf(order.orderNumber, token, targetTicketId, ticketAccess);
     } catch (err: any) {
       console.error('PDF download error:', err);
       setDownloadError(err.message || 'Failed to generate ticket PDF. Please try again.');

@@ -14,9 +14,12 @@ import { getRedisClient } from '../../lib/redis.js';
 import {
   buildOrderTicketAccessUrl,
   buildPasswordResetUrl,
+  buildSingleTicketAccessUrl,
   BUYER_REFUND_TEMPLATE_VERSION,
   BuyerRefundContentSnapshot,
   BuyerRefundNotificationKind,
+  computeScopedTicketAccessToken,
+  EmailAttachment,
   EmailDeliveryError,
   EVENT_CANCELLED_TEMPLATE_VERSION,
   EventCancelledBuyerContentSnapshot,
@@ -40,6 +43,11 @@ import {
   sendOrderConfirmationEmail,
   sendPasswordResetEmail,
 } from '../../lib/email.service.js';
+import {
+  filterEligiblePdfTickets,
+  generateTicketsPdf,
+  isTicketAdmissionEligible,
+} from '../orders/ticketPdf.service.js';
 
 export const EMAIL_OUTBOX_MAX_ATTEMPTS = 8;
 export const EMAIL_OUTBOX_LEASE_MS = 90_000; // 90s lease (comfortably > 5 * 10s worst-case sequential batch timeouts)
@@ -608,6 +616,50 @@ export async function enqueueOrderConfirmationEmail(
     enqueued: result.count > 0,
     dedupeKey,
     idempotencyKey,
+  };
+}
+
+/**
+ * Enqueues a durable ticket-recovery ORDER_CONFIRMATION EmailOutbox row inside
+ * the caller's transaction. Never stores bearer tokens or QR tokens inside snapshots.
+ */
+export async function enqueueOrderConfirmationRecoveryEmail(
+  tx: Prisma.TransactionClient,
+  params: {
+    orderId: string;
+    recipientEmail: string;
+    dedupeKey: string;
+    idempotencyKey: string;
+    snapshot: OrderConfirmationContentSnapshot;
+  }
+): Promise<{ enqueued: boolean; outboxId: string | null }> {
+  const result = await tx.emailOutbox.createMany({
+    data: [
+      {
+        dedupeKey: params.dedupeKey,
+        type: EmailOutboxType.ORDER_CONFIRMATION,
+        status: EmailOutboxStatus.PENDING,
+        orderId: params.orderId,
+        recipientEmail: normalizeEmail(params.recipientEmail),
+        idempotencyKey: params.idempotencyKey,
+        templateVersion: params.snapshot.templateVersion,
+        contentSnapshot: params.snapshot as unknown as Prisma.InputJsonValue,
+        attempts: 0,
+        maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+        nextAttemptAt: new Date(),
+      },
+    ],
+    skipDuplicates: true,
+  });
+
+  const row = await tx.emailOutbox.findUnique({
+    where: { dedupeKey: params.dedupeKey },
+    select: { id: true },
+  });
+
+  return {
+    enqueued: result.count > 0,
+    outboxId: row?.id ?? null,
   };
 }
 
@@ -1830,11 +1882,168 @@ export async function processClaimedEmailOutboxItem(
   }
 
   const snapshot = item.contentSnapshot;
-  const ticketAccessUrl = buildOrderTicketAccessUrl(
+  const isTicketScopedRecovery = snapshot.recoveryScope === 'TICKET';
+  const needsPdfOrTicketContext = isTicketScopedRecovery || Boolean(snapshot.attachPdf);
+
+  let ticketAccessUrl = buildOrderTicketAccessUrl(
     snapshot.orderNumber,
     order.orderAccessToken,
     snapshot.clientOrigin
   );
+  let attachments: EmailAttachment[] | undefined = undefined;
+  let sensitiveScopedToken: string | null = null;
+
+  if (needsPdfOrTicketContext) {
+    const fullOrder = await prisma.order.findUnique({
+      where: { id: order.id },
+      select: {
+        id: true,
+        orderNumber: true,
+        createdAt: true,
+        customerName: true,
+        customerEmail: true,
+        event: {
+          select: {
+            title: true,
+            status: true,
+            tagline: true,
+            description: true,
+            category: true,
+            coverImageUrl: true,
+            venueName: true,
+            venueAddress: true,
+            city: true,
+            country: true,
+            startAt: true,
+            endAt: true,
+            timezone: true,
+            ageRestriction: true,
+            organizer: {
+              select: {
+                name: true,
+                organizer: { select: { displayName: true } },
+              },
+            },
+          },
+        },
+        tickets: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            ticketToken: true,
+            status: true,
+            attendeeName: true,
+            attendeeEmail: true,
+            ticketTier: {
+              select: {
+                id: true,
+                name: true,
+                description: true,
+                priceInCents: true,
+                currency: true,
+                validityStartAt: true,
+                validityEndAt: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!fullOrder) {
+      return markPermanentGuarded(
+        'ORDER_MISSING',
+        'Associated order could not be loaded during ticket recovery dispatch.',
+        'ERROR',
+        'ORDER_MISSING'
+      );
+    }
+
+    if (fullOrder.event?.status === 'CANCELLED') {
+      return markPermanentGuarded(
+        'EVENT_CANCELLED',
+        'Ticket dispatch blocked because the event has been cancelled.',
+        'ERROR',
+        'ORDER_STATE_MISMATCH'
+      );
+    }
+
+    if (isTicketScopedRecovery) {
+      if (!snapshot.targetTicketId) {
+        return markPermanentGuarded(
+          'TICKET_MISSING_ID',
+          'Single-ticket recovery snapshot is missing targetTicketId.',
+          'CRITICAL',
+          'SNAPSHOT_CORRUPT'
+        );
+      }
+
+      const targetTicket = fullOrder.tickets.find((t) => t.id === snapshot.targetTicketId);
+      if (!targetTicket) {
+        return markPermanentGuarded(
+          'TICKET_MISSING',
+          'Selected ticket could not be found on this order during dispatch.',
+          'ERROR',
+          'ORDER_STATE_MISMATCH'
+        );
+      }
+
+      if (!isTicketAdmissionEligible(targetTicket.status)) {
+        return markPermanentGuarded(
+          'TICKET_NOT_ELIGIBLE',
+          `Single-ticket dispatch blocked because ticket status is ${targetTicket.status}.`,
+          'ERROR',
+          'ORDER_STATE_MISMATCH'
+        );
+      }
+
+      const scopedToken = computeScopedTicketAccessToken({
+        orderId: order.id,
+        ticketId: targetTicket.id,
+        orderAccessToken: order.orderAccessToken,
+      });
+      sensitiveScopedToken = scopedToken;
+      ticketAccessUrl = buildSingleTicketAccessUrl(
+        snapshot.orderNumber,
+        targetTicket.id,
+        scopedToken,
+        snapshot.clientOrigin
+      );
+
+      if (snapshot.attachPdf) {
+        const pdfBuffer = await generateTicketsPdf(
+          { ...fullOrder, tickets: [targetTicket] } as any,
+          targetTicket.id,
+          { skipCoverImageFetch: (process.env.NODE_ENV || env.NODE_ENV) === 'test' }
+        );
+        attachments = [
+          {
+            filename: `outside-ticket-${snapshot.orderNumber}-${targetTicket.id.slice(0, 8).toUpperCase()}.pdf`,
+            content: pdfBuffer,
+          },
+        ];
+      }
+    } else if (snapshot.attachPdf) {
+      const eligibleTickets = filterEligiblePdfTickets(fullOrder.tickets);
+      if (eligibleTickets.length === 0) {
+        return markPermanentGuarded(
+          'NO_ELIGIBLE_TICKETS',
+          'Ticket recovery blocked because no eligible admission tickets remain on this order.',
+          'ERROR',
+          'ORDER_STATE_MISMATCH'
+        );
+      }
+      const pdfBuffer = await generateTicketsPdf(fullOrder as any, undefined, {
+        skipCoverImageFetch: (process.env.NODE_ENV || env.NODE_ENV) === 'test',
+      });
+      attachments = [
+        {
+          filename: `outside-passes-${snapshot.orderNumber}.pdf`,
+          content: pdfBuffer,
+        },
+      ];
+    }
+  }
 
   try {
     const result = await sendOrderConfirmationEmail({
@@ -1843,6 +2052,7 @@ export async function processClaimedEmailOutboxItem(
       ticketAccessUrl,
       orderAccessToken: order.orderAccessToken,
       idempotencyKey: item.idempotencyKey,
+      ...(attachments ? { attachments } : {}),
     });
 
     // Lease-guarded update: SENT means accepted by the email provider (Resend HTTP 200),
@@ -1876,6 +2086,7 @@ export async function processClaimedEmailOutboxItem(
   } catch (err) {
     const classification = classifyOutboxFailure(err, [
       order.orderAccessToken,
+      ...(sensitiveScopedToken ? [sensitiveScopedToken] : []),
       ticketAccessUrl,
     ]);
 
