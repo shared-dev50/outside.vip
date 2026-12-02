@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { AuthFormCard, AuthViewMode } from '../components/auth/AuthFormCard';
 import { EmailVerificationGate } from '../components/auth/EmailVerificationGate';
-import { sanitizeRedirectUrl } from '../lib/utils';
+import { resolvePostAuthRedirect } from '../lib/utils';
 
 export const AuthPage: React.FC = () => {
   const { user, isLoading } = useAuth();
@@ -12,7 +12,7 @@ export const AuthPage: React.FC = () => {
   const [searchParams] = useSearchParams();
 
   const rawRedirect = searchParams.get('redirect');
-  const redirectPath = sanitizeRedirectUrl(rawRedirect, '/organizer');
+  const redirectPath = resolvePostAuthRedirect(rawRedirect, user);
   const allowOtpLogin = searchParams.get('requirePassword') !== '1';
 
   const initialMode: AuthViewMode = location.pathname.startsWith('/register')
@@ -45,7 +45,9 @@ export const AuthPage: React.FC = () => {
         <EmailVerificationGate
           title="Verify Your Email Address"
           subtitle="Enter the 6-digit single-use verification code sent to your email address to complete account setup."
-          onVerified={() => navigate(redirectPath, { replace: true })}
+          onVerified={(verifiedUser) =>
+            navigate(resolvePostAuthRedirect(rawRedirect, verifiedUser ?? user), { replace: true })
+          }
         />
       </div>
     );

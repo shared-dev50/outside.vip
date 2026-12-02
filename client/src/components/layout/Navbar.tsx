@@ -15,6 +15,7 @@ import {
   Moon,
   Monitor,
   Check,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   deriveNavigationState,
@@ -64,6 +65,10 @@ const NavbarContent: React.FC<{
   const isOrder = location.pathname === '/orders' || location.pathname.startsWith('/orders/');
   const isTeam = location.pathname.startsWith('/teams');
   const isScanner = location.pathname.startsWith('/scanner');
+  const isAdminRoute = location.pathname === '/admin' || location.pathname.startsWith('/admin/');
+  const isPlatformAdminNavVisible = Boolean(
+    user && user.role === 'ADMIN' && user.emailVerified !== false
+  );
 
   const isAuthPage =
     location.pathname.startsWith('/login') ||
@@ -192,7 +197,7 @@ const NavbarContent: React.FC<{
     ? isScrolled
       ? 'bg-[#FAF8F5]/90 dark:bg-[#0D0E12]/90 backdrop-blur-md border-b border-stone-200/80 dark:border-[#2A2F3D] shadow-xs'
       : 'bg-transparent border-b border-transparent'
-    : isDiscover || isOrganizerDashboard || isFinance || isHost || isAuthPage
+    : isDiscover || isOrganizerDashboard || isFinance || isHost || isAdminRoute || isAuthPage
       ? 'bg-[#FAF8F5]/95 dark:bg-[#0D0E12]/95 backdrop-blur-md border-b border-stone-200/80 dark:border-[#2A2F3D] shadow-2xs'
       : 'bg-white/95 dark:bg-[#15171E]/95 backdrop-blur-md border-b border-gray-200 dark:border-[#2A2F3D]';
 
@@ -414,6 +419,16 @@ const NavbarContent: React.FC<{
               renderDesktopWorkspaceLink(dest.key, desktopInlineVisibilityClass(dest.key), false)
             )}
 
+            {isPlatformAdminNavVisible && (
+              <Link
+                to="/admin"
+                className={`inline-flex items-center gap-1 ${navLinkClass(isAdminRoute)}`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Admin</span>
+              </Link>
+            )}
+
             {hasCompactOverflow && (
               <div
                 ref={moreMenuRef}
@@ -568,6 +583,17 @@ const NavbarContent: React.FC<{
                     <strong className="text-stone-900 dark:text-[#F3F1EC] block truncate">{user.name}</strong>
                     <span className="text-stone-500 dark:text-[#958F86] block truncate">{user.email}</span>
                   </div>
+                  {isPlatformAdminNavVisible && (
+                    <Link
+                      to="/admin"
+                      role="menuitem"
+                      onClick={() => setShowAccountMenu(false)}
+                      className="w-full text-left px-3 py-1.5 rounded hover:bg-stone-50 dark:hover:bg-[#242834] text-stone-800 dark:text-[#F3F1EC] flex items-center gap-1.5 font-medium"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Admin Dashboard
+                    </Link>
+                  )}
                   <button
                     type="button"
                     role="menuitem"
@@ -637,11 +663,25 @@ const NavbarContent: React.FC<{
             </Link>
           </div>
 
-          {destinations.length > 0 && (
+          {(destinations.length > 0 || isPlatformAdminNavVisible) && (
             <div className="pt-2 border-t border-stone-200/60 dark:border-[#2A2F3D] space-y-1 text-sm font-medium">
               <div className="text-[10px] font-mono uppercase tracking-wider text-stone-400 dark:text-[#958F86] pb-0.5">
                 Workspaces
               </div>
+              {isPlatformAdminNavVisible && (
+                <Link
+                  to="/admin"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`flex items-center gap-1.5 py-1.5 ${
+                    isAdminRoute
+                      ? 'text-stone-900 dark:text-[#F3F1EC] font-bold'
+                      : 'text-stone-600 dark:text-[#958F86] hover:text-stone-900 dark:hover:text-[#F3F1EC]'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Admin</span>
+                </Link>
+              )}
               {destinations.map((dest) => renderMobileWorkspaceLink(dest.key))}
             </div>
           )}

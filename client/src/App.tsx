@@ -19,7 +19,17 @@ import { StaffInvitationPage } from './pages/StaffInvitationPage';
 import { TeamInvitationPage } from './pages/TeamInvitationPage';
 import { HostDashboardPage } from './pages/HostDashboardPage';
 import { RequireAuth } from './components/auth/RequireAuth';
+import { RequireRole } from './components/auth/RequireRole';
 import { ScannerGuard } from './components/auth/ScannerGuard';
+import { AdminLayout } from './components/admin/AdminLayout';
+import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
+import { AdminFinancePage } from './pages/admin/AdminFinancePage';
+import { AdminOrganizersPage } from './pages/admin/AdminOrganizersPage';
+import { AdminOrganizerDetailPage } from './pages/admin/AdminOrganizerDetailPage';
+import { AdminUsersPage } from './pages/admin/AdminUsersPage';
+import { AdminEventsPage } from './pages/admin/AdminEventsPage';
+import { AdminOrdersPage } from './pages/admin/AdminOrdersPage';
+import { AdminActivityPage } from './pages/admin/AdminActivityPage';
 
 export const App: React.FC = () => {
   const location = useLocation();
@@ -29,6 +39,7 @@ export const App: React.FC = () => {
     location.pathname.startsWith('/events') ||
     location.pathname.startsWith('/organizer') ||
     location.pathname.startsWith('/host') ||
+    location.pathname.startsWith('/admin') ||
     location.pathname.startsWith('/orders') ||
     location.pathname.startsWith('/team') ||
     location.pathname.startsWith('/login') ||
@@ -142,6 +153,26 @@ export const App: React.FC = () => {
               </RequireAuth>
             }
           />
+
+          {/* Platform Owner Read-Only Admin Console (ADMIN Role Only) */}
+          <Route
+            path="/admin"
+            element={
+              <RequireRole allowedRoles={['ADMIN']} redirectTo="/" requireVerified={true}>
+                <AdminLayout />
+              </RequireRole>
+            }
+          >
+            <Route index element={<AdminOverviewPage />} />
+            <Route path="finance" element={<AdminFinancePage />} />
+            <Route path="organizers" element={<AdminOrganizersPage />} />
+            <Route path="organizers/:organizerId" element={<AdminOrganizerDetailPage />} />
+            <Route path="users" element={<AdminUsersPage />} />
+            <Route path="events" element={<AdminEventsPage />} />
+            <Route path="orders" element={<AdminOrdersPage />} />
+            <Route path="activity" element={<AdminActivityPage />} />
+            <Route path="*" element={<Navigate to="/admin" replace />} />
+          </Route>
 
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

@@ -125,6 +125,45 @@ export function sanitizeRedirectUrl(url?: string | null, defaultUrl = '/organize
   return destination;
 }
 
+const ADMIN_INAPPROPRIATE_ROLE_LANDINGS = new Set(['/organizer']);
+
+/**
+ * Returns the default landing path after authentication based on global user role.
+ * Preserves '/organizer' for non-admin accounts and directs verified ADMIN users to '/admin'.
+ */
+export function getDefaultPostAuthPath(
+  user?: { role?: string | null; emailVerified?: boolean } | null
+): string {
+  if (user?.role === 'ADMIN' && user.emailVerified !== false) {
+    return '/admin';
+  }
+  return '/organizer';
+}
+
+/**
+ * Resolves the post-authentication redirect destination safely:
+ * - Uses role-appropriate default ('/admin' for verified ADMIN, '/organizer' otherwise)
+ * - Preserves valid intended return URLs (e.g. '/admin/finance', '/events/summer-fest', '/orders')
+ * - Prevents ADMIN users from being redirected to an inappropriate role landing page such as '/organizer'
+ */
+export function resolvePostAuthRedirect(
+  rawRedirect?: string | null,
+  user?: { role?: string | null; emailVerified?: boolean } | null
+): string {
+  const roleDefault = getDefaultPostAuthPath(user);
+  const sanitized = sanitizeRedirectUrl(rawRedirect, roleDefault);
+
+  if (user?.role === 'ADMIN' && user.emailVerified !== false) {
+    const pathWithoutQueryOrHash = sanitized.split('?')[0]?.split('#')[0] || '/';
+    const normalizedPath = pathWithoutQueryOrHash.replace(/\/+$/, '').toLowerCase() || '/';
+    if (ADMIN_INAPPROPRIATE_ROLE_LANDINGS.has(normalizedPath)) {
+      return '/admin';
+    }
+  }
+
+  return sanitized;
+}
+
 const EXTERNAL_CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
 const EXPLICIT_EXTERNAL_HTTP_SCHEME_REGEX = /^https?:\/\//i;
 
