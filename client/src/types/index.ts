@@ -481,11 +481,16 @@ export type OrderRefundStatus =
   | 'MANUALLY_RESOLVED'
   | 'CANCELLED';
 
+export type OrganizerOrderCategoryFilter = 'ALL' | 'PAID' | 'FREE' | 'COMPLIMENTARY';
+
 export interface OrganizerOrderItem {
   id: string;
   orderNumber: string;
   status: OrderStatus;
   paymentStatus: string;
+  isComplimentary?: boolean;
+  issuedByUserId?: string | null;
+  complimentaryNote?: string | null;
   customerName: string;
   customerEmail: string;
   customerPhone?: string | null;
@@ -590,6 +595,9 @@ export interface OrderRefundSummary {
     organizerNetInCents: number;
     paymentProvider: string;
     isFreeOrder: boolean;
+    isComplimentary?: boolean;
+    issuedByUserId?: string | null;
+    complimentaryNote?: string | null;
     customerName: string;
     customerEmail: string;
     eventId: string;
@@ -627,6 +635,9 @@ export interface OrganizerOrderTicketsResponse {
     id: string;
     orderNumber: string;
     status: OrderStatus;
+    isComplimentary?: boolean;
+    issuedByUserId?: string | null;
+    complimentaryNote?: string | null;
     customerName: string;
     customerEmail: string;
     currency: string;
@@ -637,6 +648,51 @@ export interface OrganizerOrderTicketsResponse {
   canManageRecovery: boolean;
   eligibleTicketsCount: number;
   tickets: OrganizerRecoveryTicket[];
+}
+
+export interface IssueComplimentaryTicketsPayload {
+  ticketTierId: string;
+  recipientName: string;
+  recipientEmail: string;
+  complimentaryNote: string;
+  quantity: number;
+  idempotencyKey?: string;
+}
+
+export interface IssuedComplimentaryTicketDto {
+  id: string;
+  ticketCode: string;
+  ticketTierId: string;
+  status: TicketStatus;
+  attendeeName: string;
+  attendeeEmail: string;
+  ticketToken: string;
+}
+
+export interface IssueComplimentaryTicketsResult {
+  replayed: boolean;
+  order: {
+    id: string;
+    orderNumber: string;
+    eventId: string;
+    status: OrderStatus;
+    paymentProvider: string;
+    isComplimentary: true;
+    issuedByUserId: string;
+    complimentaryNote: string | null;
+    recipientName: string;
+    recipientEmail: string;
+    totalInCents: 0;
+    platformFeeInCents: 0;
+    organizerNetInCents: 0;
+    currency: string;
+    quantity: number;
+    ticketTierId: string;
+    ticketTierName: string;
+    createdAt: string;
+  };
+  tickets: IssuedComplimentaryTicketDto[];
+  enqueuedEmail: boolean;
 }
 
 export interface ContactSubmissionInput {

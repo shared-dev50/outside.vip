@@ -4,6 +4,7 @@ export interface EventAuthorizationTarget {
   id: string;
   organizerId?: string;
   status?: EventStatus | string;
+  endAt?: string | null;
   seriesId?: string | null;
   isOwner?: boolean;
   permissions?: Partial<EventAdminPermissions> | null;
@@ -17,6 +18,7 @@ export interface OrganizerEventUiPermissions {
   canViewWaitlist: boolean;
   canEditDetails: boolean;
   canManageTickets: boolean;
+  canIssueComplimentaryTickets: boolean;
   canEditEvent: boolean;
   canCancelOccurrence: boolean;
   canCancelSeries: boolean;
@@ -49,6 +51,7 @@ export function resolveOrganizerEventUiPermissions(
       canViewWaitlist: true,
       canEditDetails: true,
       canManageTickets: true,
+      canIssueComplimentaryTickets: false,
       canEditEvent: true,
       canCancelOccurrence: false,
       canCancelSeries: false,
@@ -72,6 +75,9 @@ export function resolveOrganizerEventUiPermissions(
 
   const canEditDetails = hasFullAuthority || Boolean(perms?.canEditDetails);
   const canManageTickets = hasFullAuthority || Boolean(perms?.canManageTickets);
+  const isEventEnded = Boolean(event.endAt && new Date(event.endAt).getTime() < Date.now());
+  const canIssueComplimentaryTickets =
+    canManageTickets && event.status === 'PUBLISHED' && !isEventEnded;
   const canEditEvent = canEditDetails || canManageTickets;
   const canCancelOccurrence =
     (hasFullAuthority || Boolean(perms?.canCancelEvent)) &&
@@ -101,6 +107,7 @@ export function resolveOrganizerEventUiPermissions(
     canViewWaitlist: isEventOwner,
     canEditDetails,
     canManageTickets,
+    canIssueComplimentaryTickets,
     canEditEvent,
     canCancelOccurrence,
     canCancelSeries,

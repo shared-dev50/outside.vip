@@ -400,6 +400,12 @@ export const organizerOrdersQuerySchema = z.object({
     .trim()
     .optional()
     .transform((e) => (e && e.length > 0 ? e : undefined)),
+  category: z
+    .preprocess((val) => {
+      if (typeof val !== 'string') return undefined;
+      const upper = val.trim().toUpperCase();
+      return upper || undefined;
+    }, z.enum(['ALL', 'PAID', 'FREE', 'COMPLIMENTARY']).optional()),
   search: z
     .string()
     .trim()

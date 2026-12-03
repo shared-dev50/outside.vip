@@ -275,6 +275,8 @@ export interface OrderConfirmationContentSnapshot {
   organizerName: string;
   totalTickets: number;
   items: OrderConfirmationSnapshotItem[];
+  isComplimentary?: boolean;
+  complimentaryNote?: string | null;
   recoveryScope?: 'ORDER' | 'TICKET';
   targetTicketId?: string;
   targetTicketCode?: string;
@@ -1670,7 +1672,11 @@ function formatDeterministicDateRange(
   return `${startFormatted} – ${endFormatted}`;
 }
 
-function formatDeterministicMoney(cents: number, currency: string): string {
+function formatDeterministicMoney(
+  cents: number,
+  currency: string,
+  zeroLabel = 'Free'
+): string {
   const safeCurrency = (currency || 'USD').trim().toUpperCase() || 'USD';
   let formatted: string;
   try {
@@ -1683,7 +1689,7 @@ function formatDeterministicMoney(cents: number, currency: string): string {
   } catch {
     formatted = `${safeCurrency} ${(cents / 100).toFixed(2)}`;
   }
-  return cents === 0 ? `${formatted} (Free)` : formatted;
+  return cents === 0 ? `${formatted} (${zeroLabel})` : formatted;
 }
 
 /**
@@ -1855,6 +1861,9 @@ export function renderOrderConfirmationEmail(params: {
   const cleanOrganizer = sanitizeHeaderField(snapshot.organizerName || 'Outside.vip');
   const cleanUrl = params.ticketAccessUrl.trim();
 
+  const isComplimentary = Boolean(snapshot.isComplimentary);
+  const zeroMoneyLabel = isComplimentary ? 'Complimentary' : 'Free';
+
   const eventDateRange = formatDeterministicDateRange(
     snapshot.eventStartAtIso,
     snapshot.eventEndAtIso,
@@ -1864,7 +1873,11 @@ export function renderOrderConfirmationEmail(params: {
     snapshot.purchaseDateIso,
     snapshot.eventTimezone
   );
-  const totalFormatted = formatDeterministicMoney(snapshot.totalInCents, snapshot.currency);
+  const totalFormatted = formatDeterministicMoney(
+    snapshot.totalInCents,
+    snapshot.currency,
+    zeroMoneyLabel
+  );
 
   const venueParts = [
     snapshot.venueName,
@@ -1877,14 +1890,22 @@ export function renderOrderConfirmationEmail(params: {
   const venueSummary = venueParts.join(', ') || 'See event page for venue details';
 
   const isSingleTicketRecovery = snapshot.recoveryScope === 'TICKET';
+  const cleanNote = snapshot.complimentaryNote
+    ? sanitizeHeaderField(snapshot.complimentaryNote)
+    : null;
   const cleanTicketCode = snapshot.targetTicketCode
     ? sanitizeHeaderField(snapshot.targetTicketCode)
     : null;
+  const ticketPlural = snapshot.totalTickets === 1 ? 'ticket' : 'tickets';
 
   const subject = sanitizeHeaderField(
-    isSingleTicketRecovery && cleanTicketCode
-      ? `Your ticket #${cleanTicketCode} for ${cleanTitle} — Order #${cleanOrderNumber}`
-      : `Your tickets for ${cleanTitle} — Order #${cleanOrderNumber}`
+    isComplimentary
+      ? isSingleTicketRecovery && cleanTicketCode
+        ? `Your complimentary ticket #${cleanTicketCode} for ${cleanTitle} — Order #${cleanOrderNumber}`
+        : `Your complimentary ${ticketPlural} for ${cleanTitle} — Order #${cleanOrderNumber}`
+      : isSingleTicketRecovery && cleanTicketCode
+        ? `Your ticket #${cleanTicketCode} for ${cleanTitle} — Order #${cleanOrderNumber}`
+        : `Your tickets for ${cleanTitle} — Order #${cleanOrderNumber}`
   );
 
   const ticketLinesText: string[] = [];
@@ -1893,7 +1914,11 @@ export function renderOrderConfirmationEmail(params: {
   for (const item of snapshot.items) {
     const tierName = sanitizeHeaderField(item.tierName || 'Ticket Pass');
     const qty = item.quantity;
-    const subtotalStr = formatDeterministicMoney(item.subtotalInCents, item.currency || snapshot.currency);
+    const subtotalStr = formatDeterministicMoney(
+      item.subtotalInCents,
+      item.currency || snapshot.currency,
+      zeroMoneyLabel
+    );
     const hasCustomValidity = Boolean(item.validityStartAtIso || item.validityEndAtIso);
     const validityLabel = hasCustomValidity
       ? formatDeterministicDateRange(
@@ -1923,19 +1948,36 @@ export function renderOrderConfirmationEmail(params: {
     `.trim());
   }
 
-  const ticketPlural = snapshot.totalTickets === 1 ? 'ticket' : 'tickets';
-  const headerEyebrow = isSingleTicketRecovery
-    ? 'Outside.vip Ticket Pass'
-    : 'Outside.vip Order Confirmation';
-  const headerTitle = isSingleTicketRecovery
-    ? 'Your ticket pass'
-    : 'Your tickets are confirmed';
+  const headerEyebrow = isComplimentary
+    ? isSingleTicketRecovery
+      ? 'Outside.vip Complimentary Pass'
+      : 'Outside.vip Complimentary Ticket'
+    : isSingleTicketRecovery
+      ? 'Outside.vip Ticket Pass'
+      : 'Outside.vip Order Confirmation';
+  const headerTitle = isComplimentary
+    ? isSingleTicketRecovery
+      ? 'Your complimentary ticket pass'
+      : snapshot.totalTickets === 1
+        ? 'Your complimentary ticket is ready'
+        : 'Your complimentary tickets are ready'
+    : isSingleTicketRecovery
+      ? 'Your ticket pass'
+      : 'Your tickets are confirmed';
   const ctaLabel = isSingleTicketRecovery ? 'View &amp; Download Ticket' : 'View &amp; Download Tickets';
   const ticketRefTextLine =
     isSingleTicketRecovery && cleanTicketCode ? `Ticket Reference: #${cleanTicketCode}\n` : '';
-  const introText = isSingleTicketRecovery
-    ? `Here is your requested ticket pass${cleanTicketCode ? ` (#${cleanTicketCode})` : ''} for "${cleanTitle}" on Outside.vip.`
-    : `Your order is confirmed! Thank you for purchasing ${snapshot.totalTickets} ${ticketPlural} for "${cleanTitle}" on Outside.vip.`;
+  const introText = isComplimentary
+    ? isSingleTicketRecovery
+      ? `Here is your complimentary ticket pass${cleanTicketCode ? ` (#${cleanTicketCode})` : ''} issued by ${cleanOrganizer} for "${cleanTitle}" on Outside.vip.`
+      : `You have been issued ${snapshot.totalTickets} complimentary ${ticketPlural} by ${cleanOrganizer} for "${cleanTitle}" on Outside.vip.`
+    : isSingleTicketRecovery
+      ? `Here is your requested ticket pass${cleanTicketCode ? ` (#${cleanTicketCode})` : ''} for "${cleanTitle}" on Outside.vip.`
+      : `Your order is confirmed! Thank you for purchasing ${snapshot.totalTickets} ${ticketPlural} for "${cleanTitle}" on Outside.vip.`;
+
+  const dateLabelText = isComplimentary ? 'Issued Date' : 'Purchase Date';
+  const totalLabelText = isComplimentary ? 'Amount Paid' : 'Total Paid';
+  const totalValueText = totalFormatted;
 
   const text = [
     `Hi ${cleanBuyerName},`,
@@ -1945,8 +1987,9 @@ export function renderOrderConfirmationEmail(params: {
     `ORDER SUMMARY`,
     `Order Reference: #${cleanOrderNumber}`,
     ...(ticketRefTextLine ? [`Ticket Reference: #${cleanTicketCode}`] : []),
-    `Purchase Date: ${purchaseDateFormatted}`,
-    `Total Paid: ${totalFormatted}`,
+    ...(isComplimentary && cleanNote ? [`Pass Type: ${cleanNote}`] : []),
+    `${dateLabelText}: ${purchaseDateFormatted}`,
+    `${totalLabelText}: ${totalValueText}`,
     '',
     `EVENT DETAILS`,
     `Event: ${cleanTitle}`,
@@ -1981,10 +2024,15 @@ export function renderOrderConfirmationEmail(params: {
   const escapedUrl = escapeHtml(cleanUrl);
   const escapedTotalTickets = escapeHtml(String(snapshot.totalTickets));
   const escapedTicketCode = cleanTicketCode ? escapeHtml(cleanTicketCode) : null;
+  const escapedCleanNote = cleanNote ? escapeHtml(cleanNote) : null;
 
-  const introHtml = isSingleTicketRecovery
-    ? `Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, here is your requested ticket pass${escapedTicketCode ? ` (<strong style="color: #FFFFFF;">#${escapedTicketCode}</strong>)` : ''} for <strong style="color: #FFFFFF;">${escapedTitle}</strong>.`
-    : `Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, your purchase of <strong style="color: #FFFFFF;">${escapedTotalTickets} ${ticketPlural}</strong> for <strong style="color: #FFFFFF;">${escapedTitle}</strong> is confirmed.`;
+  const introHtml = isComplimentary
+    ? isSingleTicketRecovery
+      ? `Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, here is your complimentary ticket pass${escapedTicketCode ? ` (<strong style="color: #FFFFFF;">#${escapedTicketCode}</strong>)` : ''} issued by <strong style="color: #FFFFFF;">${escapedOrganizer}</strong> for <strong style="color: #FFFFFF;">${escapedTitle}</strong>.`
+      : `Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, you have been issued <strong style="color: #FFFFFF;">${escapedTotalTickets} complimentary ${ticketPlural}</strong> by <strong style="color: #FFFFFF;">${escapedOrganizer}</strong> for <strong style="color: #FFFFFF;">${escapedTitle}</strong>.`
+    : isSingleTicketRecovery
+      ? `Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, here is your requested ticket pass${escapedTicketCode ? ` (<strong style="color: #FFFFFF;">#${escapedTicketCode}</strong>)` : ''} for <strong style="color: #FFFFFF;">${escapedTitle}</strong>.`
+      : `Hi <strong style="color: #FFFFFF;">${escapedBuyerName}</strong>, your purchase of <strong style="color: #FFFFFF;">${escapedTotalTickets} ${ticketPlural}</strong> for <strong style="color: #FFFFFF;">${escapedTitle}</strong> is confirmed.`;
 
   const html = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
@@ -2038,7 +2086,7 @@ export function renderOrderConfirmationEmail(params: {
             </tr>
             <tr>
               <td style="font-size: 13px; color: #B8B8C2; padding-bottom: 12px;">
-                Order <strong style="color: #FFFFFF; font-family: monospace;">#${escapedOrderNumber}</strong> &middot; Purchased ${escapedPurchaseDate}
+                Order <strong style="color: #FFFFFF; font-family: monospace;">#${escapedOrderNumber}</strong> &middot; ${isComplimentary ? 'Issued' : 'Purchased'} ${escapedPurchaseDate}${isComplimentary && escapedCleanNote ? ` &middot; ${escapedCleanNote}` : ''}
               </td>
             </tr>
             <tr>
@@ -2046,7 +2094,7 @@ export function renderOrderConfirmationEmail(params: {
                 <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%">
                   ${ticketRowsHtml.join('\n')}
                   <tr>
-                    <td style="padding: 14px 0 4px 0; font-size: 14px; font-weight: 700; color: #FFFFFF;">Total Paid</td>
+                    <td style="padding: 14px 0 4px 0; font-size: 14px; font-weight: 700; color: #FFFFFF;">${isComplimentary ? 'Amount Paid' : 'Total Paid'}</td>
                     <td align="right" style="padding: 14px 0 4px 0; font-size: 16px; font-weight: 700; color: #FF5500; white-space: nowrap;">${escapedTotal}</td>
                   </tr>
                 </table>

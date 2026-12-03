@@ -18,7 +18,11 @@ import { api } from '../lib/api';
 import { useOptionalAuth } from '../context/AuthContext';
 import { OrderDetailsModal } from '../components/orders/OrderDetailsModal';
 import { OrderRefundModal } from '../components/orders/OrderRefundModal';
-import { OrderStatus, OrganizerOrderItem } from '../types';
+import {
+  OrderStatus,
+  OrganizerOrderCategoryFilter,
+  OrganizerOrderItem,
+} from '../types';
 
 type SortOption =
   | 'created_desc'
@@ -59,13 +63,44 @@ function toApiSort(option: SortOption): {
   }
 }
 
-function formatTotal(cents: number, currency: string): string {
+function parseCategoryFilter(raw: string | null): OrganizerOrderCategoryFilter {
+  const upper = (raw || '').trim().toUpperCase();
+  if (upper === 'PAID' || upper === 'FREE' || upper === 'COMPLIMENTARY') {
+    return upper;
+  }
+  return 'ALL';
+}
+
+export function isComplimentaryOrder(
+  order: Pick<OrganizerOrderItem, 'isComplimentary' | 'paymentStatus'>
+): boolean {
+  return Boolean(order.isComplimentary) || order.paymentStatus === 'COMPLIMENTARY';
+}
+
+export function isPublicFreeOrder(
+  order: Pick<OrganizerOrderItem, 'isComplimentary' | 'paymentStatus' | 'paymentProvider' | 'status' | 'totalInCents'>
+): boolean {
+  if (isComplimentaryOrder(order)) return false;
+  return (
+    order.paymentStatus === 'FREE' ||
+    order.paymentProvider === 'FREE' ||
+    (order.status === 'COMPLETED' && order.totalInCents === 0)
+  );
+}
+
+function formatTotal(cents: number, currency: string, complimentary = false): string {
   const code = (currency || 'USD').toUpperCase();
+  if (complimentary) {
+    return code === 'USD' ? '$0.00' : `0.00 ${code}`;
+  }
   if (cents === 0) return 'FREE';
   return `${(cents / 100).toFixed(2)} ${code}`;
 }
 
 export function getOrderTicketSubtotalInCents(order: OrganizerOrderItem): number | null {
+  if (isComplimentaryOrder(order)) {
+    return 0;
+  }
   if (order.ticketSubtotalInCents !== undefined) {
     return order.ticketSubtotalInCents;
   }
@@ -76,24 +111,47 @@ export function getOrderTicketSubtotalInCents(order: OrganizerOrderItem): number
 }
 
 function orderStatusBadge(order: OrganizerOrderItem): { label: string; className: string } {
+  const complimentary = isComplimentaryOrder(order);
+  const publicFree = isPublicFreeOrder(order);
   const refunded = order.refundedAmountInCents ?? 0;
   const pendingRefund = order.pendingRefundAmountInCents ?? 0;
 
-  if (order.status === 'COMPLETED' && pendingRefund > 0) {
+  if (!complimentary && order.status === 'COMPLETED' && pendingRefund > 0) {
     return {
       label: 'Refund Pending',
       className: 'bg-amber-50 text-amber-800 border-amber-200',
     };
   }
-  if (order.status === 'COMPLETED' && refunded > 0 && refunded < order.totalInCents) {
+  if (!complimentary && order.status === 'COMPLETED' && refunded > 0 && refunded < order.totalInCents) {
     return {
       label: 'Partially Refunded',
       className: 'bg-amber-50 text-amber-800 border-amber-200',
     };
   }
 
+  if (complimentary) {
+    if (order.status === 'CANCELLED') {
+      return {
+        label: 'Cancelled',
+        className: 'bg-stone-100 text-stone-700 border-stone-300',
+      };
+    }
+    return {
+      label: 'Complimentary',
+      className:
+        'bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/35',
+    };
+  }
+
   switch (order.status) {
     case 'COMPLETED':
+      if (publicFree) {
+        return {
+          label: 'Free',
+          className:
+            'bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/35',
+        };
+      }
       return { label: 'Paid', className: 'bg-emerald-50 text-emerald-800 border-emerald-200' };
     case 'PENDING':
       return { label: 'Pending', className: 'bg-amber-50 text-amber-800 border-amber-200' };
@@ -116,6 +174,7 @@ export const OrdersPage: React.FC = () => {
   const queryClient = useQueryClient();
 
   const initialStatus = (searchParams.get('status') as OrderStatus) || undefined;
+  const initialCategory = parseCategoryFilter(searchParams.get('category'));
   const initialEventId = searchParams.get('eventid') || '';
   const initialSearch = searchParams.get('search') || '';
   const initialPage = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
@@ -125,6 +184,7 @@ export const OrdersPage: React.FC = () => {
   const [debouncedSearch, setDebouncedSearch] = useState(initialSearch.trim());
   const [eventId, setEventId] = useState(initialEventId);
   const [selectedStatus, setSelectedStatus] = useState<OrderStatus | undefined>(initialStatus);
+  const [selectedCategory, setSelectedCategory] = useState<OrganizerOrderCategoryFilter>(initialCategory);
   const [currentPage, setCurrentPage] = useState<number>(initialPage);
   const [sortOption, setSortOption] = useState<SortOption>(initialSort);
 
@@ -145,12 +205,13 @@ export const OrdersPage: React.FC = () => {
   useEffect(() => {
     const params = new URLSearchParams();
     if (selectedStatus) params.set('status', selectedStatus);
+    if (selectedCategory !== 'ALL') params.set('category', selectedCategory);
     if (eventId.trim()) params.set('eventid', eventId.trim());
     if (debouncedSearch) params.set('search', debouncedSearch);
     if (sortOption !== 'created_desc') params.set('sort', sortOption);
     if (currentPage > 1) params.set('page', currentPage.toString());
     setSearchParams(params, { replace: true });
-  }, [debouncedSearch, eventId, selectedStatus, sortOption, currentPage, setSearchParams]);
+  }, [debouncedSearch, eventId, selectedStatus, selectedCategory, sortOption, currentPage, setSearchParams]);
 
   const { sortBy, sortOrder } = toApiSort(sortOption);
 
@@ -161,10 +222,19 @@ export const OrdersPage: React.FC = () => {
     error,
     refetch,
   } = useQuery({
-    queryKey: ['organizer-orders', debouncedSearch, eventId, selectedStatus, sortOption, currentPage],
+    queryKey: [
+      'organizer-orders',
+      debouncedSearch,
+      eventId,
+      selectedStatus,
+      selectedCategory,
+      sortOption,
+      currentPage,
+    ],
     queryFn: () =>
       api.organizer.getOrders({
         status: selectedStatus,
+        category: selectedCategory !== 'ALL' ? selectedCategory : undefined,
         eventId: eventId.trim() || undefined,
         search: debouncedSearch || undefined,
         page: currentPage,
@@ -228,7 +298,13 @@ export const OrdersPage: React.FC = () => {
     );
   }, [detailOrderId, orders, detailFallbackOrder]);
 
-  const hasActiveFilters = Boolean(debouncedSearch || searchTerm.trim() || eventId.trim() || selectedStatus);
+  const hasActiveFilters = Boolean(
+    debouncedSearch ||
+      searchTerm.trim() ||
+      eventId.trim() ||
+      selectedStatus ||
+      selectedCategory !== 'ALL'
+  );
 
   const handleSearchChange = (term: string) => {
     setSearchTerm(term);
@@ -248,6 +324,11 @@ export const OrdersPage: React.FC = () => {
     setCurrentPage(1);
   };
 
+  const handleCategoryChange = (category: OrganizerOrderCategoryFilter) => {
+    setSelectedCategory(category);
+    setCurrentPage(1);
+  };
+
   const handleSortChange = (nextSort: SortOption) => {
     setSortOption(nextSort);
     setCurrentPage(1);
@@ -258,6 +339,7 @@ export const OrdersPage: React.FC = () => {
     setDebouncedSearch('');
     setEventId('');
     setSelectedStatus(undefined);
+    setSelectedCategory('ALL');
     setSortOption('created_desc');
     setCurrentPage(1);
   };
@@ -416,7 +498,7 @@ export const OrdersPage: React.FC = () => {
                   aria-label="Filter orders by status"
                 >
                   <option value="">All Statuses</option>
-                  <option value="COMPLETED">Paid</option>
+                  <option value="COMPLETED">Completed</option>
                   <option value="PENDING">Pending</option>
                   <option value="REFUNDED">Refunded</option>
                   <option value="CANCELLED">Cancelled</option>
@@ -451,6 +533,38 @@ export const OrdersPage: React.FC = () => {
                 </button>
               )}
             </div>
+          </div>
+
+          <div
+            role="group"
+            aria-label="Filter orders by type"
+            className="flex flex-wrap items-center gap-2 pt-1 border-t border-stone-100 dark:border-[#222632]"
+          >
+            {(
+              [
+                { value: 'ALL', label: 'All' },
+                { value: 'PAID', label: 'Paid' },
+                { value: 'FREE', label: 'Free' },
+                { value: 'COMPLIMENTARY', label: 'Complimentary' },
+              ] as const
+            ).map((opt) => {
+              const active = selectedCategory === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleCategoryChange(opt.value)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                    active
+                      ? 'bg-stone-900 text-white border-stone-900 dark:bg-[#F3F1EC] dark:text-[#121318] dark:border-[#F3F1EC]'
+                      : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100 hover:text-stone-900 dark:bg-[#191C24] dark:text-[#CBC6BC] dark:border-[#2A2F3D] dark:hover:bg-[#242834]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -504,11 +618,13 @@ export const OrdersPage: React.FC = () => {
                         order.totalInCents - refundedCents - pendingRefundCents
                       );
                       const currency = (order.currency || 'USD').toUpperCase();
+                      const complimentary = isComplimentaryOrder(order);
+                      const publicFree = isPublicFreeOrder(order);
                       const badge = orderStatusBadge(order);
                       const showRefundAction =
                         Boolean(order.canManageRefunds) &&
                         order.status === 'COMPLETED' &&
-                        (remainingRefundable > 0 || order.totalInCents === 0);
+                        (remainingRefundable > 0 || order.totalInCents === 0 || complimentary);
 
                       return (
                         <tr
@@ -530,6 +646,9 @@ export const OrdersPage: React.FC = () => {
                           </td>
                           <td className="px-4 py-3.5 font-mono font-semibold text-stone-900 whitespace-nowrap">
                             {(() => {
+                              if (complimentary) {
+                                return formatTotal(0, currency, true);
+                              }
                               const ticketSubtotal = getOrderTicketSubtotalInCents(order);
                               if (ticketSubtotal === null) {
                                 return (
@@ -546,11 +665,23 @@ export const OrdersPage: React.FC = () => {
                             })()}
                           </td>
                           <td className="px-4 py-3.5 text-xs whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full font-semibold border ${badge.className}`}
-                            >
-                              {badge.label}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full font-semibold border ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                              {complimentary && order.status === 'CANCELLED' && (
+                                <span className="inline-flex items-center px-2 py-0.5 rounded-full font-semibold border bg-indigo-50 text-indigo-800 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/35">
+                                  Complimentary
+                                </span>
+                              )}
+                              {complimentary && order.complimentaryNote && (
+                                <span className="text-[11px] font-medium text-stone-500 dark:text-[#9B958C]">
+                                  · {order.complimentaryNote}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td
                             className="px-5 py-3.5 text-right whitespace-nowrap"
@@ -575,7 +706,11 @@ export const OrdersPage: React.FC = () => {
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-transparent bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-xs font-semibold transition-colors"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
-                                  Manage Refund
+                                  {complimentary
+                                    ? 'Cancel Tickets'
+                                    : publicFree
+                                    ? 'Cancel Free'
+                                    : 'Manage Refund'}
                                 </button>
                               )}
                             </div>

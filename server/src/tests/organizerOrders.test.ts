@@ -454,6 +454,89 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       expect(res.body.error.message).toBe('Validation failed');
       expect(res.body.error.details[0].message).toContain('Invalid order status');
     });
+
+    it('filters by category=COMPLIMENTARY, FREE, and PAID while returning distinct paymentStatus classifications', async () => {
+      const countSpy = vi.spyOn(prisma.order, 'count').mockResolvedValue(1);
+      vi.spyOn(prisma.order, 'findMany').mockResolvedValue([
+        {
+          ...mockOrdersList[0],
+          id: 'ord-comp-1',
+          orderNumber: 'OUT-2026-COMP1',
+          isComplimentary: true,
+          issuedByUserId: organizerId,
+          complimentaryNote: 'VIP',
+          paymentProvider: 'FREE',
+          totalInCents: 0,
+          platformFeeInCents: 0,
+          organizerNetInCents: 0,
+        },
+        {
+          ...mockOrdersList[0],
+          id: 'ord-free-1',
+          orderNumber: 'OUT-2026-FREE1',
+          isComplimentary: false,
+          issuedByUserId: null,
+          complimentaryNote: null,
+          paymentProvider: 'FREE',
+          totalInCents: 0,
+          platformFeeInCents: 0,
+          organizerNetInCents: 0,
+        },
+        {
+          ...mockOrdersList[0],
+          id: 'ord-paid-1',
+          orderNumber: 'OUT-2026-PAID1',
+          isComplimentary: false,
+          paymentProvider: 'STRIPE',
+          totalInCents: 5000,
+        },
+      ] as any);
+
+      const compRes = await request(app)
+        .get('/api/organizer/orders?category=COMPLIMENTARY')
+        .set('Authorization', `Bearer ${organizerToken}`);
+
+      expect(compRes.status).toBe(200);
+      expect(countSpy).toHaveBeenCalledWith({
+        where: {
+          AND: expect.arrayContaining([{ isComplimentary: true }]),
+        },
+      });
+      expect(compRes.body.data.orders[0].paymentStatus).toBe('COMPLIMENTARY');
+      expect(compRes.body.data.orders[1].paymentStatus).toBe('FREE');
+      expect(compRes.body.data.orders[2].paymentStatus).toBe('PAID');
+
+      const freeRes = await request(app)
+        .get('/api/organizer/orders?category=FREE')
+        .set('Authorization', `Bearer ${organizerToken}`);
+      expect(freeRes.status).toBe(200);
+      expect(countSpy).toHaveBeenCalledWith({
+        where: {
+          AND: expect.arrayContaining([
+            {
+              isComplimentary: false,
+              OR: [{ paymentProvider: 'FREE' }, { totalInCents: 0 }],
+            },
+          ]),
+        },
+      });
+
+      const paidRes = await request(app)
+        .get('/api/organizer/orders?category=PAID')
+        .set('Authorization', `Bearer ${organizerToken}`);
+      expect(paidRes.status).toBe(200);
+      expect(countSpy).toHaveBeenCalledWith({
+        where: {
+          AND: expect.arrayContaining([
+            {
+              isComplimentary: false,
+              paymentProvider: { not: 'FREE' },
+              totalInCents: { gt: 0 },
+            },
+          ]),
+        },
+      });
+    });
   });
 
   describe('6. Search Filtering', () => {

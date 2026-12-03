@@ -471,6 +471,7 @@ export const api = {
     listEvents: () => request<{ events: OrganizerEventItem[] }>('/organizer/events'),
     getOrders: (params?: {
       status?: string;
+      category?: 'ALL' | 'PAID' | 'FREE' | 'COMPLIMENTARY';
       eventId?: string;
       search?: string;
       page?: number;
@@ -480,6 +481,9 @@ export const api = {
     }) => {
       const searchParams = new URLSearchParams();
       if (params?.status) searchParams.append('status', params.status);
+      if (params?.category && params.category !== 'ALL') {
+        searchParams.append('category', params.category);
+      }
       if (params?.eventId) searchParams.append('eventId', params.eventId);
       if (params?.search) searchParams.append('search', params.search);
       if (params?.page) searchParams.append('page', params.page.toString());
@@ -557,6 +561,20 @@ export const api = {
       }),
     getWaitlist: (eventId: string) =>
       request<OrganizerWaitlistResponse>(`/organizer/events/${eventId}/waitlist`),
+    issueComplimentaryTickets: (
+      eventId: string,
+      payload: import('../types').IssueComplimentaryTicketsPayload
+    ) =>
+      request<import('../types').IssueComplimentaryTicketsResult>(
+        `/organizer/events/${encodeURIComponent(eventId)}/complimentary-tickets`,
+        {
+          method: 'POST',
+          headers: payload.idempotencyKey
+            ? { 'Idempotency-Key': payload.idempotencyKey }
+            : undefined,
+          body: JSON.stringify(payload),
+        }
+      ),
     getOrderTickets: (orderId: string) =>
       request<OrganizerOrderTicketsResponse>(
         `/organizer/orders/${encodeURIComponent(orderId)}/tickets`

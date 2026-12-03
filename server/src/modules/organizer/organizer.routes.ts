@@ -40,6 +40,7 @@ import {
   handleInitiateOrderRefund,
   handlePreviewOrderRefund,
 } from '../refunds/refund.controller.js';
+import { handleIssueComplimentaryTickets } from './complimentaryTickets.controller.js';
 import { handleGetOrganizerWaitlist } from '../waitlist/waitlist.controller.js';
 import { uploadCoverMiddleware } from '../../middleware/upload.js';
 import { financeRouter } from '../finance/finance.routes.js';
@@ -114,6 +115,7 @@ organizerRouter.get('/events', listOrganizerEvents);
 organizerRouter.post('/events', createOrganizerEvent);
 organizerRouter.get('/events/:id', getOrganizerEventById);
 organizerRouter.get('/events/:id/waitlist', handleGetOrganizerWaitlist);
+organizerRouter.post('/events/:eventId/complimentary-tickets', handleIssueComplimentaryTickets);
 organizerRouter.put('/events/:id', updateOrganizerEvent);
 organizerRouter.patch('/events/:id', updateOrganizerEvent);
 organizerRouter.post('/events/:id/publish', publishEvent);

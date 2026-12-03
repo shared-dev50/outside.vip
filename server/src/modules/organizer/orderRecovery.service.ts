@@ -80,6 +80,9 @@ export interface OrganizerOrderTicketsResponse {
     id: string;
     orderNumber: string;
     status: OrderStatus;
+    isComplimentary: boolean;
+    issuedByUserId: string | null;
+    complimentaryNote: string | null;
     customerName: string;
     customerEmail: string;
     currency: string;
@@ -156,6 +159,9 @@ async function authorizeAndLoadOrderForRecovery(orderId: string, actor: OrderRec
       id: true,
       orderNumber: true,
       status: true,
+      isComplimentary: true,
+      issuedByUserId: true,
+      complimentaryNote: true,
       customerName: true,
       customerEmail: true,
       totalInCents: true,
@@ -297,6 +303,9 @@ export async function getOrganizerOrderTickets(
       id: order.id,
       orderNumber: order.orderNumber,
       status: order.status,
+      isComplimentary: Boolean(order.isComplimentary),
+      issuedByUserId: order.issuedByUserId ?? null,
+      complimentaryNote: order.complimentaryNote ?? null,
       customerName: order.customerName,
       customerEmail: order.customerEmail,
       currency: (order.currency || 'USD').toUpperCase(),
@@ -322,13 +331,14 @@ function buildRecoverySnapshotItemsFromTickets(
       validityEndAt: Date | null;
     } | null;
   }>,
-  orderCurrency: string
+  orderCurrency: string,
+  isComplimentaryOrder = false
 ): OrderConfirmationSnapshotItem[] {
   const grouped = new Map<string, OrderConfirmationSnapshotItem>();
   for (const ticket of tickets) {
     const tier = ticket.ticketTier;
     const key = tier?.id || ticket.ticketTierId;
-    const unitPrice = tier?.priceInCents ?? 0;
+    const unitPrice = isComplimentaryOrder ? 0 : tier?.priceInCents ?? 0;
     const existing = grouped.get(key);
     if (existing) {
       existing.quantity += 1;
@@ -547,9 +557,15 @@ async function executeTicketRecoveryResend(params: {
     const dedupeKey = `${scopePrefix}:${requestToken}`;
     const idempotencyKey = `ticket-recovery:${scopeTag}:${order.id}:${requestToken}`;
 
-    const snapshotItems = buildRecoverySnapshotItemsFromTickets(eligibleTickets, order.currency);
-    const snapshotTotalCents =
-      scope === 'TICKET'
+    const isComplimentaryOrder = Boolean(order.isComplimentary);
+    const snapshotItems = buildRecoverySnapshotItemsFromTickets(
+      eligibleTickets,
+      order.currency,
+      isComplimentaryOrder
+    );
+    const snapshotTotalCents = isComplimentaryOrder
+      ? 0
+      : scope === 'TICKET'
         ? eligibleTickets[0]?.ticketTier?.priceInCents ?? 0
         : order.totalInCents;
 
@@ -581,6 +597,12 @@ async function executeTicketRecoveryResend(params: {
       organizerName,
       totalTickets: eligibleTickets.length,
       items: snapshotItems,
+      ...(isComplimentaryOrder
+        ? {
+            isComplimentary: true,
+            complimentaryNote: order.complimentaryNote ?? null,
+          }
+        : {}),
       recoveryScope: scope,
       ...(scope === 'TICKET' && targetTicket
         ? {

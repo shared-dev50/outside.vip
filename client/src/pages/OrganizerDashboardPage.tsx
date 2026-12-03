@@ -7,6 +7,7 @@ import { resolveOrganizerEventUiPermissions } from '../lib/eventPermissions';
 import { invalidateEventAvailabilityQueries } from '../lib/queryCache';
 import { OrganizerDashboardStats, OrganizerEventItem, User } from '../types';
 import { OrganizerWaitlistModal } from '../components/organizer/OrganizerWaitlistModal';
+import { IssueComplimentaryTicketModal } from '../components/organizer/IssueComplimentaryTicketModal';
 import { EventTeamModal } from '../components/team/EventTeamModal';
 import { EventPromotionsModal } from '../components/promotions/EventPromotionsModal';
 import {
@@ -36,6 +37,7 @@ import {
   Sparkles,
   Building2,
   Ban,
+  Gift,
 } from 'lucide-react';
 
 interface OrganizerDashboardPageProps {
@@ -77,6 +79,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
     nextManuallySoldOut: boolean;
   } | null>(null);
   const [waitlistEvent, setWaitlistEvent] = useState<OrganizerEventItem | null>(null);
+  const [complimentaryEvent, setComplimentaryEvent] = useState<OrganizerEventItem | null>(null);
   const [teamEvent, setTeamEvent] = useState<OrganizerEventItem | null>(null);
   const [promotionsEvent, setPromotionsEvent] = useState<OrganizerEventItem | null>(null);
 
@@ -657,6 +660,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                     const canViewWaitlist = uiPerms.canViewWaitlist;
                     const canEditDetails = uiPerms.canEditDetails;
                     const canManageTickets = uiPerms.canManageTickets;
+                    const canIssueComplimentaryTickets = uiPerms.canIssueComplimentaryTickets;
                     const canEditEvent = uiPerms.canEditEvent;
                     const canCancelEvent = uiPerms.canCancelOccurrence;
                     const canPreviewEvent = uiPerms.canPreviewEvent;
@@ -806,6 +810,18 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                 title="Campaign Links & Traffic Analytics"
                               >
                                 <TrendingUp className="w-3.5 h-3.5 text-stone-700" />
+                              </button>
+                            )}
+
+                            {canIssueComplimentaryTickets && (
+                              <button
+                                type="button"
+                                onClick={() => setComplimentaryEvent(evt)}
+                                className="p-2 rounded-lg bg-indigo-50/80 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-700 hover:text-indigo-900 dark:text-indigo-300 dark:hover:text-indigo-200 border border-indigo-200/90 dark:border-indigo-500/35 transition-colors shadow-2xs cursor-pointer"
+                                title="Issue Complimentary Ticket"
+                                aria-label="Issue Complimentary Ticket"
+                              >
+                                <Gift className="w-3.5 h-3.5" />
                               </button>
                             )}
 
@@ -1136,6 +1152,18 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
         isOpen={Boolean(waitlistEvent)}
         onClose={() => setWaitlistEvent(null)}
         event={waitlistEvent}
+      />
+
+      <IssueComplimentaryTicketModal
+        isOpen={Boolean(complimentaryEvent)}
+        onClose={() => setComplimentaryEvent(null)}
+        event={complimentaryEvent}
+        onIssued={(result) => {
+          showNotification(
+            'success',
+            `Issued ${result.tickets.length} complimentary ${result.tickets.length === 1 ? 'ticket' : 'tickets'} (#${result.order.orderNumber}) to ${result.order.recipientEmail}.`
+          );
+        }}
       />
 
       <EventTeamModal

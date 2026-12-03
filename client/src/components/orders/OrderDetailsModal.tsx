@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Gift,
   Info,
   Loader2,
   Mail,
@@ -15,11 +16,13 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  ShieldCheck,
   Ticket as TicketIcon,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { useOptionalAuth } from '../../context/AuthContext';
 import {
   OrderRefundStatus,
   OrderStatus,
@@ -89,9 +92,30 @@ function formatCentsExact(cents: number, currency: string): string {
   return `${(cents / 100).toFixed(2)} ${code}`;
 }
 
-function orderStatusMeta(status: OrderStatus): { label: string; className: string } {
+function formatComplimentaryAmount(currency: string): string {
+  const code = (currency || 'USD').toUpperCase();
+  return code === 'USD' ? '$0.00' : `0.00 ${code}`;
+}
+
+function orderStatusMeta(
+  status: OrderStatus,
+  options?: { isComplimentary?: boolean; isFree?: boolean }
+): { label: string; className: string } {
+  if (options?.isComplimentary) {
+    if (status === 'CANCELLED') {
+      return { label: 'Cancelled', className: 'bg-stone-100 text-stone-700 border-stone-300' };
+    }
+    return {
+      label: 'Complimentary',
+      className: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+    };
+  }
+
   switch (status) {
     case 'COMPLETED':
+      if (options?.isFree) {
+        return { label: 'Free', className: 'bg-sky-50 text-sky-800 border-sky-200' };
+      }
       return { label: 'Paid', className: 'bg-emerald-50 text-emerald-800 border-emerald-200' };
     case 'PENDING':
       return { label: 'Pending Payment', className: 'bg-amber-50 text-amber-800 border-amber-200' };
@@ -148,6 +172,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   onClose,
   onStartRefund,
 }) => {
+  const auth = useOptionalAuth();
+  const currentUserId = auth?.user?.id ?? null;
   const canManageRefunds = Boolean(order.canManageRefunds);
 
   const [isResendingAll, setIsResendingAll] = useState(false);
@@ -258,7 +284,27 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
   const remainingRefundableInCents =
     refundSummary?.order.remainingRefundableInCents ??
     Math.max(0, totalInCents - refundedInCents - pendingRefundInCents);
-  const isFreeOrder = refundSummary?.order.isFreeOrder ?? totalInCents === 0;
+  const isComplimentaryOrder =
+    Boolean(order.isComplimentary) ||
+    order.paymentStatus === 'COMPLIMENTARY' ||
+    Boolean(refundSummary?.order.isComplimentary) ||
+    Boolean(recoveryTicketsData?.order.isComplimentary);
+  const complimentaryNote =
+    order.complimentaryNote ??
+    refundSummary?.order.complimentaryNote ??
+    recoveryTicketsData?.order.complimentaryNote ??
+    null;
+  const issuedByUserId =
+    order.issuedByUserId ??
+    refundSummary?.order.issuedByUserId ??
+    recoveryTicketsData?.order.issuedByUserId ??
+    null;
+  const isFreeOrder =
+    !isComplimentaryOrder &&
+    (refundSummary?.order.isFreeOrder ??
+      (order.paymentStatus === 'FREE' ||
+        order.paymentProvider === 'FREE' ||
+        totalInCents === 0));
   const canOverrideCheckedIn = Boolean(refundSummary?.capabilities.canOverrideCheckedIn);
 
   const ticketStats = useMemo(() => {
@@ -285,7 +331,9 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
 
   const ineligibilityReason = useMemo(() => {
     if (!canManageRefunds) {
-      return 'Refund actions and individual ticket allocations are restricted to the event owner or platform administrators.';
+      return isComplimentaryOrder
+        ? 'Complimentary ticket cancellations are restricted to authorized event owners or platform administrators.'
+        : 'Refund actions and individual ticket allocations are restricted to the event owner or platform administrators.';
     }
     if (isLoadingRefundSummary || refundSummaryError || !refundSummary) {
       return null;
@@ -297,7 +345,9 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
       return 'All refundable tickets on this order have already been refunded.';
     }
     if (effectiveStatus !== 'COMPLETED') {
-      return `Refunds can only be initiated on completed orders (current status: ${effectiveStatus.toLowerCase()}).`;
+      return isComplimentaryOrder
+        ? `Tickets can only be cancelled on completed orders (current status: ${effectiveStatus.toLowerCase()}).`
+        : `Refunds can only be initiated on completed orders (current status: ${effectiveStatus.toLowerCase()}).`;
     }
     if (ticketStats.totalCount === 0) {
       return 'No issued tickets are attached to this order.';
@@ -309,9 +359,13 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
       return 'All remaining active tickets already have a refund in progress.';
     }
     if (ticketStats.checkedInCount > 0 && !canOverrideCheckedIn) {
-      return 'Checked-in tickets cannot be refunded by organizers.';
+      return isComplimentaryOrder
+        ? 'Checked-in complimentary tickets cannot be cancelled by organizers.'
+        : 'Checked-in tickets cannot be refunded by organizers.';
     }
-    return 'No eligible tickets remain for refund on this order.';
+    return isComplimentaryOrder
+      ? 'No eligible complimentary tickets remain for cancellation on this order.'
+      : 'No eligible tickets remain for refund on this order.';
   }, [
     canManageRefunds,
     isLoadingRefundSummary,
@@ -320,9 +374,13 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
     ticketStats,
     effectiveStatus,
     canOverrideCheckedIn,
+    isComplimentaryOrder,
   ]);
 
-  const statusBadge = orderStatusMeta(effectiveStatus);
+  const statusBadge = orderStatusMeta(effectiveStatus, {
+    isComplimentary: isComplimentaryOrder,
+    isFree: isFreeOrder,
+  });
   const canClickRefundTickets =
     canManageRefunds && !isLoadingRefundSummary && Boolean(refundSummary) && ticketStats.eligibleCount > 0;
 
@@ -348,6 +406,11 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               >
                 {statusBadge.label}
               </span>
+              {isComplimentaryOrder && effectiveStatus === 'CANCELLED' && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border bg-indigo-50 text-indigo-800 border-indigo-200">
+                  Complimentary
+                </span>
+              )}
             </div>
             <p className="text-xs text-stone-500">
               {order.event.title}
@@ -376,7 +439,9 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <div className="flex items-start gap-2">
                   <Calendar className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-stone-500">Order Date</div>
+                    <div className="text-stone-500">
+                      {isComplimentaryOrder ? 'Issued Date' : 'Order Date'}
+                    </div>
                     <div className="font-semibold text-stone-900">
                       {new Date(order.createdAt).toLocaleString()}
                     </div>
@@ -392,29 +457,59 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                 <div className="flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-stone-500">Original Payment Total</div>
+                    <div className="text-stone-500">
+                      {isComplimentaryOrder ? 'Amount Paid' : 'Original Payment Total'}
+                    </div>
                     <div className="font-mono font-bold text-sm text-stone-900">
-                      {formatMoney(totalInCents, currency)}
+                      {isComplimentaryOrder
+                        ? `${formatComplimentaryAmount(currency)} (Complimentary)`
+                        : formatMoney(totalInCents, currency)}
                     </div>
                   </div>
                 </div>
+                {isComplimentaryOrder && complimentaryNote && (
+                  <div className="flex items-start gap-2">
+                    <Gift className="w-4 h-4 text-indigo-500 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-stone-500">Complimentary Reason</div>
+                      <div className="font-semibold text-stone-900">{complimentaryNote}</div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2.5">
                 <div className="flex items-start gap-2">
                   <UserIcon className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
                   <div>
-                    <div className="text-stone-500">Customer Name</div>
+                    <div className="text-stone-500">
+                      {isComplimentaryOrder ? 'Recipient Name' : 'Customer Name'}
+                    </div>
                     <div className="font-semibold text-stone-900">{order.customerName}</div>
                   </div>
                 </div>
                 <div className="flex items-start gap-2">
                   <Mail className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
                   <div className="min-w-0">
-                    <div className="text-stone-500">Customer Email</div>
+                    <div className="text-stone-500">
+                      {isComplimentaryOrder ? 'Recipient Email' : 'Customer Email'}
+                    </div>
                     <div className="font-medium text-stone-900 break-all">{order.customerEmail}</div>
                   </div>
                 </div>
+                {isComplimentaryOrder && issuedByUserId && (
+                  <div className="flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-stone-500">Issued By</div>
+                      <div className="font-medium text-stone-900">
+                        {currentUserId && issuedByUserId === currentUserId
+                          ? 'You (Organizer)'
+                          : `Authorized Issuer (${issuedByUserId.slice(0, 8)})`}
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {order.customerPhone && (
                   <div className="flex items-start gap-2">
                     <Phone className="w-4 h-4 text-stone-400 shrink-0 mt-0.5" />
@@ -430,7 +525,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             </div>
           </section>
 
-          {/* Refund Metrics Bar */}
+          {/* Refund Metrics Bar (ordinary paid/free orders only; hidden for complimentary passes) */}
+          {!isComplimentaryOrder && (
           <section aria-label="Refund summary" className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="p-3.5 rounded-xl bg-white border border-stone-200">
               <span className="text-stone-500 block">Already Refunded</span>
@@ -467,6 +563,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               </strong>
             </div>
           </section>
+          )}
 
           {/* Tickets Section */}
           <section aria-label="Order tickets" className="space-y-3">
@@ -640,7 +737,9 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                                 </span>
                                 {isEligibleRefund && (
                                   <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200 text-[11px] font-medium">
-                                    Eligible for Refund
+                                    {isComplimentaryOrder || isFreeOrder
+                                      ? 'Eligible for Cancellation'
+                                      : 'Eligible for Refund'}
                                   </span>
                                 )}
                               </div>
@@ -666,7 +765,12 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
                                     Refunded {new Date(ticket.refundedAt).toLocaleString()}
                                   </span>
                                 )}
-                                {canManageRefunds && refundTicket && !isFreeOrder && (
+                                {ticket.cancelledAt && (
+                                  <span className="text-stone-600">
+                                    Cancelled {new Date(ticket.cancelledAt).toLocaleString()}
+                                  </span>
+                                )}
+                                {canManageRefunds && refundTicket && !isFreeOrder && !isComplimentaryOrder && (
                                   <span>
                                     Allocation:{' '}
                                     {formatCentsExact(refundTicket.allocatedGrossInCents, currency)} +{' '}
@@ -751,8 +855,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
             )}
           </section>
 
-          {/* Refund History */}
-          {canManageRefunds && refundSummary && (
+          {/* Refund History (non-complimentary orders) */}
+          {canManageRefunds && refundSummary && !isComplimentaryOrder && (
             <section aria-label="Refund history" className="space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-mono uppercase tracking-wider font-semibold text-stone-500 flex items-center gap-1.5">
@@ -845,7 +949,15 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-stone-900 hover:bg-black text-white text-xs font-semibold transition-colors shadow-xs"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Refund Tickets
+              {isComplimentaryOrder
+                ? ticketStats.eligibleCount === 1
+                  ? 'Cancel Complimentary Ticket'
+                  : 'Cancel Complimentary Tickets'
+                : isFreeOrder
+                ? ticketStats.eligibleCount === 1
+                  ? 'Cancel Free Ticket'
+                  : 'Cancel Free Tickets'
+                : 'Refund Tickets'}
             </button>
           )}
         </div>
