@@ -271,16 +271,30 @@ export async function getOrderByOrderNumber(
       ? (order.tickets || []).filter((t) => t.id === scopedTicketId)
       : order.tickets || [];
 
+    const itemUnitPriceByTierId = new Map<string, number>();
+    for (const item of order.items || []) {
+      itemUnitPriceByTierId.set(item.ticketTierId, item.unitPriceInCents);
+    }
+
+    const isComplimentaryOrder = Boolean(order.isComplimentary);
+    const isZeroValueOrder = isComplimentaryOrder || order.totalInCents === 0;
+
     const visibleItems = scopedTicketId
-      ? visibleTickets.map((t) => ({
-          id: `scoped_${t.id}`,
-          orderId: order.id,
-          ticketTierId: t.ticketTier?.id || '',
-          quantity: 1,
-          unitPriceInCents: t.ticketTier?.priceInCents ?? 0,
-          subtotalInCents: t.ticketTier?.priceInCents ?? 0,
-          ticketTier: t.ticketTier,
-        }))
+      ? visibleTickets.map((t) => {
+          const tierId = t.ticketTier?.id || '';
+          const unitPriceInCents = isZeroValueOrder
+            ? 0
+            : itemUnitPriceByTierId.get(tierId) ?? t.ticketTier?.priceInCents ?? 0;
+          return {
+            id: `scoped_${t.id}`,
+            orderId: order.id,
+            ticketTierId: tierId,
+            quantity: 1,
+            unitPriceInCents,
+            subtotalInCents: unitPriceInCents,
+            ticketTier: t.ticketTier,
+          };
+        })
       : order.items;
 
     res.json({
@@ -290,13 +304,16 @@ export async function getOrderByOrderNumber(
           id: order.id,
           orderNumber: order.orderNumber,
           status: order.status,
+          isComplimentary: isComplimentaryOrder,
           customerName: order.customerName,
           customerEmail: order.customerEmail,
           customerPhone: order.customerPhone,
           marketingConsent: order.marketingConsent,
           marketingConsentAt: order.marketingConsentAt,
           totalInCents: scopedTicketId
-            ? visibleItems[0]?.subtotalInCents ?? 0
+            ? isZeroValueOrder
+              ? 0
+              : visibleItems[0]?.subtotalInCents ?? 0
             : order.totalInCents,
           currency: order.currency,
           platformFeeInCents: scopedTicketId ? null : order.platformFeeInCents,

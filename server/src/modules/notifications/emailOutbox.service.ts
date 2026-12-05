@@ -94,6 +94,8 @@ export interface OrderSnapshotSource {
   customerName: string;
   totalInCents: number;
   currency: string;
+  isComplimentary?: boolean;
+  complimentaryNote?: string | null;
   createdAt: Date;
   event: {
     title: string;
@@ -464,6 +466,12 @@ export function buildOrderConfirmationSnapshot(
     organizerName,
     totalTickets,
     items,
+    ...(order.isComplimentary
+      ? {
+          isComplimentary: true,
+          complimentaryNote: order.complimentaryNote?.trim() || null,
+        }
+      : {}),
   };
 }
 

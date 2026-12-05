@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import { invalidateEventAvailabilityQueries } from '../../lib/queryCache';
 import {
   OrderRefundStatus,
   RefundQuotePreview,
@@ -102,7 +103,8 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
 
   const canOverrideCheckedIn = Boolean(summary?.capabilities.canOverrideCheckedIn);
   const canShiftFeeToPlatform = Boolean(summary?.capabilities.canShiftFeeToPlatform);
-  const isFreeOrder = Boolean(summary?.order.isFreeOrder);
+  const isComplimentaryOrder = Boolean(summary?.order.isComplimentary);
+  const isFreeOrder = Boolean(summary?.order.isFreeOrder) || isComplimentaryOrder;
 
   const selectedTickets = useMemo(() => {
     if (!summary) return [];
@@ -211,13 +213,17 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
       setIdempotencyKey(`refund-ui-${orderId}-${crypto.randomUUID()}`);
       setSubmitSuccessMessage(
         res.mode === 'FREE_LOCAL_CANCELLED'
-          ? `Cancelled ${res.cancelledTicketIds?.length || 0} free ticket(s) locally.`
+          ? isComplimentaryOrder
+            ? `Cancelled ${res.cancelledTicketIds?.length || 0} complimentary ticket(s).`
+            : `Cancelled ${res.cancelledTicketIds?.length || 0} free ticket(s) locally.`
           : res.replayed
           ? `Refund request #${res.orderRefundId} is already queued (${res.status}).`
           : `Refund queued (${formatCents(res.refundAmountInCents, res.currency)}). Confirmation emails send only after Stripe confirms completion.`
       );
       await refetch();
       await queryClient.invalidateQueries({ queryKey: ['organizer-orders'] });
+      await queryClient.invalidateQueries({ queryKey: ['order-recovery-tickets', orderId] });
+      invalidateEventAvailabilityQueries(queryClient, summary?.order.eventId);
       onRefundUpdated?.();
     },
     onError: (err: any) => {
@@ -260,7 +266,11 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
         <div className="sticky top-0 z-10 bg-white border-b border-stone-200 px-6 py-4 flex items-center justify-between">
           <div>
             <h2 id="order-refund-modal-title" className="text-lg font-bold text-stone-900">
-              {summary ? `Manage Refunds · Order #${summary.order.orderNumber}` : 'Manage Refunds'}
+              {summary
+                ? isComplimentaryOrder
+                  ? `Cancel Complimentary Tickets · Order #${summary.order.orderNumber}`
+                  : `Manage Refunds · Order #${summary.order.orderNumber}`
+                : 'Manage Refunds'}
             </h2>
             {summary && (
               <p className="text-xs text-stone-500 mt-0.5">
@@ -295,33 +305,60 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
 
           {summary && (
             <>
-              {/* Financial Summary Bar */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-stone-50 border border-stone-200 rounded-xl p-4 text-xs">
-                <div>
-                  <span className="text-stone-500 block">Order Paid Total</span>
-                  <strong className="text-sm text-stone-900">
-                    {formatCents(summary.order.totalInCents, summary.order.currency)}
-                  </strong>
+              {/* Summary Bar */}
+              {isComplimentaryOrder ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-stone-50 border border-stone-200 rounded-xl p-4 text-xs">
+                  <div>
+                    <span className="text-stone-500 block">Amount Paid</span>
+                    <strong className="text-sm text-stone-900">$0.00 (Complimentary)</strong>
+                  </div>
+                  <div>
+                    <span className="text-stone-500 block">Reason</span>
+                    <strong className="text-sm text-stone-900">
+                      {summary.order.complimentaryNote || 'Complimentary'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-stone-500 block">Eligible Active</span>
+                    <strong className="text-sm text-emerald-700">
+                      {summary.tickets.filter((t) => t.status === 'ISSUED').length}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-stone-500 block">Already Cancelled</span>
+                    <strong className="text-sm text-stone-700">
+                      {summary.tickets.filter((t) => t.status === 'CANCELLED').length}
+                    </strong>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-stone-500 block">Refunded</span>
-                  <strong className="text-sm text-rose-700">
-                    {formatCents(summary.order.refundedAmountInCents, summary.order.currency)}
-                  </strong>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-stone-50 border border-stone-200 rounded-xl p-4 text-xs">
+                  <div>
+                    <span className="text-stone-500 block">Order Paid Total</span>
+                    <strong className="text-sm text-stone-900">
+                      {formatCents(summary.order.totalInCents, summary.order.currency)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-stone-500 block">Refunded</span>
+                    <strong className="text-sm text-rose-700">
+                      {formatCents(summary.order.refundedAmountInCents, summary.order.currency)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-stone-500 block">Pending Refund</span>
+                    <strong className="text-sm text-amber-700">
+                      {formatCents(summary.order.pendingRefundAmountInCents, summary.order.currency)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-stone-500 block">Remaining Refundable</span>
+                    <strong className="text-sm text-emerald-700">
+                      {formatCents(summary.order.remainingRefundableInCents, summary.order.currency)}
+                    </strong>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-stone-500 block">Pending Refund</span>
-                  <strong className="text-sm text-amber-700">
-                    {formatCents(summary.order.pendingRefundAmountInCents, summary.order.currency)}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-stone-500 block">Remaining Refundable</span>
-                  <strong className="text-sm text-emerald-700">
-                    {formatCents(summary.order.remainingRefundableInCents, summary.order.currency)}
-                  </strong>
-                </div>
-              </div>
+              )}
 
               {submitSuccessMessage && (
                 <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2">
@@ -381,7 +418,9 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
                             </div>
                             {ticket.status === 'CHECKED_IN' && !canOverrideCheckedIn && (
                               <div className="text-[11px] text-amber-700 mt-1">
-                                Checked-in tickets cannot be refunded by organizers.
+                                {isComplimentaryOrder
+                                  ? 'Checked-in complimentary tickets cannot be cancelled by organizers.'
+                                  : 'Checked-in tickets cannot be refunded by organizers.'}
                               </div>
                             )}
                           </div>
@@ -389,7 +428,9 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
 
                         <div className="flex items-center gap-3 shrink-0">
                           <span className="font-mono text-stone-700">
-                            {isFreeOrder
+                            {isComplimentaryOrder
+                              ? '$0.00'
+                              : isFreeOrder
                               ? 'FREE'
                               : formatCents(
                                   ticket.allocatedGrossInCents +
@@ -461,7 +502,11 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
                         onChange={(e) => setRestoreInventory(e.target.checked)}
                         className="h-4 w-4 rounded border-stone-300"
                       />
-                      Restore tier inventory (if event sales remain active)
+                      Restore tier inventory (
+                      {isComplimentaryOrder
+                        ? 'returns spots to tier capacity if event remains open, including hidden/paused tiers'
+                        : 'if event sales remain active'}
+                      )
                     </label>
 
                     {!isFreeOrder && (
@@ -507,9 +552,19 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
                     <div className="bg-white border border-stone-200 rounded-lg p-3.5 space-y-2">
                       <div className="font-semibold text-stone-900">
                         {quotePreview.isFreeCancellation
-                          ? 'Free Ticket Cancellation Preview'
+                          ? isComplimentaryOrder
+                            ? 'Complimentary Ticket Cancellation Preview'
+                            : 'Free Ticket Cancellation Preview'
                           : 'Authoritative Refund Quote Preview'}
                       </div>
+                      {quotePreview.isFreeCancellation && isComplimentaryOrder && (
+                        <p className="text-stone-600 leading-relaxed">
+                          Cancelling immediately invalidates the selected complimentary ticket(s) for door check-in and PDF download. No payment or monetary refund is processed.
+                          {restoreInventory
+                            ? ' Restoring inventory returns the selected ticket count to the tier capacity when the event is still open.'
+                            : ' Tier sold count will remain unchanged.'}
+                        </p>
+                      )}
                       {!quotePreview.isFreeCancellation && (
                         <div className="grid grid-cols-2 gap-y-1 text-stone-600">
                           <span>Ticket Subtotal:</span>
@@ -563,9 +618,12 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
                           className="mt-0.5 h-4 w-4 rounded border-stone-300"
                         />
                         <span>
-                          I confirm immediately voiding the selected ticket(s) and{' '}
+                          I confirm immediately voiding the selected{' '}
+                          {isComplimentaryOrder ? 'complimentary ' : ''}ticket(s) and{' '}
                           {quotePreview.isFreeCancellation
-                            ? 'cancelling them locally.'
+                            ? isComplimentaryOrder
+                              ? 'cancelling them locally with no monetary refund.'
+                              : 'cancelling them locally.'
                             : `initiating a ${formatCents(quotePreview.buyerRefundAmountInCents, quotePreview.currency)} refund to the buyer.`}
                         </span>
                       </label>
@@ -579,7 +637,11 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
                         >
                           {initiateMutation.isPending && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                           {quotePreview.isFreeCancellation
-                            ? 'Confirm Free Cancellation'
+                            ? isComplimentaryOrder
+                              ? selectedTicketIds.length === 1
+                                ? 'Cancel Complimentary Ticket'
+                                : 'Cancel Complimentary Tickets'
+                              : 'Confirm Free Cancellation'
                             : 'Confirm & Queue Refund'}
                         </button>
                       </div>
@@ -588,7 +650,8 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
                 </div>
               )}
 
-              {/* Historical & Active Refunds */}
+              {/* Historical & Active Refunds (hidden for complimentary orders) */}
+              {!isComplimentaryOrder && (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-stone-900 flex items-center gap-1.5">
@@ -648,6 +711,7 @@ export const OrderRefundModal: React.FC<OrderRefundModalProps> = ({
                   </div>
                 )}
               </div>
+              )}
             </>
           )}
         </div>

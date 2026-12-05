@@ -474,6 +474,7 @@ async function restoreTierInventoryForTicketsInTx(
   params: {
     eventId: string;
     ticketTierIds: string[];
+    allowHiddenOrPausedRestore?: boolean;
   }
 ): Promise<{ restoredCount: number; tiersToAdvanceWaitlist: string[]; restoredTierIds: Set<string> }> {
   if (params.ticketTierIds.length === 0) {
@@ -533,11 +534,15 @@ async function restoreTierInventoryForTicketsInTx(
     const requestedRestore = countByTier.get(tier.id) ?? 0;
     if (requestedRestore <= 0) continue;
 
-    // Do not restore capacity automatically when tier sales are disabled/closed
+    const tierHidden = isTicketTierHidden(tier);
+    const tierSalesDisabled = isTicketTierSalesDisabled(tier);
+    const tierSalesEnded = Boolean(tier.salesEndAt && tier.salesEndAt < now);
+
+    // Do not restore capacity automatically when tier sales are disabled/closed,
+    // except for explicit complimentary-ticket revocation on hidden/paused tiers.
     if (
-      isTicketTierHidden(tier) ||
-      isTicketTierSalesDisabled(tier) ||
-      (tier.salesEndAt && tier.salesEndAt < now)
+      tierSalesEnded ||
+      (!params.allowHiddenOrPausedRestore && (tierHidden || tierSalesDisabled))
     ) {
       continue;
     }
@@ -545,12 +550,15 @@ async function restoreTierInventoryForTicketsInTx(
     const actualDecrement = Math.min(requestedRestore, Math.max(0, tier.soldQuantity));
     const newSold = Math.max(0, tier.soldQuantity - actualDecrement);
     const availableAfter = tier.totalCapacity - newSold - tier.reservedQuantity;
+    const tierOpenForPublicWaitlist = !tierHidden && !tierSalesDisabled && !tierSalesEnded;
 
     await tx.ticketTier.update({
       where: { id: tier.id },
       data: {
         soldQuantity: newSold,
-        ...(tier.status === TicketTierStatus.SOLD_OUT && availableAfter > 0
+        ...(tierOpenForPublicWaitlist &&
+        tier.status === TicketTierStatus.SOLD_OUT &&
+        availableAfter > 0
           ? { status: TicketTierStatus.ACTIVE }
           : {}),
       },
@@ -559,7 +567,7 @@ async function restoreTierInventoryForTicketsInTx(
     if (actualDecrement > 0) {
       restoredCount += actualDecrement;
       restoredTierIds.add(tier.id);
-      if (tier.waitlistEnabled && availableAfter > 0) {
+      if (tierOpenForPublicWaitlist && tier.waitlistEnabled && availableAfter > 0) {
         tiersToAdvanceWaitlist.push(tier.id);
       }
     }
@@ -925,9 +933,9 @@ export async function executeLocalFreeTicketCancellationInTx(
   const uniqueTicketIds = Array.from(new Set(params.ticketIds)).sort();
 
   const orderRows = await tx.$queryRaw<
-    Array<{ id: string; eventId: string; totalInCents: number }>
+    Array<{ id: string; eventId: string; totalInCents: number; isComplimentary?: boolean }>
   >`
-    SELECT id, "eventId", "totalInCents"
+    SELECT id, "eventId", "totalInCents", "isComplimentary"
     FROM "Order"
     WHERE id = ${params.orderId}
     FOR UPDATE
@@ -981,9 +989,12 @@ export async function executeLocalFreeTicketCancellationInTx(
   });
   const lockedSet = new Set(existingLocks.map((l) => l.ticketId));
 
+  const isComplimentaryOrder = Boolean(lockedOrder.isComplimentary);
+
   const plan = computeLocalFreeTicketCancellationPlan({
     orderId: lockedOrder.id,
     orderTotalInCents: lockedOrder.totalInCents,
+    isComplimentaryOrder,
     initiatorRole: params.initiatorRole,
     initiatedByUserId: params.initiatedByUserId,
     reason: params.reason,
@@ -1021,6 +1032,7 @@ export async function executeLocalFreeTicketCancellationInTx(
     const invRes = await restoreTierInventoryForTicketsInTx(tx, {
       eventId: lockedOrder.eventId,
       ticketTierIds: tierIdsToRestore,
+      allowHiddenOrPausedRestore: isComplimentaryOrder,
     });
     inventoryRestoredCount = invRes.restoredCount;
     tiersToAdvanceWaitlist = invRes.tiersToAdvanceWaitlist;

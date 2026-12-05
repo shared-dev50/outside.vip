@@ -23,6 +23,7 @@ import { staffInvitationRouter } from './modules/staff/staffInvitation.routes.js
 import { scannerRouter } from './modules/scanner/scanner.routes.js';
 import promotionsRouter from './modules/promotions/promotions.routes.js';
 import { contactRouter } from './modules/contact/contact.routes.js';
+import { adminRouter } from './modules/admin/admin.routes.js';
 import {
   teamRouter,
   hostRouter,
@@ -81,6 +82,7 @@ app.use('/api/places', placesRouter);
 app.use('/api/staff/invitations', staffInvitationRouter);
 app.use('/api/scanner', scannerRouter);
 app.use('/api/contact', contactRouter);
+app.use('/api/admin', adminRouter);
 app.use('/r', promotionsRouter);
 app.use('/api/r', promotionsRouter);
 app.get('/events/:slug', handlePublicEventCrawler);

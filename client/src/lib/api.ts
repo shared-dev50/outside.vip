@@ -47,6 +47,24 @@ import {
   ContactSubmissionInput,
   ContactSubmissionResult,
 } from '../types';
+import type {
+  AdminActivityCategory,
+  AdminActivityData,
+  AdminActivityStatusFilter,
+  AdminAccountStatus,
+  AdminEventsListData,
+  AdminFinanceReportData,
+  AdminOrderItem,
+  AdminOrdersListData,
+  AdminOrganizerDetailData,
+  AdminOrganizerEventsData,
+  AdminOrganizerOrdersData,
+  AdminOrganizerVerificationFilter,
+  AdminOrganizersListData,
+  AdminOverviewData,
+  AdminUsersListData,
+} from '../types/admin';
+import type { EventStatus, OrderStatus, Role } from '../types';
 
 export interface EventStaffMember {
   id: string;
@@ -453,6 +471,7 @@ export const api = {
     listEvents: () => request<{ events: OrganizerEventItem[] }>('/organizer/events'),
     getOrders: (params?: {
       status?: string;
+      category?: 'ALL' | 'PAID' | 'FREE' | 'COMPLIMENTARY';
       eventId?: string;
       search?: string;
       page?: number;
@@ -462,6 +481,9 @@ export const api = {
     }) => {
       const searchParams = new URLSearchParams();
       if (params?.status) searchParams.append('status', params.status);
+      if (params?.category && params.category !== 'ALL') {
+        searchParams.append('category', params.category);
+      }
       if (params?.eventId) searchParams.append('eventId', params.eventId);
       if (params?.search) searchParams.append('search', params.search);
       if (params?.page) searchParams.append('page', params.page.toString());
@@ -539,6 +561,20 @@ export const api = {
       }),
     getWaitlist: (eventId: string) =>
       request<OrganizerWaitlistResponse>(`/organizer/events/${eventId}/waitlist`),
+    issueComplimentaryTickets: (
+      eventId: string,
+      payload: import('../types').IssueComplimentaryTicketsPayload
+    ) =>
+      request<import('../types').IssueComplimentaryTicketsResult>(
+        `/organizer/events/${encodeURIComponent(eventId)}/complimentary-tickets`,
+        {
+          method: 'POST',
+          headers: payload.idempotencyKey
+            ? { 'Idempotency-Key': payload.idempotencyKey }
+            : undefined,
+          body: JSON.stringify(payload),
+        }
+      ),
     getOrderTickets: (orderId: string) =>
       request<OrganizerOrderTicketsResponse>(
         `/organizer/orders/${encodeURIComponent(orderId)}/tickets`
@@ -1352,6 +1388,196 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(data),
       });
+    },
+  },
+  admin: {
+    getOverview: async (): Promise<AdminOverviewData> => {
+      return request<AdminOverviewData>('/admin/overview');
+    },
+    getFinance: async (params?: {
+      startDate?: string;
+      endDate?: string;
+    }): Promise<AdminFinanceReportData> => {
+      const query = new URLSearchParams();
+      if (params?.startDate) query.append('startDate', params.startDate);
+      if (params?.endDate) query.append('endDate', params.endDate);
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminFinanceReportData>(`/admin/finance${queryStr}`);
+    },
+    listOrganizers: async (params?: {
+      search?: string;
+      status?: AdminAccountStatus;
+      emailVerified?: boolean;
+      verificationStatus?: AdminOrganizerVerificationFilter;
+      page?: number;
+      limit?: number;
+    }): Promise<AdminOrganizersListData> => {
+      const query = new URLSearchParams();
+      if (params?.search) query.append('search', params.search);
+      if (params?.status) query.append('status', params.status);
+      if (params?.emailVerified !== undefined) {
+        query.append('emailVerified', String(params.emailVerified));
+      }
+      if (params?.verificationStatus) {
+        query.append('verificationStatus', params.verificationStatus);
+      }
+      if (params?.page) query.append('page', String(params.page));
+      if (params?.limit) query.append('limit', String(params.limit));
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminOrganizersListData>(`/admin/organizers${queryStr}`);
+    },
+    getOrganizerDetail: async (
+      organizerId: string,
+      params?: { startDate?: string; endDate?: string }
+    ): Promise<AdminOrganizerDetailData> => {
+      const query = new URLSearchParams();
+      if (params?.startDate) query.append('startDate', params.startDate);
+      if (params?.endDate) query.append('endDate', params.endDate);
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminOrganizerDetailData>(
+        `/admin/organizers/${encodeURIComponent(organizerId)}${queryStr}`
+      );
+    },
+    listOrganizerEvents: async (
+      organizerId: string,
+      params?: {
+        search?: string;
+        status?: EventStatus;
+        startDate?: string;
+        endDate?: string;
+        dateBasis?: 'startAt' | 'createdAt';
+        page?: number;
+        limit?: number;
+      }
+    ): Promise<AdminOrganizerEventsData> => {
+      const query = new URLSearchParams();
+      if (params?.search) query.append('search', params.search);
+      if (params?.status) query.append('status', params.status);
+      if (params?.startDate) query.append('startDate', params.startDate);
+      if (params?.endDate) query.append('endDate', params.endDate);
+      if (params?.dateBasis) query.append('dateBasis', params.dateBasis);
+      if (params?.page) query.append('page', String(params.page));
+      if (params?.limit) query.append('limit', String(params.limit));
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminOrganizerEventsData>(
+        `/admin/organizers/${encodeURIComponent(organizerId)}/events${queryStr}`
+      );
+    },
+    listOrganizerOrders: async (
+      organizerId: string,
+      params?: {
+        search?: string;
+        status?: OrderStatus | 'PAID';
+        paymentStatus?: string;
+        refundStatus?: AdminOrderItem['refundStatus'];
+        startDate?: string;
+        endDate?: string;
+        page?: number;
+        limit?: number;
+      }
+    ): Promise<AdminOrganizerOrdersData> => {
+      const query = new URLSearchParams();
+      if (params?.search) query.append('search', params.search);
+      if (params?.status) query.append('status', params.status);
+      if (params?.paymentStatus) query.append('paymentStatus', params.paymentStatus);
+      if (params?.refundStatus) query.append('refundStatus', params.refundStatus);
+      if (params?.startDate) query.append('startDate', params.startDate);
+      if (params?.endDate) query.append('endDate', params.endDate);
+      if (params?.page) query.append('page', String(params.page));
+      if (params?.limit) query.append('limit', String(params.limit));
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminOrganizerOrdersData>(
+        `/admin/organizers/${encodeURIComponent(organizerId)}/orders${queryStr}`
+      );
+    },
+    listUsers: async (params?: {
+      search?: string;
+      role?: Role;
+      status?: AdminAccountStatus;
+      emailVerified?: boolean;
+      page?: number;
+      limit?: number;
+    }): Promise<AdminUsersListData> => {
+      const query = new URLSearchParams();
+      if (params?.search) query.append('search', params.search);
+      if (params?.role) query.append('role', params.role);
+      if (params?.status) query.append('status', params.status);
+      if (params?.emailVerified !== undefined) {
+        query.append('emailVerified', String(params.emailVerified));
+      }
+      if (params?.page) query.append('page', String(params.page));
+      if (params?.limit) query.append('limit', String(params.limit));
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminUsersListData>(`/admin/users${queryStr}`);
+    },
+    listEvents: async (params?: {
+      search?: string;
+      status?: EventStatus;
+      organizerId?: string;
+      startDate?: string;
+      endDate?: string;
+      dateBasis?: 'startAt' | 'createdAt';
+      page?: number;
+      limit?: number;
+    }): Promise<AdminEventsListData> => {
+      const query = new URLSearchParams();
+      if (params?.search) query.append('search', params.search);
+      if (params?.status) query.append('status', params.status);
+      if (params?.organizerId) query.append('organizerId', params.organizerId);
+      if (params?.startDate) query.append('startDate', params.startDate);
+      if (params?.endDate) query.append('endDate', params.endDate);
+      if (params?.dateBasis) query.append('dateBasis', params.dateBasis);
+      if (params?.page) query.append('page', String(params.page));
+      if (params?.limit) query.append('limit', String(params.limit));
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminEventsListData>(`/admin/events${queryStr}`);
+    },
+    listOrders: async (params?: {
+      search?: string;
+      organizerId?: string;
+      eventId?: string;
+      status?: OrderStatus | 'PAID';
+      paymentStatus?: string;
+      refundStatus?: AdminOrderItem['refundStatus'];
+      startDate?: string;
+      endDate?: string;
+      page?: number;
+      limit?: number;
+    }): Promise<AdminOrdersListData> => {
+      const query = new URLSearchParams();
+      if (params?.search) query.append('search', params.search);
+      if (params?.organizerId) query.append('organizerId', params.organizerId);
+      if (params?.eventId) query.append('eventId', params.eventId);
+      if (params?.status) query.append('status', params.status);
+      if (params?.paymentStatus) query.append('paymentStatus', params.paymentStatus);
+      if (params?.refundStatus) query.append('refundStatus', params.refundStatus);
+      if (params?.startDate) query.append('startDate', params.startDate);
+      if (params?.endDate) query.append('endDate', params.endDate);
+      if (params?.page) query.append('page', String(params.page));
+      if (params?.limit) query.append('limit', String(params.limit));
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminOrdersListData>(`/admin/orders${queryStr}`);
+    },
+    listActivity: async (params?: {
+      type?: AdminActivityCategory | AdminActivityCategory[];
+      status?: AdminActivityStatusFilter;
+      startDate?: string;
+      endDate?: string;
+      page?: number;
+      limit?: number;
+    }): Promise<AdminActivityData> => {
+      const query = new URLSearchParams();
+      if (params?.type) {
+        const typeStr = Array.isArray(params.type) ? params.type.join(',') : params.type;
+        if (typeStr) query.append('type', typeStr);
+      }
+      if (params?.status) query.append('status', params.status);
+      if (params?.startDate) query.append('startDate', params.startDate);
+      if (params?.endDate) query.append('endDate', params.endDate);
+      if (params?.page) query.append('page', String(params.page));
+      if (params?.limit) query.append('limit', String(params.limit));
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminActivityData>(`/admin/activity${queryStr}`);
     },
   },
 };

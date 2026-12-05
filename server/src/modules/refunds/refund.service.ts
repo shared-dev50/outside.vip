@@ -105,6 +105,9 @@ export interface OrderRefundSummaryResponse {
     organizerNetInCents: number;
     paymentProvider: PaymentProvider;
     isFreeOrder: boolean;
+    isComplimentary: boolean;
+    issuedByUserId: string | null;
+    complimentaryNote: string | null;
     customerName: string;
     customerEmail: string;
     eventId: string;
@@ -340,17 +343,25 @@ export async function getOrderRefundSummary(
     }
   }
 
+  const isZeroDollarOrder = Boolean(order.isComplimentary) || order.totalInCents === 0;
+
   const serializedTickets: SerializedRefundTicket[] = order.tickets.map((t) => {
     const alloc = allocationMap.get(t.id);
     const hasVerifiedAllocation =
       order.totalInCents === 0 ||
       Boolean(alloc) ||
       (t.allocatedGrossInCents !== null && t.allocatedBuyerTotalInCents !== null);
-    const gross = alloc?.allocatedGrossInCents ?? t.allocatedGrossInCents ?? t.ticketTier?.priceInCents ?? 0;
+    const gross =
+      alloc?.allocatedGrossInCents ??
+      t.allocatedGrossInCents ??
+      (isZeroDollarOrder ? 0 : t.ticketTier?.priceInCents ?? 0);
     const platform = alloc?.allocatedPlatformFeeInCents ?? t.allocatedPlatformFeeInCents ?? 0;
     const service = alloc?.allocatedServiceFeeInCents ?? t.allocatedServiceFeeInCents ?? 0;
     const processing = alloc?.allocatedProcessingFeeInCents ?? t.allocatedProcessingFeeInCents ?? 0;
-    const buyerTotal = alloc?.allocatedBuyerTotalInCents ?? t.allocatedBuyerTotalInCents ?? gross;
+    const buyerTotal =
+      alloc?.allocatedBuyerTotalInCents ??
+      t.allocatedBuyerTotalInCents ??
+      (isZeroDollarOrder ? 0 : gross);
     const hasLock = t.refundAllocations.length > 0;
 
     return {
@@ -432,6 +443,9 @@ export async function getOrderRefundSummary(
       organizerNetInCents: order.organizerNetInCents,
       paymentProvider: order.paymentProvider,
       isFreeOrder: order.totalInCents === 0,
+      isComplimentary: Boolean(order.isComplimentary),
+      issuedByUserId: order.issuedByUserId ?? null,
+      complimentaryNote: order.complimentaryNote ?? null,
       customerName: order.customerName,
       customerEmail: order.customerEmail,
       eventId: order.event.id,
@@ -511,6 +525,7 @@ export async function previewOrderTicketRefund(
         const plan = computeLocalFreeTicketCancellationPlan({
           orderId: order.id,
           orderTotalInCents: order.totalInCents,
+          isComplimentaryOrder: Boolean(order.isComplimentary),
           initiatorRole,
           initiatedByUserId: user.userId,
           reason: 'Refund preview check',

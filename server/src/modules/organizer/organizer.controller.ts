@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
-import { AccountStatus, EventStatus, TicketTierStatus, OrderStatus, TicketStatus, RecurrenceFrequency, Role, EventStaffStatus, EventTeamRole, TeamMemberStatus, Prisma } from '@prisma/client';
+import { AccountStatus, EventStatus, TicketTierStatus, OrderStatus, PaymentProvider, TicketStatus, RecurrenceFrequency, Role, EventStaffStatus, EventTeamRole, TeamMemberStatus, Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import {
   createEventSchema,
@@ -4319,7 +4319,7 @@ export async function getOrganizerOrders(
     const organizerId = req.user.userId;
 
     const query = organizerOrdersQuerySchema.parse(req.query);
-    const { status: statuses, eventId, search, page, limit, sortBy, sortOrder } = query;
+    const { status: statuses, eventId, category, search, page, limit, sortBy, sortOrder } = query;
 
     let targetEventId: string | undefined = undefined;
     let isTargetEventOwner = false;
@@ -4422,6 +4422,21 @@ export async function getOrganizerOrders(
       }
     }
 
+    if (category === 'COMPLIMENTARY') {
+      andConditions.push({ isComplimentary: true });
+    } else if (category === 'FREE') {
+      andConditions.push({
+        isComplimentary: false,
+        OR: [{ paymentProvider: PaymentProvider.FREE }, { totalInCents: 0 }],
+      });
+    } else if (category === 'PAID') {
+      andConditions.push({
+        isComplimentary: false,
+        paymentProvider: { not: PaymentProvider.FREE },
+        totalInCents: { gt: 0 },
+      });
+    }
+
     if (search) {
       const normalizedOrderSearch = search.startsWith('#')
         ? search.replace(/^#+/, '').trim()
@@ -4454,6 +4469,9 @@ export async function getOrganizerOrders(
           id: true,
           orderNumber: true,
           status: true,
+          isComplimentary: true,
+          issuedByUserId: true,
+          complimentaryNote: true,
           customerName: true,
           customerEmail: true,
           customerPhone: true,
@@ -4511,7 +4529,19 @@ export async function getOrganizerOrders(
       const ticketSubtotalInCents = hasAuthoritativeItems
         ? order.items.reduce((sum, item) => sum + item.subtotalInCents, 0)
         : null;
-      const paymentStatus = order.status === OrderStatus.COMPLETED ? 'PAID' : order.status;
+      const isComplimentaryOrder = Boolean((order as { isComplimentary?: boolean }).isComplimentary);
+      const isPublicFreeOrder =
+        !isComplimentaryOrder &&
+        ((order as { paymentProvider?: PaymentProvider }).paymentProvider === PaymentProvider.FREE ||
+          order.totalInCents === 0);
+      const paymentStatus =
+        order.status === OrderStatus.COMPLETED
+          ? isComplimentaryOrder
+            ? 'COMPLIMENTARY'
+            : isPublicFreeOrder
+            ? 'FREE'
+            : 'PAID'
+          : order.status;
       const canManageRefunds =
         isAdmin || (isOrganizerRole && order.event.organizerId === organizerId);
 
@@ -4520,6 +4550,9 @@ export async function getOrganizerOrders(
         orderNumber: order.orderNumber,
         status: order.status,
         paymentStatus,
+        isComplimentary: isComplimentaryOrder,
+        issuedByUserId: (order as { issuedByUserId?: string | null }).issuedByUserId ?? null,
+        complimentaryNote: (order as { complimentaryNote?: string | null }).complimentaryNote ?? null,
         customerName: order.customerName,
         customerEmail: order.customerEmail,
         customerPhone: order.customerPhone,

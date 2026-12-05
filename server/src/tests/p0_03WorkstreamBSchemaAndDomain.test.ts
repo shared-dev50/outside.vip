@@ -671,6 +671,88 @@ describe('Stage 4 P0-03 Workstream B — Refund Schema & Domain Foundation', () 
         ).toThrow(RefundDomainRuleError);
       }
     });
+
+    it('allows local $0 cancellation on paid tiers ONLY for $0 complimentary orders, while preserving paid-order isolation', () => {
+      // 1. Complimentary $0 order on a $25 paid tier succeeds with zero Stripe/ledger impact
+      const compPlan = computeLocalFreeTicketCancellationPlan({
+        orderId: 'order_comp_2500',
+        orderTotalInCents: 0,
+        isComplimentaryOrder: true,
+        initiatorRole: RefundInitiatorRole.ORGANIZER,
+        initiatedByUserId: 'org_user_1',
+        reason: 'Sponsor guest cancelled',
+        tickets: [
+          {
+            id: 't_comp_1',
+            orderId: 'order_comp_2500',
+            ticketTierId: 'tier_paid_2500',
+            status: TicketStatus.ISSUED,
+            hasActiveOrConfirmedRefundLock: false,
+            tierPriceInCents: 2500,
+            allocatedGrossInCents: 0,
+            allocatedPlatformFeeInCents: 0,
+            allocatedServiceFeeInCents: 0,
+            allocatedProcessingFeeInCents: 0,
+            allocatedBuyerTotalInCents: 0,
+          },
+        ],
+      });
+
+      expect(compPlan.action).toBe('LOCAL_FREE_TICKET_CANCELLATION');
+      expect(compPlan.stripeRefundAmountInCents).toBe(0);
+      expect(compPlan.ledgerRefundAmountInCents).toBe(0);
+      expect(compPlan.createOrderRefundRecord).toBe(false);
+
+      // 2. Non-complimentary order with $0 total on the same $25 paid tier MUST be rejected
+      expect(() =>
+        validateFreeTicketCancellationSelection({
+          orderId: 'order_non_comp_2500',
+          orderTotalInCents: 0,
+          isComplimentaryOrder: false,
+          initiatorRole: RefundInitiatorRole.ORGANIZER,
+          tickets: [
+            {
+              id: 't_non_comp_1',
+              orderId: 'order_non_comp_2500',
+              ticketTierId: 'tier_paid_2500',
+              status: TicketStatus.ISSUED,
+              hasActiveOrConfirmedRefundLock: false,
+              tierPriceInCents: 2500,
+              allocatedGrossInCents: 0,
+              allocatedPlatformFeeInCents: 0,
+              allocatedServiceFeeInCents: 0,
+              allocatedProcessingFeeInCents: 0,
+              allocatedBuyerTotalInCents: 0,
+            },
+          ],
+        })
+      ).toThrow(/paid tier/);
+
+      // 3. Even if isComplimentaryOrder is set erroneously on a non-zero total order, reject local cancellation
+      expect(() =>
+        validateFreeTicketCancellationSelection({
+          orderId: 'order_paid_shared_tier',
+          orderTotalInCents: 2800,
+          isComplimentaryOrder: true,
+          initiatorRole: RefundInitiatorRole.ADMIN,
+          tickets: [
+            {
+              id: 't_paid_shared_1',
+              orderId: 'order_paid_shared_tier',
+              ticketTierId: 'tier_paid_2500',
+              status: TicketStatus.ISSUED,
+              hasActiveOrConfirmedRefundLock: false,
+              tierPriceInCents: 2500,
+              allocatedGrossInCents: 0,
+              allocatedPlatformFeeInCents: 0,
+              allocatedServiceFeeInCents: 0,
+              allocatedProcessingFeeInCents: 0,
+              allocatedBuyerTotalInCents: 0,
+            },
+          ],
+        })
+      ).toThrow(/orderTotalInCents === 0/);
+    });
   });
 
   describe('Counter reconciliation & amount parity (reconcileOrderRefundCountersFromRecords)', () => {

@@ -221,8 +221,9 @@ model User {
   payoutDetails      OrganizerPayoutDetails?
   events             Event[]                 @relation("OrganizerEvents")
   eventSeries        EventSeries[]           @relation("OrganizerSeries")
-  orders             Order[]
-  checkIns           CheckInLog[]            @relation("ScannerLogs")
+  orders                    Order[]
+  issuedComplimentaryOrders Order[]                @relation("IssuedComplimentaryOrders")
+  checkIns                  CheckInLog[]            @relation("ScannerLogs")
   ticketsScanned     Ticket[]                @relation("ScannerTickets")
   balance            OrganizerBalance?
   ledgerEntries      FinancialLedgerEntry[]  @relation("OrganizerLedger")
@@ -528,6 +529,10 @@ model Order {
   refundedAmountInCents       Int @default(0)
   pendingRefundAmountInCents Int @default(0)
   orderAccessToken    String? @unique
+  isComplimentary     Boolean @default(false)
+  issuedByUserId      String?
+  issuedByUser        User?   @relation("IssuedComplimentaryOrders", fields: [issuedByUserId], references: [id], onDelete: SetNull)
+  complimentaryNote   String?
 
   idempotencyKey   String          @unique
   paymentProvider  PaymentProvider @default(STRIPE)
@@ -568,6 +573,7 @@ model Order {
   @@index([orderNumber])
   @@index([customerEmail])
   @@index([eventId, status])
+  @@index([eventId, isComplimentary])
   @@index([expiresAt, status])
   @@index([orderAccessToken])
   @@index([status, paymentProvider, stripeSettlementStatus, stripeSettlementNextAttemptAt])

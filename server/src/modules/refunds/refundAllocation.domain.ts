@@ -598,7 +598,7 @@ export interface FreeTicketCancellationSnapshot {
   ticketTierId: string;
   status: TicketStatus;
   hasActiveOrConfirmedRefundLock: boolean;
-  /** Optional unit gross price of the ticket tier in cents; if provided on a paid tier (> 0), rejects local-only cancellation. */
+  /** Optional unit gross price of the ticket tier in cents; paid tiers (> 0) require isComplimentaryOrder === true and orderTotalInCents === 0 for local cancellation. */
   tierPriceInCents?: number | null;
   allocatedGrossInCents?: number | null;
   allocatedPlatformFeeInCents?: number | null;
@@ -610,6 +610,7 @@ export interface FreeTicketCancellationSnapshot {
 export interface ValidateFreeTicketCancellationParams {
   orderId: string;
   orderTotalInCents: number;
+  isComplimentaryOrder?: boolean;
   initiatorRole: RefundInitiatorRole;
   tickets: FreeTicketCancellationSnapshot[];
 }
@@ -666,6 +667,14 @@ export function validateFreeTicketCancellationSelection(
     );
   }
 
+  const isComplimentaryOrder = params.isComplimentaryOrder === true;
+  if (isComplimentaryOrder && params.orderTotalInCents !== 0) {
+    throw new RefundDomainRuleError(
+      'PAID_TICKET_REQUIRES_MONETARY_REFUND',
+      `Complimentary order free-ticket cancellation requires orderTotalInCents === 0, received ${params.orderTotalInCents}`
+    );
+  }
+
   if (params.tickets.length === 0) {
     throw new RefundDomainRuleError(
       'EMPTY_TICKET_SELECTION',
@@ -712,10 +721,12 @@ export function validateFreeTicketCancellationSelection(
     }
 
     if (typeof ticket.tierPriceInCents === 'number' && ticket.tierPriceInCents > 0) {
-      throw new RefundDomainRuleError(
-        'PAID_TICKET_REQUIRES_MONETARY_REFUND',
-        `Ticket ${ticket.id} belongs to paid tier (${ticket.tierPriceInCents} cents) and must use the monetary refund workflow`
-      );
+      if (!isComplimentaryOrder || params.orderTotalInCents !== 0) {
+        throw new RefundDomainRuleError(
+          'PAID_TICKET_REQUIRES_MONETARY_REFUND',
+          `Ticket ${ticket.id} belongs to paid tier (${ticket.tierPriceInCents} cents) and must use the monetary refund workflow`
+        );
+      }
     }
 
     const allocFields = [
@@ -787,6 +798,7 @@ export function computeLocalFreeTicketCancellationPlan(
   validateFreeTicketCancellationSelection({
     orderId: params.orderId,
     orderTotalInCents: params.orderTotalInCents,
+    isComplimentaryOrder: params.isComplimentaryOrder,
     initiatorRole: params.initiatorRole,
     tickets: params.tickets,
   });

@@ -2,11 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck, Mail, RefreshCw, AlertCircle, CheckCircle2, Sparkles, LogOut } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/api';
+import { User } from '../../types';
 
 interface EmailVerificationGateProps {
   title?: string;
   subtitle?: string;
-  onVerified?: () => void;
+  onVerified?: (verifiedUser?: User) => void;
 }
 
 export const EmailVerificationGate: React.FC<EmailVerificationGateProps> = ({
@@ -42,9 +43,9 @@ export const EmailVerificationGate: React.FC<EmailVerificationGateProps> = ({
     setError(null);
     setInfoMessage(null);
     try {
-      await verifyEmail(cleaned);
+      const verifiedUser = await verifyEmail(cleaned);
       if (onVerified) {
-        onVerified();
+        onVerified(verifiedUser);
       }
     } catch (err: any) {
       setError(err?.message || 'Verification failed. Please check the code and try again.');
