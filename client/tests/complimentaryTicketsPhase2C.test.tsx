@@ -187,8 +187,8 @@ class MiniElement extends MiniNode {
   selected = false;
   type = '';
   classList = {
-    add: () => {},
-    remove: () => {},
+    add: () => { },
+    remove: () => { },
     contains: () => false,
   };
 
@@ -236,8 +236,8 @@ class MiniElement extends MiniNode {
   hasAttribute(name: string): boolean {
     return this.attributes.has(name);
   }
-  focus() {}
-  blur() {}
+  focus() { }
+  blur() { }
   getBoundingClientRect() {
     return { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 };
   }
@@ -298,8 +298,8 @@ function setupMiniDom() {
     HTMLInputElement: MiniElement,
     HTMLTextAreaElement: MiniElement,
     HTMLSelectElement: MiniElement,
-    HTMLIFrameElement: class {},
-    ShadowRoot: class {},
+    HTMLIFrameElement: class { },
+    ShadowRoot: class { },
     SVGElement: MiniElement,
     Event: MiniEvent,
     MouseEvent: MiniEvent,
@@ -764,7 +764,7 @@ describe('Phase 2C — Organizer Complimentary Tickets UI, Orders, Recovery & Ca
     const formPropsKey = Object.keys(form).find((k) => k.startsWith('__reactProps$'))!;
 
     await act(async () => {
-      (form as any)[formPropsKey].onSubmit({ preventDefault: () => {} });
+      (form as any)[formPropsKey].onSubmit({ preventDefault: () => { } });
     });
     await flushMicrotasks();
 
@@ -783,7 +783,7 @@ describe('Phase 2C — Organizer Complimentary Tickets UI, Orders, Recovery & Ca
 
     // Retry uncertain request -> reuses identical idempotencyKey and succeeds!
     await act(async () => {
-      (form as any)[formPropsKey].onSubmit({ preventDefault: () => {} });
+      (form as any)[formPropsKey].onSubmit({ preventDefault: () => { } });
     });
     await flushMicrotasks();
 
