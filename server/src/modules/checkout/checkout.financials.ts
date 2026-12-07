@@ -43,7 +43,7 @@ export function calculateFinancialBreakdown(
 }
 
 export const PLATFORM_FEE_PERCENT = 10;
-export const SERVICE_FEE_CENTS = 95;
+export const SERVICE_FEE_CENTS = 50;
 export const STRIPE_PERCENT = 0.029;
 export const STRIPE_FIXED_CENTS = 30;
 export const MIN_POSITIVE_GROSS_PRICE_CENTS = 1;
@@ -78,7 +78,7 @@ export interface CombinedEarningsBreakdown {
 
 /**
  * Calculates the all-in display price in integer cents for an organizer gross ticket price.
- * Formula: Display price = Math.round((Gross * 1.10 + 95 + 30) / (1 - 0.029))
+ * Formula: Display price = Math.round((Gross * 1.10 + 50 + 30) / (1 - 0.029))
  */
 export function calculateDisplayPriceFromGross(grossInCents: number): number {
   const safeGross = Math.max(0, Math.round(grossInCents));
@@ -90,8 +90,8 @@ export function calculateDisplayPriceFromGross(grossInCents: number): number {
 
 /**
  * Calculates the organizer gross ticket price in integer cents from a customer display price.
- * Inverts: Display = (Gross * 1.10 + 95 + 30) / (1 - 0.029)
- * Gross = Math.round((Display * (1 - 0.029) - 95 - 30) / 1.10)
+ * Inverts: Display = (Gross * 1.10 + 50 + 30) / (1 - 0.029)
+ * Gross = Math.round((Display * (1 - 0.029) - 50 - 30) / 1.10)
  */
 export function calculateGrossPriceFromDisplay(displayInCents: number): number {
   const safeDisplay = Math.max(0, Math.round(displayInCents));
@@ -310,7 +310,7 @@ export function calculateCheckoutFeeBreakdown(
 
 /**
  * Minimum all-in buyer display price in cents for a paid ticket tier,
- * derived strictly from the canonical gross-to-display formula (130 cents = $1.30 for 1-cent gross).
+ * derived strictly from the canonical gross-to-display formula (83 cents = $0.83 for 1-cent gross).
  */
 export const MIN_PAID_DISPLAY_PRICE_CENTS = calculateDisplayPriceFromGross(
   MIN_POSITIVE_GROSS_PRICE_CENTS
@@ -377,5 +377,304 @@ export function validateAndResolveTicketTierPricing(
   }
 
   return { valid: true, resolvedPriceInCents: 0 };
+}
+
+export type ResolvedOrderFeeSourceKind =
+  | 'free'
+  | 'order_columns'
+  | 'payment_metadata'
+  | 'total_reconstructed'
+  | 'canonical_current'
+  | 'canonical_fallback';
+
+export interface PersistedOrderFeeSource {
+  totalInCents: number;
+  platformFeeInCents?: number | null;
+  organizerNetInCents?: number | null;
+  checkoutPlatformFeeInCents?: number | null;
+  checkoutServiceFeeInCents?: number | null;
+  checkoutProcessingFeeInCents?: number | null;
+  checkoutServiceFeePerTicketInCents?: number | null;
+  items: Array<{ priceInCents?: number; unitPriceInCents?: number; quantity: number }>;
+}
+
+export interface ResolvedOrderFeeBreakdown extends CheckoutFeeBreakdown {
+  serviceFeePerTicketInCents: number;
+  source: ResolvedOrderFeeSourceKind;
+}
+
+function parseNonNegativeCents(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function buildResolvedBreakdown(
+  params: {
+    ticketSubtotalInCents: number;
+    totalTicketQuantity: number;
+    platformFeeInCents: number;
+    serviceFeeInCents: number;
+    processingFeeInCents: number;
+    serviceFeePerTicketInCents: number;
+    buyerTotalInCents: number;
+  },
+  source: ResolvedOrderFeeSourceKind
+): ResolvedOrderFeeBreakdown {
+  const preProcessingTotalInCents =
+    params.ticketSubtotalInCents + params.platformFeeInCents + params.serviceFeeInCents;
+  const platformRevenueInCents = params.platformFeeInCents + params.serviceFeeInCents;
+  const customerServiceFeeInCents =
+    params.platformFeeInCents + params.serviceFeeInCents + params.processingFeeInCents;
+
+  return {
+    ticketSubtotalInCents: params.ticketSubtotalInCents,
+    totalTicketQuantity: params.totalTicketQuantity,
+    platformFeeInCents: params.platformFeeInCents,
+    serviceFeeInCents: params.serviceFeeInCents,
+    preProcessingTotalInCents,
+    processingFeeInCents: params.processingFeeInCents,
+    customerServiceFeeInCents,
+    buyerTotalInCents: params.buyerTotalInCents,
+    organizerEarningsInCents: params.ticketSubtotalInCents,
+    platformRevenueInCents,
+    serviceFeePerTicketInCents: params.serviceFeePerTicketInCents,
+    source,
+  };
+}
+
+function tryResolveFromMetadataObject(
+  meta: unknown,
+  ticketSubtotalInCents: number,
+  totalTicketQuantity: number,
+  orderTotalInCents: number
+): ResolvedOrderFeeBreakdown | null {
+  if (!meta || typeof meta !== 'object') {
+    return null;
+  }
+  const record = meta as Record<string, unknown>;
+  const metaSubtotal = parseNonNegativeCents(record.ticketSubtotalInCents);
+  const metaPlatform = parseNonNegativeCents(record.platformFeeInCents);
+  const metaService = parseNonNegativeCents(record.serviceFeeInCents);
+  const metaProcessing = parseNonNegativeCents(record.processingFeeInCents);
+
+  if (
+    metaSubtotal === null ||
+    metaPlatform === null ||
+    metaService === null ||
+    metaProcessing === null
+  ) {
+    return null;
+  }
+
+  if (metaSubtotal !== ticketSubtotalInCents) {
+    return null;
+  }
+
+  if (metaSubtotal + metaPlatform + metaService + metaProcessing !== orderTotalInCents) {
+    return null;
+  }
+
+  const perTicket =
+    totalTicketQuantity > 0 ? Math.round(metaService / totalTicketQuantity) : 0;
+
+  return buildResolvedBreakdown(
+    {
+      ticketSubtotalInCents,
+      totalTicketQuantity,
+      platformFeeInCents: metaPlatform,
+      serviceFeeInCents: metaService,
+      processingFeeInCents: metaProcessing,
+      serviceFeePerTicketInCents: perTicket,
+      buyerTotalInCents: orderTotalInCents,
+    },
+    'payment_metadata'
+  );
+}
+
+/**
+ * Resolves the authoritative fee breakdown originally applied when an order was created,
+ * preventing in-flight orders created under an earlier SERVICE_FEE_CENTS rate from being
+ * recomputed with newer fee constants during fulfillment, ledger recording, or ticket allocation.
+ */
+export function resolveOrderFeeBreakdown(
+  order: PersistedOrderFeeSource,
+  options?: {
+    paymentIntentMetadata?: unknown;
+    paymentTransactions?: Array<{ status?: string | null; rawResponse?: unknown }>;
+  }
+): ResolvedOrderFeeBreakdown {
+  let ticketSubtotalInCents = 0;
+  let totalTicketQuantity = 0;
+
+  for (const item of order.items || []) {
+    const unitPrice =
+      typeof item.priceInCents === 'number'
+        ? item.priceInCents
+        : typeof item.unitPriceInCents === 'number'
+        ? item.unitPriceInCents
+        : 0;
+    const p = Math.max(0, Math.round(unitPrice));
+    const q = Math.max(0, Math.round(item.quantity || 0));
+    ticketSubtotalInCents += p * q;
+    totalTicketQuantity += q;
+  }
+
+  const orderTotalInCents = Math.max(0, Math.round(order.totalInCents || 0));
+
+  if (orderTotalInCents === 0 || ticketSubtotalInCents === 0 || totalTicketQuantity === 0) {
+    return {
+      ticketSubtotalInCents: orderTotalInCents === 0 ? 0 : ticketSubtotalInCents,
+      totalTicketQuantity,
+      platformFeeInCents: 0,
+      serviceFeeInCents: 0,
+      preProcessingTotalInCents: 0,
+      processingFeeInCents: 0,
+      customerServiceFeeInCents: 0,
+      buyerTotalInCents: 0,
+      organizerEarningsInCents: 0,
+      platformRevenueInCents: 0,
+      serviceFeePerTicketInCents: 0,
+      source: 'free',
+    };
+  }
+
+  // Priority 1: Explicit snapshot columns persisted on the Order at checkout creation.
+  const colPlatform = parseNonNegativeCents(order.checkoutPlatformFeeInCents);
+  const colService = parseNonNegativeCents(order.checkoutServiceFeeInCents);
+  const colProcessing = parseNonNegativeCents(order.checkoutProcessingFeeInCents);
+  const colPerTicket = parseNonNegativeCents(order.checkoutServiceFeePerTicketInCents);
+
+  if (
+    colPlatform !== null &&
+    colService !== null &&
+    colProcessing !== null &&
+    ticketSubtotalInCents + colPlatform + colService + colProcessing === orderTotalInCents
+  ) {
+    return buildResolvedBreakdown(
+      {
+        ticketSubtotalInCents,
+        totalTicketQuantity,
+        platformFeeInCents: colPlatform,
+        serviceFeeInCents: colService,
+        processingFeeInCents: colProcessing,
+        serviceFeePerTicketInCents:
+          colPerTicket ?? Math.round(colService / totalTicketQuantity),
+        buyerTotalInCents: orderTotalInCents,
+      },
+      'order_columns'
+    );
+  }
+
+  // Priority 2: Stripe PaymentIntent metadata (live webhook payload or persisted rawResponse).
+  const directMetaMatch = tryResolveFromMetadataObject(
+    options?.paymentIntentMetadata,
+    ticketSubtotalInCents,
+    totalTicketQuantity,
+    orderTotalInCents
+  );
+  if (directMetaMatch) {
+    return directMetaMatch;
+  }
+
+  if (Array.isArray(options?.paymentTransactions) && options.paymentTransactions.length > 0) {
+    const orderedTxs = [...options.paymentTransactions].sort((a, b) => {
+      const aOk = a.status === 'SUCCEEDED' ? 0 : 1;
+      const bOk = b.status === 'SUCCEEDED' ? 0 : 1;
+      return aOk - bOk;
+    });
+    for (const txRow of orderedTxs) {
+      const raw = txRow?.rawResponse;
+      const meta =
+        raw && typeof raw === 'object' ? (raw as Record<string, unknown>).metadata : null;
+      const txMatch = tryResolveFromMetadataObject(
+        meta,
+        ticketSubtotalInCents,
+        totalTicketQuantity,
+        orderTotalInCents
+      );
+      if (txMatch) {
+        return txMatch;
+      }
+    }
+  }
+
+  // Priority 3: Check current formula first, then reconstruct prior fixed per-ticket service fee
+  // using exact forward Stripe gross-up verification against order.totalInCents.
+  const canonical = calculateCheckoutFeeBreakdown(ticketSubtotalInCents, totalTicketQuantity);
+  if (canonical.buyerTotalInCents === orderTotalInCents) {
+    return {
+      ...canonical,
+      serviceFeePerTicketInCents: SERVICE_FEE_CENTS,
+      source: 'canonical_current',
+    };
+  }
+
+  const platformFeeInCents = Math.round(
+    ticketSubtotalInCents * (PLATFORM_FEE_PERCENT / 100)
+  );
+  const approxPreProcessing = Math.round(
+    orderTotalInCents * (1 - STRIPE_PERCENT) - STRIPE_FIXED_CENTS
+  );
+  const approxServiceFee = approxPreProcessing - ticketSubtotalInCents - platformFeeInCents;
+  const approxPerTicket = Math.round(approxServiceFee / totalTicketQuantity);
+
+  for (const offset of [0, -1, 1, -2, 2]) {
+    const candidateRate = approxPerTicket + offset;
+    if (candidateRate < 0) continue;
+    const candidateServiceFee = totalTicketQuantity * candidateRate;
+    const preProcessing = ticketSubtotalInCents + platformFeeInCents + candidateServiceFee;
+    const forwardTotal = Math.round(
+      (preProcessing + STRIPE_FIXED_CENTS) / (1 - STRIPE_PERCENT)
+    );
+    if (forwardTotal === orderTotalInCents && preProcessing <= orderTotalInCents) {
+      return buildResolvedBreakdown(
+        {
+          ticketSubtotalInCents,
+          totalTicketQuantity,
+          platformFeeInCents,
+          serviceFeeInCents: candidateServiceFee,
+          processingFeeInCents: orderTotalInCents - preProcessing,
+          serviceFeePerTicketInCents: candidateRate,
+          buyerTotalInCents: orderTotalInCents,
+        },
+        'total_reconstructed'
+      );
+    }
+  }
+
+  for (const offset of [0, -1, 1]) {
+    const candidateServiceFee = approxServiceFee + offset;
+    if (candidateServiceFee < 0) continue;
+    const preProcessing = ticketSubtotalInCents + platformFeeInCents + candidateServiceFee;
+    const forwardTotal = Math.round(
+      (preProcessing + STRIPE_FIXED_CENTS) / (1 - STRIPE_PERCENT)
+    );
+    if (forwardTotal === orderTotalInCents && preProcessing <= orderTotalInCents) {
+      return buildResolvedBreakdown(
+        {
+          ticketSubtotalInCents,
+          totalTicketQuantity,
+          platformFeeInCents,
+          serviceFeeInCents: candidateServiceFee,
+          processingFeeInCents: orderTotalInCents - preProcessing,
+          serviceFeePerTicketInCents: Math.round(candidateServiceFee / totalTicketQuantity),
+          buyerTotalInCents: orderTotalInCents,
+        },
+        'total_reconstructed'
+      );
+    }
+  }
+
+  return {
+    ...canonical,
+    serviceFeePerTicketInCents: SERVICE_FEE_CENTS,
+    source: 'canonical_fallback',
+  };
 }
 

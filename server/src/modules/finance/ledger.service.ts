@@ -9,7 +9,7 @@ import {
 } from '@prisma/client';
 import type Stripe from 'stripe';
 import { prisma } from '../../db/prisma.js';
-import { calculateCheckoutFeeBreakdown } from '../checkout/checkout.financials.js';
+import { resolveOrderFeeBreakdown } from '../checkout/checkout.financials.js';
 import { BadRequestError } from '../../utils/errors.js';
 import { isSupportedPlatformCurrency } from './stripeCountries.js';
 import { buildLatePaymentRefundIdempotencyKey } from '../refunds/refundAllocation.domain.js';
@@ -19,6 +19,7 @@ export interface RecordTicketSaleParams {
   paymentIntentId?: string;
   stripeChargeId?: string;
   autoSettle?: boolean;
+  paymentIntentMetadata?: unknown;
 }
 
 export interface SettleOrderEarningsParams {
@@ -317,7 +318,7 @@ export async function recordTicketSalePending(
   tx: Prisma.TransactionClient,
   params: RecordTicketSaleParams
 ): Promise<void> {
-  const { orderId, paymentIntentId, stripeChargeId, autoSettle = false } = params;
+  const { orderId, paymentIntentId, stripeChargeId, autoSettle = false, paymentIntentMetadata } = params;
 
   await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;
 
@@ -325,6 +326,10 @@ export async function recordTicketSalePending(
     where: { id: orderId },
     include: {
       items: true,
+      transactions: {
+        orderBy: { createdAt: 'desc' },
+        select: { status: true, rawResponse: true },
+      },
       event: { select: { id: true, organizerId: true, title: true } },
     },
   });
@@ -357,13 +362,17 @@ export async function recordTicketSalePending(
     return;
   }
 
-  const feeBreakdown = calculateCheckoutFeeBreakdown(order.items);
+  const feeBreakdown = resolveOrderFeeBreakdown(order, {
+    paymentIntentMetadata,
+    paymentTransactions: order.transactions,
+  });
   const organizerEarnings = order.organizerNetInCents > 0
     ? order.organizerNetInCents
     : feeBreakdown.organizerEarningsInCents;
   const platformFee = feeBreakdown.platformFeeInCents;
   const serviceFee = feeBreakdown.serviceFeeInCents;
   const stripeEstFee = feeBreakdown.processingFeeInCents;
+  const serviceFeePerTicket = feeBreakdown.serviceFeePerTicketInCents;
 
   if (organizerEarnings > 0) {
     await getOrCreateOrganizerBalance(tx, organizerId, order.currency);
@@ -447,11 +456,11 @@ export async function recordTicketSalePending(
         eventId: order.eventId,
         orderId: order.id,
         stripeReferenceId: stripeChargeId || paymentIntentId || null,
-        description: `Outside.vip ticket service fee ($0.95/tkt) on order #${order.orderNumber}`,
+        description: `Outside.vip ticket service fee ($${(serviceFeePerTicket / 100).toFixed(2)}/tkt) on order #${order.orderNumber}`,
         metadata: {
           idempotencyKey: `order_${order.id}_service_fee`,
           ticketQuantity: feeBreakdown.totalTicketQuantity,
-          rateCentsPerTicket: 95,
+          rateCentsPerTicket: serviceFeePerTicket,
           amountInCents: serviceFee,
         },
       },

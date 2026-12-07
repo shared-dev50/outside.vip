@@ -11,7 +11,7 @@ import {
   enqueueOrderConfirmationEmail,
   OrderSnapshotSource,
 } from '../notifications/emailOutbox.service.js';
-import { calculateCheckoutFeeBreakdown } from '../checkout/checkout.financials.js';
+import { resolveOrderFeeBreakdown } from '../checkout/checkout.financials.js';
 import {
   allocateOrderTicketPayments,
   PersistedTicketPaymentAllocation,
@@ -35,6 +35,7 @@ export interface FulfillOrderCompletionInput {
     entryId: string;
   }>;
   now?: Date;
+  paymentIntentMetadata?: unknown;
 }
 
 export interface FulfillOrderCompletionResult {
@@ -117,12 +118,32 @@ export async function fulfillOrderCompletionInTx(
 
     let allocations: PersistedTicketPaymentAllocation[] | null = null;
     if (ticketInputs.length > 0 && typeof order.totalInCents === 'number') {
-      const canonical = calculateCheckoutFeeBreakdown(
-        ticketInputs.map((t) => ({ priceInCents: t.grossPriceInCents, quantity: 1 }))
+      const ticketGrossSum = ticketInputs.reduce((sum, t) => sum + t.grossPriceInCents, 0);
+      const resolved = resolveOrderFeeBreakdown(
+        {
+          totalInCents: order.totalInCents,
+          platformFeeInCents: (order as any).platformFeeInCents,
+          organizerNetInCents: (order as any).organizerNetInCents,
+          checkoutPlatformFeeInCents: (order as any).checkoutPlatformFeeInCents,
+          checkoutServiceFeeInCents: (order as any).checkoutServiceFeeInCents,
+          checkoutProcessingFeeInCents: (order as any).checkoutProcessingFeeInCents,
+          checkoutServiceFeePerTicketInCents: (order as any).checkoutServiceFeePerTicketInCents,
+          items: order.items,
+        },
+        { paymentIntentMetadata: input.paymentIntentMetadata }
       );
-      if (order.totalInCents === canonical.buyerTotalInCents) {
+      if (
+        resolved.source !== 'canonical_fallback' &&
+        resolved.ticketSubtotalInCents === ticketGrossSum
+      ) {
         allocations = allocateOrderTicketPayments(
-          { buyerTotalInCents: order.totalInCents },
+          {
+            buyerTotalInCents: resolved.buyerTotalInCents,
+            ticketSubtotalInCents: resolved.ticketSubtotalInCents,
+            platformFeeInCents: resolved.platformFeeInCents,
+            serviceFeeInCents: resolved.serviceFeeInCents,
+            processingFeeInCents: resolved.processingFeeInCents,
+          },
           ticketInputs
         ).tickets;
       }

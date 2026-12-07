@@ -452,7 +452,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
             if (displayCents >= MIN_PAID_DISPLAY_PRICE_CENTS) {
               calculatedGross = calculateGrossPriceFromDisplay(displayCents) / 100;
             } else {
-              // Keep gross blank so positive sub-minimum display inputs (< $1.30) never coerce to $0 Free
+              // Keep gross blank so positive sub-minimum display inputs (< MIN_PAID_DISPLAY_PRICE_CENTS) never coerce to $0 Free
               calculatedGross = '';
             }
           }

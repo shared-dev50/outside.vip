@@ -10,7 +10,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { NumericInput } from '../common/NumericInput';
-import { calculateTierEarnings, formatCents } from '../../lib/fees';
+import { SERVICE_FEE_CENTS, calculateTierEarnings, formatCents } from '../../lib/fees';
 import { FormTicketTier, TicketTierFieldErrors, getSubMinimumDisplayPriceError } from '../../lib/ticketCreation';
 
 interface TicketTierEditorSectionProps {
@@ -692,7 +692,7 @@ export const TicketTierEditorSection: React.FC<TicketTierEditorSectionProps> = (
                         <span>{formatCents(tierEarnings.platformFeeInCents)}</span>
                       </div>
                       <div className="flex items-center justify-between text-stone-500 text-[10px]">
-                        <span>· Fixed Service Fee ($0.95):</span>
+                        <span>· Fixed Service Fee ({formatCents(SERVICE_FEE_CENTS)}):</span>
                         <span>{formatCents(tierEarnings.serviceFeeInCents)}</span>
                       </div>
                       <div className="flex items-center justify-between text-stone-500 text-[10px]">

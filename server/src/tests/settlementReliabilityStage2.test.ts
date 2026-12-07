@@ -1980,6 +1980,8 @@ describe('Stage 2: Stripe Settlement Reliability, Pre-Settlement Refunds, Lockin
         tierId: tier.id,
         organizerId: organizer.id,
         status: OrderStatus.PENDING,
+        totalInCents: 2348,
+        platformFeeInCents: 348,
         recordPendingLedger: false,
       });
       await prisma.ticketReservation.create({
@@ -2002,7 +2004,7 @@ describe('Stage 2: Stripe Settlement Reliability, Pre-Settlement Refunds, Lockin
           data: {
             object: {
               id: paymentIntentId,
-              amount: 2394,
+              amount: 2348,
               currency: 'usd',
               status: 'succeeded',
               metadata: { orderId: order.id },
@@ -2012,7 +2014,7 @@ describe('Stage 2: Stripe Settlement Reliability, Pre-Settlement Refunds, Lockin
       );
 
       const chargeId = `ch_fa_${nanoid(8)}`;
-      // Actual Stripe fee = 115 cents (differs from 99 estimate); deliver twice with distinct event IDs
+      // Actual Stripe fee = 115 cents (differs from 98 estimate); deliver twice with distinct event IDs
       await processStripeWebhookEvent(
         trackEvt({
           id: `evt_fa_cu1_${nanoid(10)}`,
@@ -2065,6 +2067,8 @@ describe('Stage 2: Stripe Settlement Reliability, Pre-Settlement Refunds, Lockin
         tierId: tier.id,
         organizerId: organizer.id,
         status: OrderStatus.EXPIRED,
+        totalInCents: 2348,
+        platformFeeInCents: 348,
         paymentReference: latePi,
         recordPendingLedger: false,
       });
@@ -2079,7 +2083,7 @@ describe('Stage 2: Stripe Settlement Reliability, Pre-Settlement Refunds, Lockin
           data: {
             object: {
               id: latePi,
-              amount: 2394,
+              amount: 2348,
               currency: 'usd',
               status: 'succeeded',
               metadata: { orderId: expiredOrder.id },
@@ -2123,14 +2127,14 @@ describe('Stage 2: Stripe Settlement Reliability, Pre-Settlement Refunds, Lockin
       const est = feeEntries.find((e) => !(e.metadata as any)?.isActualReconciliation)!;
       const act = feeEntries.find((e) => (e.metadata as any)?.isActualReconciliation === true)!;
       expect(est.balanceType).toBe(LedgerBalanceType.PLATFORM_REVENUE);
-      expect(est.amountInCents).toBe(99);
+      expect(est.amountInCents).toBe(98);
       expect(act.balanceType).toBe(LedgerBalanceType.PLATFORM_EXPENSE);
       expect(act.amountInCents).toBe(115);
 
-      // PLATFORM_REVENUE must be 200 + 95 + 99 = 394 (NOT 394 + 115 = 509); PLATFORM_EXPENSE = 115
+      // PLATFORM_REVENUE must be 200 + 50 + 98 = 348 (NOT 348 + 115 = 463); PLATFORM_EXPENSE = 115
       const rec = await reconcileOrganizerFinance(organizer.id);
       expect(rec.isReconciled).toBe(true);
-      expect(rec.ledgerTotals.platformRevenueInCents).toBe(394);
+      expect(rec.ledgerTotals.platformRevenueInCents).toBe(348);
       expect(rec.ledgerTotals.platformExpenseInCents).toBe(115);
       expect(rec.balanceRecord?.availableInCents).toBe(2000);
     });

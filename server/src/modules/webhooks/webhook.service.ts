@@ -1680,6 +1680,7 @@ export async function handlePaymentIntentSucceeded(
     existingTicketCount: order.tickets.length,
     linkedOffers,
     now,
+    paymentIntentMetadata: paymentIntent.metadata,
   });
 
   await ensureSucceededPaymentTransaction(
@@ -1705,6 +1706,7 @@ export async function handlePaymentIntentSucceeded(
     paymentIntentId: paymentIntent.id,
     stripeChargeId: settlementChargeId,
     autoSettle: shouldAutoSettleFromPriorCharge,
+    paymentIntentMetadata: paymentIntent.metadata,
   });
 
   // If charge.updated arrived out-of-order BEFORE payment_intent.succeeded and buffered the actual Stripe fee,
