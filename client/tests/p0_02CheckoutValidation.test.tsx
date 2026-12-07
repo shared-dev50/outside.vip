@@ -397,7 +397,7 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
     vi.restoreAllMocks();
   });
 
-  describe('1. Organizer Tier Pricing Validation ($1.00 sub-minimum vs $0 free vs $1.30 min paid)', () => {
+  describe('1. Organizer Tier Pricing Validation ($0.50 sub-minimum vs $0 free vs $0.83 min paid)', () => {
     const Harness: React.FC<{ onTiersChange: (tiers: FormTicketTier[]) => void; externalErrors?: Record<string, TicketTierFieldErrors> }> = ({
       onTiersChange,
       externalErrors = {},
@@ -459,7 +459,7 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
       );
     };
 
-    it('displays validation error on $1.00 Display Price and never converts the tier to Free', async () => {
+    it('displays validation error on $0.50 Display Price and never converts the tier to Free', async () => {
       let currentTiers: FormTicketTier[] = [];
       root = createRoot(container as any);
       await act(async () => {
@@ -472,20 +472,20 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
       expect(displayInput).toBeDefined();
 
       await act(async () => {
-        setReactInputValue(displayInput, '1.00');
+        setReactInputValue(displayInput, '0.50');
       });
 
-      expect(currentTiers[0].displayPrice).toBe(1);
+      expect(currentTiers[0].displayPrice).toBe(0.5);
       expect(currentTiers[0].price).toBe(''); // Must NEVER become 0 (Free)
-      expect(container.textContent).toContain('at least $1.30');
+      expect(container.textContent).toContain('at least $0.83');
       expect(container.textContent).not.toContain('Free ($0.00)');
 
       const validation = validateTicketTiers(currentTiers, { requireAtLeastOne: true });
       expect(validation.isValid).toBe(false);
-      expect(validation.tierErrors['tier-p002']?.displayPrice).toContain('$1.30');
+      expect(validation.tierErrors['tier-p002']?.displayPrice).toContain('$0.83');
     });
 
-    it('preserves $0.00 free tier pricing and accepts $1.30 minimum paid display price', async () => {
+    it('preserves $0.00 free tier pricing and accepts $0.83 minimum paid display price', async () => {
       let currentTiers: FormTicketTier[] = [];
       root = createRoot(container as any);
       await act(async () => {
@@ -503,17 +503,17 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
       expect(validateTicketTiers(currentTiers, { requireAtLeastOne: true }).isValid).toBe(true);
       expect(container.textContent).toContain('Free ($0.00)');
 
-      // Test 1.30 minimum paid display price
+      // Test 0.83 minimum paid display price
       await act(async () => {
-        setReactInputValue(displayInput, '1.30');
+        setReactInputValue(displayInput, '0.83');
       });
-      expect(currentTiers[0].displayPrice).toBe(1.3);
+      expect(currentTiers[0].displayPrice).toBe(0.83);
       expect(currentTiers[0].price).toBe(0.01);
       expect(validateTicketTiers(currentTiers, { requireAtLeastOne: true }).isValid).toBe(true);
 
       const payload = buildTicketTierPayload(currentTiers[0], 'America/New_York', () => null);
       expect(payload.priceInCents).toBe(1);
-      expect(payload.displayPriceInCents).toBe(130);
+      expect(payload.displayPriceInCents).toBe(83);
     });
   });
 

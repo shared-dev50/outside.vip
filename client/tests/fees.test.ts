@@ -15,7 +15,7 @@ import {
 describe('Client Fees & Organizer Earnings Breakdown', () => {
   it('defines correct fee rule constants', () => {
     expect(PLATFORM_FEE_PERCENT).toBe(10);
-    expect(SERVICE_FEE_CENTS).toBe(95);
+    expect(SERVICE_FEE_CENTS).toBe(50);
     expect(STRIPE_PERCENT).toBe(0.029);
     expect(STRIPE_FIXED_CENTS).toBe(30);
   });
@@ -44,15 +44,15 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
       const breakdown = calculateTierEarnings(priceInCents, capacity);
 
       expect(breakdown.platformFeeInCents).toBe(200);
-      expect(breakdown.serviceFeeInCents).toBe(95);
-      expect(breakdown.subtotalInCents).toBe(2295);
-      expect(breakdown.buyerTotalInCents).toBe(2394);
-      expect(breakdown.processingFeeInCents).toBe(99);
+      expect(breakdown.serviceFeeInCents).toBe(50);
+      expect(breakdown.subtotalInCents).toBe(2250);
+      expect(breakdown.buyerTotalInCents).toBe(2348);
+      expect(breakdown.processingFeeInCents).toBe(98);
       expect(breakdown.organizerEarningsInCents).toBe(2000);
-      expect(breakdown.platformRevenueInCents).toBe(295);
+      expect(breakdown.platformRevenueInCents).toBe(250);
       expect(breakdown.projectedEarningsInCents).toBe(500000);
-      expect(breakdown.projectedBuyerTotalInCents).toBe(598500);
-      expect(breakdown.projectedPlatformRevenueInCents).toBe(73750);
+      expect(breakdown.projectedBuyerTotalInCents).toBe(587000);
+      expect(breakdown.projectedPlatformRevenueInCents).toBe(62500);
 
       // Reconciliation: Buyer Total === Organizer Earnings + Platform Revenue + Processing Fee
       expect(breakdown.buyerTotalInCents).toBe(
@@ -68,10 +68,10 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
       const breakdown = calculateTierEarnings(priceInCents, capacity);
 
       expect(breakdown.platformFeeInCents).toBe(750);
-      expect(breakdown.serviceFeeInCents).toBe(95);
-      expect(breakdown.subtotalInCents).toBe(8345);
-      expect(breakdown.buyerTotalInCents).toBe(8625);
-      expect(breakdown.processingFeeInCents).toBe(280);
+      expect(breakdown.serviceFeeInCents).toBe(50);
+      expect(breakdown.subtotalInCents).toBe(8300);
+      expect(breakdown.buyerTotalInCents).toBe(8579);
+      expect(breakdown.processingFeeInCents).toBe(279);
       expect(breakdown.organizerEarningsInCents).toBe(7500);
       expect(breakdown.projectedEarningsInCents).toBe(750000);
 
@@ -155,8 +155,8 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
   describe('formatCents', () => {
     it('formats cents as standard USD currency string', () => {
       expect(formatCents(2000)).toBe('$20.00');
-      expect(formatCents(2394)).toBe('$23.94');
-      expect(formatCents(95)).toBe('$0.95');
+      expect(formatCents(2348)).toBe('$23.48');
+      expect(formatCents(50)).toBe('$0.50');
       expect(formatCents(0)).toBe('$0.00');
       expect(formatCents(500000)).toBe('$5,000.00');
     });
@@ -193,12 +193,12 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
       expect(breakdown.ticketSubtotalInCents).toBe(2000);
       expect(breakdown.totalTicketQuantity).toBe(1);
       expect(breakdown.platformFeeInCents).toBe(200);
-      expect(breakdown.serviceFeeInCents).toBe(95);
-      expect(breakdown.preProcessingTotalInCents).toBe(2295);
-      expect(breakdown.buyerTotalInCents).toBe(2394);
-      expect(breakdown.processingFeeInCents).toBe(99);
+      expect(breakdown.serviceFeeInCents).toBe(50);
+      expect(breakdown.preProcessingTotalInCents).toBe(2250);
+      expect(breakdown.buyerTotalInCents).toBe(2348);
+      expect(breakdown.processingFeeInCents).toBe(98);
       expect(breakdown.organizerEarningsInCents).toBe(2000);
-      expect(breakdown.platformRevenueInCents).toBe(295);
+      expect(breakdown.platformRevenueInCents).toBe(250);
 
       expect(breakdown.buyerTotalInCents).toBe(
         breakdown.ticketSubtotalInCents +
@@ -214,10 +214,10 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
       expect(breakdown.ticketSubtotalInCents).toBe(4000);
       expect(breakdown.totalTicketQuantity).toBe(2);
       expect(breakdown.platformFeeInCents).toBe(400);
-      expect(breakdown.serviceFeeInCents).toBe(190);
-      expect(breakdown.preProcessingTotalInCents).toBe(4590);
-      expect(breakdown.buyerTotalInCents).toBe(4758);
-      expect(breakdown.processingFeeInCents).toBe(168);
+      expect(breakdown.serviceFeeInCents).toBe(100);
+      expect(breakdown.preProcessingTotalInCents).toBe(4500);
+      expect(breakdown.buyerTotalInCents).toBe(4665);
+      expect(breakdown.processingFeeInCents).toBe(165);
 
       expect(breakdown.buyerTotalInCents).toBe(
         breakdown.ticketSubtotalInCents +
@@ -238,10 +238,10 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
       expect(breakdown.ticketSubtotalInCents).toBe(12500);
       expect(breakdown.totalTicketQuantity).toBe(3);
       expect(breakdown.platformFeeInCents).toBe(1250);
-      expect(breakdown.serviceFeeInCents).toBe(285);
-      expect(breakdown.preProcessingTotalInCents).toBe(14035);
-      expect(breakdown.buyerTotalInCents).toBe(14485);
-      expect(breakdown.processingFeeInCents).toBe(450);
+      expect(breakdown.serviceFeeInCents).toBe(150);
+      expect(breakdown.preProcessingTotalInCents).toBe(13900);
+      expect(breakdown.buyerTotalInCents).toBe(14346);
+      expect(breakdown.processingFeeInCents).toBe(446);
 
       expect(breakdown.buyerTotalInCents).toBe(
         breakdown.ticketSubtotalInCents +
@@ -262,7 +262,7 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
         expect(b.totalTicketQuantity).toBe(qty);
         expect(b.ticketSubtotalInCents).toBe(subtotal);
         expect(b.platformFeeInCents).toBe(Math.round(subtotal * 0.10));
-        expect(b.serviceFeeInCents).toBe(qty * 95);
+        expect(b.serviceFeeInCents).toBe(qty * 50);
 
         expect(b.buyerTotalInCents).toBeGreaterThan(previousTotal);
         previousTotal = b.buyerTotalInCents;
@@ -310,16 +310,16 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
       // Platform fee is 10% of ticket subtotal ONLY (not applied to service fee or processing fee)
       expect(b.platformFeeInCents).toBe(500);
 
-      // Service fee is charged per ticket only ($0.95 * 1)
-      expect(b.serviceFeeInCents).toBe(95);
+      // Service fee is charged per ticket only ($0.50 * 1)
+      expect(b.serviceFeeInCents).toBe(50);
 
       // The Stripe processing fee is grossed up to cover the whole charged transaction
-      // Math.round((5595 + 30) / 0.971) = Math.round(5625 / 0.971) = 5793 cents ($57.93)
-      expect(b.buyerTotalInCents).toBe(5793);
-      expect(b.processingFeeInCents).toBe(198);
+      // Math.round((5550 + 30) / 0.971) = Math.round(5580 / 0.971) = 5747 cents ($57.47)
+      expect(b.buyerTotalInCents).toBe(5747);
+      expect(b.processingFeeInCents).toBe(197);
 
       // When Stripe charges 2.9% + $0.30 on the buyerTotal:
-      // 5793 * 0.029 + 30 = 167.997 + 30 = 197.997 -> rounds to 198 cents ($1.98)!
+      // 5747 * 0.029 + 30 = 166.663 + 30 = 196.663 -> rounds to 197 cents ($1.97)!
       const expectedStripeCut = Math.round(b.buyerTotalInCents * STRIPE_PERCENT + STRIPE_FIXED_CENTS);
       expect(b.processingFeeInCents).toBe(expectedStripeCut);
 
@@ -330,13 +330,13 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
     it('provides customerServiceFeeInCents reconciling the customer-facing 3-line breakdown', () => {
       const b1 = calculateCheckoutFeeBreakdown(2000, 1);
       expect(b1.ticketSubtotalInCents).toBe(2000);
-      expect(b1.customerServiceFeeInCents).toBe(394); // $2.00 (platform) + $0.95 (service) + $0.99 (stripe)
-      expect(b1.buyerTotalInCents).toBe(2394);
+      expect(b1.customerServiceFeeInCents).toBe(348); // $2.00 (platform) + $0.50 (service) + $0.98 (stripe)
+      expect(b1.buyerTotalInCents).toBe(2348);
 
       // Customer 3-line breakdown reconciliation:
       // Line 1: Ticket Price ($20.00)
-      // Line 2: Service Fee ($3.94)
-      // Line 3: Total ($23.94)
+      // Line 2: Service Fee ($3.48)
+      // Line 3: Total ($23.48)
       expect(b1.ticketSubtotalInCents + b1.customerServiceFeeInCents).toBe(b1.buyerTotalInCents);
 
       // Free tickets: customer service fee must be 0
@@ -348,8 +348,8 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
   });
 
   describe('Gross Price and All-In Display Price Calculations', () => {
-    it('calculates Display Price from Gross Price correctly ($20.00 -> $23.94)', () => {
-      expect(calculateDisplayPriceFromGross(2000)).toBe(2394);
+    it('calculates Display Price from Gross Price correctly ($20.00 -> $23.48)', () => {
+      expect(calculateDisplayPriceFromGross(2000)).toBe(2348);
     });
 
     it('calculates Display Price for free tickets ($0.00 -> $0.00)', () => {
@@ -357,8 +357,8 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
       expect(calculateDisplayPriceFromGross(-500)).toBe(0);
     });
 
-    it('calculates Gross Price from Display Price correctly ($23.94 -> $20.00)', () => {
-      expect(calculateGrossPriceFromDisplay(2394)).toBe(2000);
+    it('calculates Gross Price from Display Price correctly ($23.48 -> $20.00)', () => {
+      expect(calculateGrossPriceFromDisplay(2348)).toBe(2000);
     });
 
     it('calculates Gross Price for free tickets ($0.00 -> $0.00)', () => {
@@ -378,10 +378,10 @@ describe('Client Fees & Organizer Earnings Breakdown', () => {
     it('calculates customerServiceFeeInCents, grossPriceInCents, and displayPriceInCents in calculateTierEarnings', () => {
       const breakdown = calculateTierEarnings(2000, 100);
       expect(breakdown.grossPriceInCents).toBe(2000);
-      expect(breakdown.displayPriceInCents).toBe(2394);
-      expect(breakdown.customerServiceFeeInCents).toBe(394);
+      expect(breakdown.displayPriceInCents).toBe(2348);
+      expect(breakdown.customerServiceFeeInCents).toBe(348);
 
-      // Customer line items: gross (2000) + service fee (394) === display (2394)
+      // Customer line items: gross (2000) + service fee (348) === display (2348)
       expect(breakdown.grossPriceInCents + breakdown.customerServiceFeeInCents).toBe(
         breakdown.displayPriceInCents
       );

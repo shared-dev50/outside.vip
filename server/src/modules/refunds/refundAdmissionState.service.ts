@@ -21,7 +21,7 @@ import {
   RefundEligibleTicketSnapshot,
   TicketRefundQuote,
 } from './refundAllocation.domain.js';
-import { calculateCheckoutFeeBreakdown } from '../checkout/checkout.financials.js';
+import { resolveOrderFeeBreakdown } from '../checkout/checkout.financials.js';
 import { recordTicketRefundLedgerInTx } from '../finance/ledger.service.js';
 import { processWaitlistForTier } from '../waitlist/waitlist.service.js';
 import { isTicketTierHidden, isTicketTierSalesDisabled } from '../../utils/ticketTierState.js';
@@ -126,10 +126,24 @@ export async function ensureOrderTicketAllocationsInTx(
     select: {
       id: true,
       totalInCents: true,
+      platformFeeInCents: true,
+      organizerNetInCents: true,
+      checkoutPlatformFeeInCents: true,
+      checkoutServiceFeeInCents: true,
+      checkoutProcessingFeeInCents: true,
+      checkoutServiceFeePerTicketInCents: true,
       items: {
         select: {
           ticketTierId: true,
           unitPriceInCents: true,
+          quantity: true,
+        },
+      },
+      transactions: {
+        orderBy: { createdAt: 'desc' },
+        select: {
+          status: true,
+          rawResponse: true,
         },
       },
       tickets: {
@@ -190,17 +204,40 @@ export async function ensureOrderTicketAllocationsInTx(
     grossPriceInCents: tierUnitPriceMap.get(t.ticketTierId) ?? 0,
   }));
 
-  const canonical = calculateCheckoutFeeBreakdown(
-    inputs.map((i) => ({ priceInCents: i.grossPriceInCents, quantity: 1 }))
+  const ticketGrossSum = inputs.reduce((sum, i) => sum + i.grossPriceInCents, 0);
+  const resolved = resolveOrderFeeBreakdown(
+    {
+      totalInCents: order.totalInCents,
+      platformFeeInCents: order.platformFeeInCents,
+      organizerNetInCents: order.organizerNetInCents,
+      checkoutPlatformFeeInCents: order.checkoutPlatformFeeInCents,
+      checkoutServiceFeeInCents: order.checkoutServiceFeeInCents,
+      checkoutProcessingFeeInCents: order.checkoutProcessingFeeInCents,
+      checkoutServiceFeePerTicketInCents: order.checkoutServiceFeePerTicketInCents,
+      items: inputs.map((i) => ({ priceInCents: i.grossPriceInCents, quantity: 1 })),
+    },
+    { paymentTransactions: order.transactions }
   );
-  if (order.totalInCents !== canonical.buyerTotalInCents) {
+  if (
+    resolved.source === 'canonical_fallback' ||
+    resolved.ticketSubtotalInCents !== ticketGrossSum
+  ) {
     throw new RefundDomainRuleError(
       'MISSING_PERSISTED_ALLOCATION',
-      `Order '${orderId}' totalInCents (${order.totalInCents}) does not match canonical checkout breakdown (${canonical.buyerTotalInCents}) and cannot auto-backfill legacy ticket allocations`
+      `Order '${orderId}' totalInCents (${order.totalInCents}) does not match checkout fee breakdown (${resolved.buyerTotalInCents}) and cannot auto-backfill legacy ticket allocations`
     );
   }
 
-  const computed = allocateOrderTicketPayments({ buyerTotalInCents: order.totalInCents }, inputs);
+  const computed = allocateOrderTicketPayments(
+    {
+      buyerTotalInCents: resolved.buyerTotalInCents,
+      ticketSubtotalInCents: resolved.ticketSubtotalInCents,
+      platformFeeInCents: resolved.platformFeeInCents,
+      serviceFeeInCents: resolved.serviceFeeInCents,
+      processingFeeInCents: resolved.processingFeeInCents,
+    },
+    inputs
+  );
 
   for (const alloc of computed.tickets) {
     await tx.ticket.update({

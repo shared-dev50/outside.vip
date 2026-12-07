@@ -30,6 +30,8 @@ import {
   calculateFinancialBreakdown,
   calculateCheckoutFeeBreakdown,
   CheckoutFeeBreakdown,
+  resolveOrderFeeBreakdown,
+  SERVICE_FEE_CENTS,
   STRIPE_MIN_USD_CHARGE_CENTS,
 } from './checkout.financials.js';
 import { CreateCheckoutSessionInput } from './checkout.schema.js';
@@ -178,9 +180,15 @@ async function resolveExistingOrderReplay(
     paymentProvider: PaymentProvider;
     paymentReference: string | null;
     totalInCents: number;
+    platformFeeInCents?: number | null;
+    organizerNetInCents?: number | null;
+    checkoutPlatformFeeInCents?: number | null;
+    checkoutServiceFeeInCents?: number | null;
+    checkoutProcessingFeeInCents?: number | null;
+    checkoutServiceFeePerTicketInCents?: number | null;
     currency: string;
     expiresAt: Date;
-    items: Array<{ ticketTierId: string; quantity: number }>;
+    items: Array<{ ticketTierId: string; quantity: number; unitPriceInCents?: number }>;
   },
   input: CreateCheckoutSessionInput,
   options: {
@@ -289,7 +297,9 @@ async function resolveExistingOrderReplay(
     totalInCents: existingOrder.totalInCents,
     currency: existingOrder.currency,
     expiresAt: existingOrder.expiresAt.toISOString(),
-    breakdown: calculateCheckoutFeeBreakdown(existingOrder.items),
+    breakdown: resolveOrderFeeBreakdown(existingOrder, {
+      paymentIntentMetadata: paymentIntent.metadata,
+    }),
   };
 }
 
@@ -1111,6 +1121,10 @@ export async function createCheckoutSession(
               currency: currency.toUpperCase(),
               platformFeeInCents: 0,
               organizerNetInCents: 0,
+              checkoutPlatformFeeInCents: 0,
+              checkoutServiceFeeInCents: 0,
+              checkoutProcessingFeeInCents: 0,
+              checkoutServiceFeePerTicketInCents: 0,
               orderAccessToken,
               idempotencyKey: finalIdempotencyKey,
               expiresAt: txNow,
@@ -1210,6 +1224,11 @@ export async function createCheckoutSession(
             currency: currency.toUpperCase(),
             platformFeeInCents: feeBreakdown.buyerTotalInCents - feeBreakdown.organizerEarningsInCents,
             organizerNetInCents: feeBreakdown.organizerEarningsInCents,
+            checkoutPlatformFeeInCents: feeBreakdown.platformFeeInCents,
+            checkoutServiceFeeInCents: feeBreakdown.serviceFeeInCents,
+            checkoutProcessingFeeInCents: feeBreakdown.processingFeeInCents,
+            checkoutServiceFeePerTicketInCents:
+              feeBreakdown.totalTicketQuantity > 0 ? SERVICE_FEE_CENTS : 0,
             orderAccessToken,
             idempotencyKey: finalIdempotencyKey,
             expiresAt,

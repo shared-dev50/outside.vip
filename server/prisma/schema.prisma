@@ -524,10 +524,14 @@ model Order {
   totalInCents Int
   currency     String @default("USD")
 
-  platformFeeInCents  Int     @default(0)
-  organizerNetInCents Int     @default(0)
-  refundedAmountInCents       Int @default(0)
-  pendingRefundAmountInCents Int @default(0)
+  platformFeeInCents               Int     @default(0)
+  organizerNetInCents              Int     @default(0)
+  checkoutPlatformFeeInCents       Int?
+  checkoutServiceFeeInCents        Int?
+  checkoutProcessingFeeInCents     Int?
+  checkoutServiceFeePerTicketInCents Int?
+  refundedAmountInCents            Int @default(0)
+  pendingRefundAmountInCents       Int @default(0)
   orderAccessToken    String? @unique
   isComplimentary     Boolean @default(false)
   issuedByUserId      String?

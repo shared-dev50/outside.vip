@@ -80,7 +80,7 @@ export const AdminCurrencyFinanceSection: React.FC<{
               {formatAdminMoney(report.platformRevenue.outsideVipNetFeeRevenueInCents, currency)}
             </div>
             <p className="text-xs text-emerald-800/80 dark:text-emerald-300/80 mt-1">
-              10% Platform + $0.95 Service Fees minus refund fee reversals
+              10% Platform + Ticket Service Fees minus refund fee reversals
             </p>
           </div>
 
@@ -137,7 +137,7 @@ export const AdminCurrencyFinanceSection: React.FC<{
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
-                <dt className="text-stone-600 dark:text-[#958F86]">$0.95 Service Fee Earned</dt>
+                <dt className="text-stone-600 dark:text-[#958F86]">Ticket Service Fee Earned</dt>
                 <dd className="font-medium text-stone-900 dark:text-[#F3F1EC]">
                   {formatAdminMoney(report.platformRevenue.serviceFeeInCents, currency)}
                 </dd>

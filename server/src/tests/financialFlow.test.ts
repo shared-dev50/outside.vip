@@ -8,6 +8,8 @@ import { stripe } from '../lib/stripe.js';
 import { processStripeWebhookEvent } from '../modules/webhooks/webhook.service.js';
 import { settlePendingOrder, reconcileOrganizerFinance } from '../modules/finance/ledger.service.js';
 import {
+  EventStatus,
+  TicketTierStatus,
   OrderStatus,
   Role,
   PaymentProvider,
@@ -116,7 +118,7 @@ describe('Posh-Inspired Organizer Finance & Transfer Workflow', () => {
 
   describe('1. Ticket Purchase, Fee Breakdown & Ledger Creation', () => {
     it('creates accurate financial ledger entries and pending balance on payment_intent.succeeded', async () => {
-      // Create a simulated order for $20 ticket ($23.94 buyer total)
+      // Create a simulated order for $20 ticket ($23.48 buyer total)
       const orderId = `ord_test_${nanoid(10)}`;
       const orderNumber = `OUT-${nanoid(8).toUpperCase()}`;
       const piId = `pi_test_${nanoid(16)}`;
@@ -130,9 +132,13 @@ describe('Posh-Inspired Organizer Finance & Transfer Workflow', () => {
           eventId: testEventId,
           customerName: 'Test Attendee',
           customerEmail: 'attendee@test.com',
-          totalInCents: 2394, // $20.00 ticket + $2.00 platform + $0.95 service + $0.99 stripe grossup
-          platformFeeInCents: 394,
+          totalInCents: 2348, // $20.00 ticket + $2.00 platform + $0.50 service + $0.98 stripe grossup
+          platformFeeInCents: 348,
           organizerNetInCents: 2000,
+          checkoutPlatformFeeInCents: 200,
+          checkoutServiceFeeInCents: 50,
+          checkoutProcessingFeeInCents: 98,
+          checkoutServiceFeePerTicketInCents: 50,
           currency: 'USD',
           idempotencyKey: `idemp_${nanoid(16)}`,
           paymentProvider: PaymentProvider.STRIPE,
@@ -161,7 +167,7 @@ describe('Posh-Inspired Organizer Finance & Transfer Workflow', () => {
           object: {
             id: piId,
             object: 'payment_intent',
-            amount: 2394,
+            amount: 2348,
             currency: 'usd',
             status: 'succeeded',
             latest_charge: `ch_${nanoid(16)}`,
@@ -196,11 +202,13 @@ describe('Posh-Inspired Organizer Finance & Transfer Workflow', () => {
 
       const serviceFee = ledgerEntries.find((e) => e.type === LedgerEntryType.SERVICE_FEE);
       expect(serviceFee).toBeDefined();
-      expect(serviceFee?.amountInCents).toBe(95); // $0.95 service fee
+      expect(serviceFee?.amountInCents).toBe(50); // $0.50 service fee
+      expect((serviceFee?.metadata as any)?.rateCentsPerTicket).toBe(50);
+      expect(serviceFee?.description).toContain('$0.50/tkt');
 
       const stripeEstimate = ledgerEntries.find((e) => e.type === LedgerEntryType.STRIPE_PROCESSING_FEE);
       expect(stripeEstimate).toBeDefined();
-      expect(stripeEstimate?.amountInCents).toBe(99); // 2.9% + $0.30 gross-up = 99 cents
+      expect(stripeEstimate?.amountInCents).toBe(98); // 2.9% + $0.30 gross-up = 98 cents
 
       // Verify OrganizerBalance was incremented in pending
       const balance = await prisma.organizerBalance.findUnique({
@@ -821,5 +829,318 @@ describe('Posh-Inspired Organizer Finance & Transfer Workflow', () => {
       expect(reconcileRes.body.data.ledgerTotals).toBeDefined();
       expect(reconcileRes.body.data.ledgerTotals.totalEntries).toBeGreaterThan(0);
     });
+  });
+
+  describe('8. In-Flight $0.95 vs New $0.50 Fee Preservation Across Checkout and Webhook Fulfillment', () => {
+    it('preserves original $0.95 fee breakdown in ledger and ticket allocations when pre-deploy checkout confirms after $0.50 deployment', async () => {
+      const org = await prisma.user.create({
+        data: {
+          email: `inflight_org_${nanoid(8)}@outside.vip`,
+          name: 'InFlight Test Organizer',
+          passwordHash: 'hash',
+          role: Role.ORGANIZER,
+          emailVerified: true,
+        },
+      });
+
+      const evt = await prisma.event.create({
+        data: {
+          organizerId: org.id,
+          title: 'InFlight Cutover Event',
+          description: 'Event verifying pre-deploy $0.95 order preservation',
+          slug: `inflight-evt-${nanoid(8)}`,
+          coverImageUrl: 'https://images.unsplash.com/photo-1540039155733-5bb30b53aa14',
+          venueName: 'Cutover Hall',
+          venueAddress: '101 Congress Ave',
+          city: 'Austin',
+          country: 'US',
+          status: EventStatus.PUBLISHED,
+          startAt: new Date(Date.now() + 86400000 * 5),
+          endAt: new Date(Date.now() + 86400000 * 6),
+          ticketTiers: {
+            create: {
+              name: 'GA Paid',
+              priceInCents: 2000,
+              totalCapacity: 100,
+              status: TicketTierStatus.ACTIVE,
+            },
+          },
+        },
+        include: { ticketTiers: true },
+      });
+
+      const tier = evt.ticketTiers[0];
+      const piId1 = `pi_inflight_meta_${nanoid(12)}`;
+
+      // Case 1A: Order created BEFORE deploy ($0.95 service fee, null checkout* snapshot columns)
+      // with PaymentIntent metadata from original checkout.
+      const orderWithMeta = await prisma.order.create({
+        data: {
+          orderNumber: `OUT-INF-${nanoid(6).toUpperCase()}`,
+          eventId: evt.id,
+          customerName: 'InFlight Buyer One',
+          customerEmail: `inflight1_${nanoid(6)}@outside.vip`,
+          totalInCents: 2394,
+          platformFeeInCents: 394,
+          organizerNetInCents: 2000,
+          currency: 'USD',
+          idempotencyKey: `idem_inf1_${nanoid(10)}`,
+          paymentProvider: PaymentProvider.STRIPE,
+          paymentReference: piId1,
+          status: OrderStatus.PENDING,
+          expiresAt: new Date(Date.now() + 900000),
+          items: {
+            create: {
+              ticketTierId: tier.id,
+              quantity: 1,
+              unitPriceInCents: 2000,
+              subtotalInCents: 2000,
+            },
+          },
+        },
+      });
+
+      const piSucceededEvt1: Stripe.Event = {
+        id: `evt_inf1_${nanoid(12)}`,
+        object: 'event',
+        api_version: '2023-10-16',
+        created: Math.floor(Date.now() / 1000),
+        type: 'payment_intent.succeeded',
+        data: {
+          object: {
+            id: piId1,
+            object: 'payment_intent',
+            amount: 2394,
+            currency: 'usd',
+            status: 'succeeded',
+            latest_charge: `ch_inf1_${nanoid(10)}`,
+            metadata: {
+              orderId: orderWithMeta.id,
+              ticketSubtotalInCents: '2000',
+              platformFeeInCents: '200',
+              serviceFeeInCents: '95',
+              processingFeeInCents: '99',
+            },
+          } as any,
+        },
+      };
+
+      const webhookRes1 = await processStripeWebhookEvent(piSucceededEvt1);
+      expect(webhookRes1.handled).toBe(true);
+
+      const ledger1 = await prisma.financialLedgerEntry.findMany({
+        where: { orderId: orderWithMeta.id },
+      });
+      expect(ledger1.find((e) => e.type === LedgerEntryType.TICKET_SALE_PENDING)?.amountInCents).toBe(2000);
+      expect(ledger1.find((e) => e.type === LedgerEntryType.PLATFORM_FEE)?.amountInCents).toBe(200);
+      const svc1 = ledger1.find((e) => e.type === LedgerEntryType.SERVICE_FEE);
+      expect(svc1?.amountInCents).toBe(95);
+      expect((svc1?.metadata as any)?.rateCentsPerTicket).toBe(95);
+      expect(svc1?.description).toContain('$0.95/tkt');
+      expect(ledger1.find((e) => e.type === LedgerEntryType.STRIPE_PROCESSING_FEE)?.amountInCents).toBe(99);
+
+      const tickets1 = await prisma.ticket.findMany({ where: { orderId: orderWithMeta.id } });
+      expect(tickets1).toHaveLength(1);
+      expect(tickets1[0].allocatedGrossInCents).toBe(2000);
+      expect(tickets1[0].allocatedPlatformFeeInCents).toBe(200);
+      expect(tickets1[0].allocatedServiceFeeInCents).toBe(95);
+      expect(tickets1[0].allocatedProcessingFeeInCents).toBe(99);
+      expect(tickets1[0].allocatedBuyerTotalInCents).toBe(2394);
+
+      // Idempotent duplicate webhook delivery must not duplicate ledger entries
+      const dupRes = await processStripeWebhookEvent(piSucceededEvt1);
+      expect(dupRes.duplicate).toBe(true);
+      const ledger1AfterDup = await prisma.financialLedgerEntry.findMany({
+        where: { orderId: orderWithMeta.id },
+      });
+      expect(ledger1AfterDup).toHaveLength(ledger1.length);
+
+      // Case 1B: Multi-ticket pre-deploy $0.95 order WITHOUT Stripe metadata fields (2 x $20.00 = $47.58)
+      const piId2 = `pi_inflight_nometa_${nanoid(12)}`;
+      const orderNoMeta = await prisma.order.create({
+        data: {
+          orderNumber: `OUT-INF2-${nanoid(6).toUpperCase()}`,
+          eventId: evt.id,
+          customerName: 'InFlight Buyer Two',
+          customerEmail: `inflight2_${nanoid(6)}@outside.vip`,
+          totalInCents: 4758,
+          platformFeeInCents: 758,
+          organizerNetInCents: 4000,
+          currency: 'USD',
+          idempotencyKey: `idem_inf2_${nanoid(10)}`,
+          paymentProvider: PaymentProvider.STRIPE,
+          paymentReference: piId2,
+          status: OrderStatus.PENDING,
+          expiresAt: new Date(Date.now() + 900000),
+          items: {
+            create: {
+              ticketTierId: tier.id,
+              quantity: 2,
+              unitPriceInCents: 2000,
+              subtotalInCents: 4000,
+            },
+          },
+        },
+      });
+
+      const piSucceededEvt2: Stripe.Event = {
+        id: `evt_inf2_${nanoid(12)}`,
+        object: 'event',
+        api_version: '2023-10-16',
+        created: Math.floor(Date.now() / 1000),
+        type: 'payment_intent.succeeded',
+        data: {
+          object: {
+            id: piId2,
+            object: 'payment_intent',
+            amount: 4758,
+            currency: 'usd',
+            status: 'succeeded',
+            latest_charge: `ch_inf2_${nanoid(10)}`,
+            metadata: {
+              orderId: orderNoMeta.id,
+            },
+          } as any,
+        },
+      };
+
+      await processStripeWebhookEvent(piSucceededEvt2);
+
+      const ledger2 = await prisma.financialLedgerEntry.findMany({
+        where: { orderId: orderNoMeta.id },
+      });
+      expect(ledger2.find((e) => e.type === LedgerEntryType.TICKET_SALE_PENDING)?.amountInCents).toBe(4000);
+      expect(ledger2.find((e) => e.type === LedgerEntryType.PLATFORM_FEE)?.amountInCents).toBe(400);
+      const svc2 = ledger2.find((e) => e.type === LedgerEntryType.SERVICE_FEE);
+      expect(svc2?.amountInCents).toBe(190);
+      expect((svc2?.metadata as any)?.rateCentsPerTicket).toBe(95);
+      expect(ledger2.find((e) => e.type === LedgerEntryType.STRIPE_PROCESSING_FEE)?.amountInCents).toBe(168);
+
+      const reconciliation = await reconcileOrganizerFinance(org.id);
+      expect(reconciliation.isReconciled).toBe(true);
+      expect(reconciliation.ledgerTotals.platformRevenueInCents).toBe(394 + 758);
+    }, 15000);
+
+    it('creates and fulfills new checkouts entirely under the $0.50 service fee and persists exact snapshot columns', async () => {
+      const org = await prisma.user.create({
+        data: {
+          email: `newfee_org_${nanoid(8)}@outside.vip`,
+          name: 'NewFee Test Organizer',
+          passwordHash: 'hash',
+          role: Role.ORGANIZER,
+          emailVerified: true,
+        },
+      });
+
+      const evt = await prisma.event.create({
+        data: {
+          organizerId: org.id,
+          title: 'New $0.50 Fee Event',
+          description: 'End-to-end checkout and webhook test under $0.50 service fee',
+          slug: `newfee-evt-${nanoid(8)}`,
+          coverImageUrl: 'https://images.unsplash.com/photo-1540039155733-5bb30b53aa14',
+          venueName: 'Moody Center',
+          venueAddress: '2001 Robert Dedman Dr',
+          city: 'Austin',
+          country: 'US',
+          status: EventStatus.PUBLISHED,
+          startAt: new Date(Date.now() + 86400000 * 5),
+          endAt: new Date(Date.now() + 86400000 * 6),
+          ticketTiers: {
+            create: {
+              name: 'Standard Admission',
+              priceInCents: 2000,
+              totalCapacity: 100,
+              status: TicketTierStatus.ACTIVE,
+            },
+          },
+        },
+        include: { ticketTiers: true },
+      });
+
+      const tier = evt.ticketTiers[0];
+      const piId = `pi_newfee_${nanoid(12)}`;
+
+      vi.spyOn(stripe.paymentIntents, 'create').mockResolvedValueOnce({
+        id: piId,
+        client_secret: 'pi_newfee_secret',
+        status: 'requires_payment_method',
+      } as any);
+
+      const checkoutRes = await request(app)
+        .post('/api/checkout/create-session')
+        .send({
+          eventId: evt.id,
+          items: [{ ticketTierId: tier.id, quantity: 1 }],
+          customerEmail: `newfeebuyer_${nanoid(6)}@outside.vip`,
+          customerName: 'New Fee Buyer',
+          customerPhone: '+15552223333',
+          idempotencyKey: `idem_newfee_${nanoid(10)}`,
+        });
+
+      expect(checkoutRes.status).toBe(201);
+      expect(checkoutRes.body.data.totalInCents).toBe(2348);
+
+      const createdOrder = await prisma.order.findUnique({
+        where: { orderNumber: checkoutRes.body.data.orderNumber },
+      });
+      expect(createdOrder).toBeDefined();
+      expect(createdOrder?.totalInCents).toBe(2348);
+      expect(createdOrder?.platformFeeInCents).toBe(348);
+      expect(createdOrder?.organizerNetInCents).toBe(2000);
+      expect(createdOrder?.checkoutPlatformFeeInCents).toBe(200);
+      expect(createdOrder?.checkoutServiceFeeInCents).toBe(50);
+      expect(createdOrder?.checkoutProcessingFeeInCents).toBe(98);
+      expect(createdOrder?.checkoutServiceFeePerTicketInCents).toBe(50);
+
+      const webhookRes = await processStripeWebhookEvent({
+        id: `evt_newfee_${nanoid(12)}`,
+        object: 'event',
+        api_version: '2023-10-16',
+        created: Math.floor(Date.now() / 1000),
+        type: 'payment_intent.succeeded',
+        data: {
+          object: {
+            id: piId,
+            object: 'payment_intent',
+            amount: 2348,
+            currency: 'usd',
+            status: 'succeeded',
+            latest_charge: `ch_newfee_${nanoid(10)}`,
+            metadata: {
+              orderId: createdOrder!.id,
+              ticketSubtotalInCents: '2000',
+              platformFeeInCents: '200',
+              serviceFeeInCents: '50',
+              processingFeeInCents: '98',
+            },
+          } as any,
+        },
+      });
+      expect(webhookRes.handled).toBe(true);
+
+      const ledgerEntries = await prisma.financialLedgerEntry.findMany({
+        where: { orderId: createdOrder!.id },
+      });
+      expect(ledgerEntries.find((e) => e.type === LedgerEntryType.TICKET_SALE_PENDING)?.amountInCents).toBe(2000);
+      expect(ledgerEntries.find((e) => e.type === LedgerEntryType.PLATFORM_FEE)?.amountInCents).toBe(200);
+      const serviceFeeEntry = ledgerEntries.find((e) => e.type === LedgerEntryType.SERVICE_FEE);
+      expect(serviceFeeEntry?.amountInCents).toBe(50);
+      expect((serviceFeeEntry?.metadata as any)?.rateCentsPerTicket).toBe(50);
+      expect(serviceFeeEntry?.description).toContain('$0.50/tkt');
+      expect(ledgerEntries.find((e) => e.type === LedgerEntryType.STRIPE_PROCESSING_FEE)?.amountInCents).toBe(98);
+
+      const tickets = await prisma.ticket.findMany({ where: { orderId: createdOrder!.id } });
+      expect(tickets).toHaveLength(1);
+      expect(tickets[0].allocatedGrossInCents).toBe(2000);
+      expect(tickets[0].allocatedPlatformFeeInCents).toBe(200);
+      expect(tickets[0].allocatedServiceFeeInCents).toBe(50);
+      expect(tickets[0].allocatedProcessingFeeInCents).toBe(98);
+      expect(tickets[0].allocatedBuyerTotalInCents).toBe(2348);
+
+      const reconciliation = await reconcileOrganizerFinance(org.id);
+      expect(reconciliation.isReconciled).toBe(true);
+      expect(reconciliation.ledgerTotals.platformRevenueInCents).toBe(348);
+    }, 15000);
   });
 });

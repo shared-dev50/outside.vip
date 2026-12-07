@@ -10,6 +10,7 @@ import {
   calculateCheckoutFeeBreakdown,
   calculateDisplayPriceFromGross,
   calculateGrossPriceFromDisplay,
+  resolveOrderFeeBreakdown,
   PLATFORM_FEE_PERCENT,
   SERVICE_FEE_CENTS,
   STRIPE_PERCENT,
@@ -34,7 +35,7 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
 
   it('defines correct fee rule constants and backwards-compatible breakdown', () => {
     expect(PLATFORM_FEE_PERCENT).toBe(10);
-    expect(SERVICE_FEE_CENTS).toBe(95);
+    expect(SERVICE_FEE_CENTS).toBe(50);
     expect(STRIPE_PERCENT).toBe(0.029);
     expect(STRIPE_FIXED_CENTS).toBe(30);
 
@@ -68,22 +69,22 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
 
       // Platform fee: 10% = 200 cents ($2.00)
       expect(breakdown.platformFeeInCents).toBe(200);
-      // Service fee: 95 cents ($0.95)
-      expect(breakdown.serviceFeeInCents).toBe(95);
-      // Pre-processing subtotal: 2000 + 200 + 95 = 2295 cents ($22.95)
-      expect(breakdown.subtotalInCents).toBe(2295);
-      // Buyer total: Math.round((2295 + 30) / (1 - 0.029)) = Math.round(2325 / 0.971) = 2394 cents ($23.94)
-      expect(breakdown.buyerTotalInCents).toBe(2394);
-      // Processing fee: 2394 - 2295 = 99 cents ($0.99)
-      expect(breakdown.processingFeeInCents).toBe(99);
+      // Service fee: 50 cents ($0.50)
+      expect(breakdown.serviceFeeInCents).toBe(50);
+      // Pre-processing subtotal: 2000 + 200 + 50 = 2250 cents ($22.50)
+      expect(breakdown.subtotalInCents).toBe(2250);
+      // Buyer total: Math.round((2250 + 30) / (1 - 0.029)) = Math.round(2280 / 0.971) = 2348 cents ($23.48)
+      expect(breakdown.buyerTotalInCents).toBe(2348);
+      // Processing fee: 2348 - 2250 = 98 cents ($0.98)
+      expect(breakdown.processingFeeInCents).toBe(98);
       // Organizer earnings per ticket = 2000 cents ($20.00)
       expect(breakdown.organizerEarningsInCents).toBe(2000);
-      // Platform revenue: 200 + 95 = 295 cents ($2.95)
-      expect(breakdown.platformRevenueInCents).toBe(295);
+      // Platform revenue: 200 + 50 = 250 cents ($2.50)
+      expect(breakdown.platformRevenueInCents).toBe(250);
       // Projected earnings: 2000 * 250 = 500,000 cents ($5,000.00)
       expect(breakdown.projectedEarningsInCents).toBe(500000);
-      // Projected buyer spend: 2394 * 250 = 598,500 cents ($5,985.00)
-      expect(breakdown.projectedBuyerTotalInCents).toBe(598500);
+      // Projected buyer spend: 2348 * 250 = 587,000 cents ($5,870.00)
+      expect(breakdown.projectedBuyerTotalInCents).toBe(587000);
 
         expect(breakdown.buyerTotalInCents).toBe(
         breakdown.organizerEarningsInCents +
@@ -202,14 +203,14 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
       const t1 = preview.tiers[0];
       expect(t1.ticketPriceInCents).toBe(2500);
       expect(t1.platformFeeInCents).toBe(250);
-      expect(t1.serviceFeeInCents).toBe(95);
+      expect(t1.serviceFeeInCents).toBe(50);
       expect(t1.organizerEarningsInCents).toBe(2500);
 
       // Second tier ($75.00)
       const t2 = preview.tiers[1];
       expect(t2.ticketPriceInCents).toBe(7500);
       expect(t2.platformFeeInCents).toBe(750);
-      expect(t2.serviceFeeInCents).toBe(95);
+      expect(t2.serviceFeeInCents).toBe(50);
       expect(t2.organizerEarningsInCents).toBe(7500);
 
       expect(preview.totalProjectedBuyerSpendInCents).toBe(
@@ -245,17 +246,17 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
       // Platform fee: 10% of $20.00 = 200 cents ($2.00)
       expect(b.platformFeeInCents).toBe(200);
 
-      // Service fee: fixed $0.95 = 95 cents
-      expect(b.serviceFeeInCents).toBe(95);
+      // Service fee: fixed $0.50 = 50 cents
+      expect(b.serviceFeeInCents).toBe(50);
 
-      // Pre-processing total: 2000 + 200 + 95 = 2295 cents ($22.95)
-      expect(b.preProcessingTotalInCents).toBe(2295);
+      // Pre-processing total: 2000 + 200 + 50 = 2250 cents ($22.50)
+      expect(b.preProcessingTotalInCents).toBe(2250);
 
-      // Buyer total: Math.round((2295 + 30) / (1 - 0.029)) = Math.round(2325 / 0.971) = 2394 cents ($23.94)
-      expect(b.buyerTotalInCents).toBe(2394);
+      // Buyer total: Math.round((2250 + 30) / (1 - 0.029)) = Math.round(2280 / 0.971) = 2348 cents ($23.48)
+      expect(b.buyerTotalInCents).toBe(2348);
 
-      // Processing fee: 2394 - 2295 = 99 cents ($0.99)
-      expect(b.processingFeeInCents).toBe(99);
+      // Processing fee: 2348 - 2250 = 98 cents ($0.98)
+      expect(b.processingFeeInCents).toBe(98);
 
       // Organizer payout: 2000 cents ($20.00)
       expect(b.organizerEarningsInCents).toBe(2000);
@@ -279,17 +280,17 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
       // Platform fee: 10% of 4000 = 400 cents ($4.00)
       expect(b.platformFeeInCents).toBe(400);
 
-      // Service fee: 2 x $0.95 = 190 cents ($1.90)
-      expect(b.serviceFeeInCents).toBe(190);
+      // Service fee: 2 x $0.50 = 100 cents ($1.00)
+      expect(b.serviceFeeInCents).toBe(100);
 
-      // Pre-processing total: 4000 + 400 + 190 = 4590 cents ($45.90)
-      expect(b.preProcessingTotalInCents).toBe(4590);
+      // Pre-processing total: 4000 + 400 + 100 = 4500 cents ($45.00)
+      expect(b.preProcessingTotalInCents).toBe(4500);
 
-      // Buyer total: Math.round((4590 + 30) / 0.971) = 4758 cents ($47.58)
-      expect(b.buyerTotalInCents).toBe(4758);
+      // Buyer total: Math.round((4500 + 30) / 0.971) = 4665 cents ($46.65)
+      expect(b.buyerTotalInCents).toBe(4665);
 
-      // Processing fee: 4758 - 4590 = 168 cents ($1.68)
-      expect(b.processingFeeInCents).toBe(168);
+      // Processing fee: 4665 - 4500 = 165 cents ($1.65)
+      expect(b.processingFeeInCents).toBe(165);
 
         expect(b.buyerTotalInCents).toBe(
         b.ticketSubtotalInCents +
@@ -311,10 +312,10 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
       expect(b.ticketSubtotalInCents).toBe(12500);
       expect(b.totalTicketQuantity).toBe(3);
       expect(b.platformFeeInCents).toBe(1250);
-      expect(b.serviceFeeInCents).toBe(285);
-      expect(b.preProcessingTotalInCents).toBe(14035);
-      expect(b.buyerTotalInCents).toBe(14485);
-      expect(b.processingFeeInCents).toBe(450);
+      expect(b.serviceFeeInCents).toBe(150);
+      expect(b.preProcessingTotalInCents).toBe(13900);
+      expect(b.buyerTotalInCents).toBe(14346);
+      expect(b.processingFeeInCents).toBe(446);
 
         expect(b.buyerTotalInCents).toBe(
         b.ticketSubtotalInCents +
@@ -335,7 +336,7 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
         expect(b.totalTicketQuantity).toBe(qty);
         expect(b.ticketSubtotalInCents).toBe(subtotal);
         expect(b.platformFeeInCents).toBe(Math.round(subtotal * 0.10));
-        expect(b.serviceFeeInCents).toBe(qty * 95);
+        expect(b.serviceFeeInCents).toBe(qty * 50);
         expect(b.buyerTotalInCents).toBeGreaterThan(lastTotal);
         lastTotal = b.buyerTotalInCents;
 
@@ -379,14 +380,14 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
 
         expect(b.platformFeeInCents).toBe(750);
 
-      // Service fee is $0.95 x 2
-      expect(b.serviceFeeInCents).toBe(190);
+      // Service fee is $0.50 x 2
+      expect(b.serviceFeeInCents).toBe(100);
 
-        expect(b.preProcessingTotalInCents).toBe(8440);
+        expect(b.preProcessingTotalInCents).toBe(8350);
 
-        expect(b.buyerTotalInCents).toBe(8723);
+        expect(b.buyerTotalInCents).toBe(8630);
 
-        expect(b.processingFeeInCents).toBe(283);
+        expect(b.processingFeeInCents).toBe(280);
 
         const stripeTake = Math.round(b.buyerTotalInCents * STRIPE_PERCENT + STRIPE_FIXED_CENTS);
       expect(b.processingFeeInCents).toBe(stripeTake);
@@ -395,9 +396,9 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
 
   describe('Gross Price and All-In Display Price Model', () => {
     describe('1. Gross to Display Price Calculation', () => {
-      it('calculates Display price correctly for $20.00 gross ticket -> $23.94', () => {
+      it('calculates Display price correctly for $20.00 gross ticket -> $23.48', () => {
         const display = calculateDisplayPriceFromGross(2000);
-        expect(display).toBe(2394); // $23.94
+        expect(display).toBe(2348); // $23.48
       });
 
       it('calculates Display price correctly for $0.00 free ticket -> $0.00', () => {
@@ -405,15 +406,15 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
         expect(calculateDisplayPriceFromGross(-500)).toBe(0);
       });
 
-      it('calculates Display price correctly for $75.00 gross ticket -> $86.25', () => {
+      it('calculates Display price correctly for $75.00 gross ticket -> $85.79', () => {
         const display = calculateDisplayPriceFromGross(7500);
-        expect(display).toBe(8625); // $86.25
+        expect(display).toBe(8579); // $85.79
       });
     });
 
     describe('2. Display to Gross Price Calculation (Reverse)', () => {
-      it('reverses $23.94 display price back to $20.00 gross ticket', () => {
-        const gross = calculateGrossPriceFromDisplay(2394);
+      it('reverses $23.48 display price back to $20.00 gross ticket', () => {
+        const gross = calculateGrossPriceFromDisplay(2348);
         expect(gross).toBe(2000); // exactly $20.00
       });
 
@@ -422,8 +423,8 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
         expect(calculateGrossPriceFromDisplay(-100)).toBe(0);
       });
 
-      it('reverses $86.25 display price back to $75.00 gross ticket', () => {
-        const gross = calculateGrossPriceFromDisplay(8625);
+      it('reverses $85.79 display price back to $75.00 gross ticket', () => {
+        const gross = calculateGrossPriceFromDisplay(8579);
         expect(gross).toBe(7500); // exactly $75.00
       });
     });
@@ -468,15 +469,15 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
     });
 
     describe('5. Customer-Facing Three-Line Breakdown & Internal Fee Preservation', () => {
-      it('produces the exact three-line checkout breakdown for a $20.00 ticket ($20.00 + $3.94 = $23.94)', () => {
+      it('produces the exact three-line checkout breakdown for a $20.00 ticket ($20.00 + $3.48 = $23.48)', () => {
         const breakdown = calculateCheckoutFeeBreakdown(2000, 1);
 
         // Line 1: Ticket price
         expect(breakdown.ticketSubtotalInCents).toBe(2000); // $20.00
         // Line 2: Service fee (combined platform + fixed + processing)
-        expect(breakdown.customerServiceFeeInCents).toBe(394); // $3.94
+        expect(breakdown.customerServiceFeeInCents).toBe(348); // $3.48
         // Line 3: Total
-        expect(breakdown.buyerTotalInCents).toBe(2394); // $23.94
+        expect(breakdown.buyerTotalInCents).toBe(2348); // $23.48
 
         // Exact match: Ticket price + Service fee === Total
         expect(breakdown.ticketSubtotalInCents + breakdown.customerServiceFeeInCents).toBe(
@@ -485,8 +486,8 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
 
         // Underlying accounting components are strictly preserved
         expect(breakdown.platformFeeInCents).toBe(200); // $2.00 (10%)
-        expect(breakdown.serviceFeeInCents).toBe(95); // $0.95 ($0.95 fixed)
-        expect(breakdown.processingFeeInCents).toBe(99); // $0.99 (Stripe 2.9% + $0.30)
+        expect(breakdown.serviceFeeInCents).toBe(50); // $0.50 ($0.50 fixed)
+        expect(breakdown.processingFeeInCents).toBe(98); // $0.98 (Stripe 2.9% + $0.30)
         expect(
           breakdown.platformFeeInCents +
             breakdown.serviceFeeInCents +
@@ -504,9 +505,9 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
         // Line 1: Ticket price (3 x $20.00)
         expect(breakdown.ticketSubtotalInCents).toBe(6000); // $60.00
         // Line 2: Combined Service fee
-        expect(breakdown.customerServiceFeeInCents).toBe(1122); // $11.22
+        expect(breakdown.customerServiceFeeInCents).toBe(982); // $9.82
         // Line 3: Total
-        expect(breakdown.buyerTotalInCents).toBe(7122); // $71.22
+        expect(breakdown.buyerTotalInCents).toBe(6982); // $69.82
 
         // Exact reconciliation
         expect(breakdown.ticketSubtotalInCents + breakdown.customerServiceFeeInCents).toBe(
@@ -515,8 +516,8 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
 
         // Internal accounting components
         expect(breakdown.platformFeeInCents).toBe(600); // 10% of $60.00 = $6.00
-        expect(breakdown.serviceFeeInCents).toBe(285); // 3 x $0.95 = $2.85
-        expect(breakdown.processingFeeInCents).toBe(237); // Stripe 2.9% + $0.30 gross-up
+        expect(breakdown.serviceFeeInCents).toBe(150); // 3 x $0.50 = $1.50
+        expect(breakdown.processingFeeInCents).toBe(232); // Stripe 2.9% + $0.30 gross-up
         expect(
           breakdown.platformFeeInCents +
             breakdown.serviceFeeInCents +
@@ -528,14 +529,106 @@ describe('Organizer Earnings & Fee Calculations (Server)', () => {
     describe('6. Backward Compatibility with Existing Tiers', () => {
       it('derives correct Display price for existing stored ticket tier priceInCents', () => {
         // Legacy tier with priceInCents: 2500 ($25.00)
-        // (2500 * 1.10 + 95 + 30) / (1 - 0.029) = 2875 / 0.971 = 2960.86 -> 2961
+        // (2500 * 1.10 + 50 + 30) / (1 - 0.029) = 2830 / 0.971 = 2914.52 -> 2915
         const legacyPriceInCents = 2500;
         const displayPrice = calculateDisplayPriceFromGross(legacyPriceInCents);
-        expect(displayPrice).toBe(2961); // $29.61
+        expect(displayPrice).toBe(2915); // $29.15
 
         // Legacy tier with priceInCents: 4500 ($45.00)
-        // (4500 * 1.10 + 95 + 30) / (1 - 0.029) = 5075 / 0.971 = 5226.57 -> 5227
-        expect(calculateDisplayPriceFromGross(4500)).toBe(5227); // $52.27
+        // (4500 * 1.10 + 50 + 30) / (1 - 0.029) = 5030 / 0.971 = 5180.23 -> 5180
+        expect(calculateDisplayPriceFromGross(4500)).toBe(5180); // $51.80
+      });
+    });
+
+    describe('7. In-Flight & Persisted Order Fee Breakdown Preservation', () => {
+      it('prioritizes explicit Order checkout fee snapshot columns over current fee constants', () => {
+        const resolved = resolveOrderFeeBreakdown({
+          totalInCents: 2394,
+          platformFeeInCents: 394,
+          organizerNetInCents: 2000,
+          checkoutPlatformFeeInCents: 200,
+          checkoutServiceFeeInCents: 95,
+          checkoutProcessingFeeInCents: 99,
+          checkoutServiceFeePerTicketInCents: 95,
+          items: [{ unitPriceInCents: 2000, quantity: 1 }],
+        });
+
+        expect(resolved.source).toBe('order_columns');
+        expect(resolved.platformFeeInCents).toBe(200);
+        expect(resolved.serviceFeeInCents).toBe(95);
+        expect(resolved.processingFeeInCents).toBe(99);
+        expect(resolved.serviceFeePerTicketInCents).toBe(95);
+        expect(resolved.buyerTotalInCents).toBe(2394);
+      });
+
+      it('preserves pre-deploy $0.95 fee breakdown from Stripe PaymentIntent metadata when Order snapshot columns are null', () => {
+        const resolved = resolveOrderFeeBreakdown(
+          {
+            totalInCents: 2394,
+            platformFeeInCents: 394,
+            organizerNetInCents: 2000,
+            items: [{ unitPriceInCents: 2000, quantity: 1 }],
+          },
+          {
+            paymentIntentMetadata: {
+              ticketSubtotalInCents: '2000',
+              platformFeeInCents: '200',
+              serviceFeeInCents: '95',
+              processingFeeInCents: '99',
+            },
+          }
+        );
+
+        expect(resolved.source).toBe('payment_metadata');
+        expect(resolved.platformFeeInCents).toBe(200);
+        expect(resolved.serviceFeeInCents).toBe(95);
+        expect(resolved.processingFeeInCents).toBe(99);
+        expect(resolved.serviceFeePerTicketInCents).toBe(95);
+        expect(resolved.buyerTotalInCents).toBe(2394);
+      });
+
+      it('reconstructs pre-deploy multi-ticket $0.95 fees deterministically without Stripe metadata', () => {
+        const resolved = resolveOrderFeeBreakdown({
+          totalInCents: 4758,
+          platformFeeInCents: 758,
+          organizerNetInCents: 4000,
+          items: [{ unitPriceInCents: 2000, quantity: 2 }],
+        });
+
+        expect(resolved.source).toBe('total_reconstructed');
+        expect(resolved.platformFeeInCents).toBe(400);
+        expect(resolved.serviceFeeInCents).toBe(190);
+        expect(resolved.processingFeeInCents).toBe(168);
+        expect(resolved.serviceFeePerTicketInCents).toBe(95);
+        expect(resolved.buyerTotalInCents).toBe(4758);
+      });
+
+      it('resolves orders created under the current $0.50 fee and free/complimentary $0 orders cleanly', () => {
+        const currentPaid = resolveOrderFeeBreakdown({
+          totalInCents: 2348,
+          platformFeeInCents: 348,
+          organizerNetInCents: 2000,
+          checkoutPlatformFeeInCents: 200,
+          checkoutServiceFeeInCents: 50,
+          checkoutProcessingFeeInCents: 98,
+          checkoutServiceFeePerTicketInCents: 50,
+          items: [{ unitPriceInCents: 2000, quantity: 1 }],
+        });
+
+        expect(currentPaid.source).toBe('order_columns');
+        expect(currentPaid.serviceFeeInCents).toBe(50);
+        expect(currentPaid.processingFeeInCents).toBe(98);
+        expect(currentPaid.serviceFeePerTicketInCents).toBe(50);
+
+        const complimentary = resolveOrderFeeBreakdown({
+          totalInCents: 0,
+          platformFeeInCents: 0,
+          organizerNetInCents: 0,
+          items: [{ unitPriceInCents: 2000, quantity: 1 }],
+        });
+        expect(complimentary.source).toBe('free');
+        expect(complimentary.buyerTotalInCents).toBe(0);
+        expect(complimentary.serviceFeeInCents).toBe(0);
       });
     });
   });

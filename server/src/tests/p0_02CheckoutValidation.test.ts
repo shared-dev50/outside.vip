@@ -143,13 +143,13 @@ describe('Stage 4 P0-02: Checkout Validation & Payment-Method Alignment — Inte
       totalCapacity: 100,
     };
 
-    it('derives MIN_PAID_DISPLAY_PRICE_CENTS = 130 from the existing formula', () => {
-      expect(calculateDisplayPriceFromGross(1)).toBe(130);
-      expect(MIN_PAID_DISPLAY_PRICE_CENTS).toBe(130);
-      expect(calculateGrossPriceFromDisplay(130)).toBe(1);
+    it('derives MIN_PAID_DISPLAY_PRICE_CENTS = 83 from the existing formula', () => {
+      expect(calculateDisplayPriceFromGross(1)).toBe(83);
+      expect(MIN_PAID_DISPLAY_PRICE_CENTS).toBe(83);
+      expect(calculateGrossPriceFromDisplay(83)).toBe(1);
     });
 
-    it.each([1, 50, 100, 128, 129])(
+    it.each([1, 50, 75, 81, 82])(
       'rejects displayPriceInCents=%i cents in both createTicketTierSchema and ticketTierInputSchema',
       (invalidDisplayCents) => {
         const resA = createTicketTierSchema.safeParse({
@@ -166,7 +166,7 @@ describe('Stage 4 P0-02: Checkout Validation & Payment-Method Alignment — Inte
       }
     );
 
-    it('preserves zero as a valid free-ticket price and resolves 130 cents to 1 cent gross', () => {
+    it('preserves zero as a valid free-ticket price and resolves 83 cents to 1 cent gross', () => {
       for (const schema of [createTicketTierSchema, ticketTierInputSchema]) {
         const freeRes = schema.safeParse({
           ...baseEventTier,
@@ -179,7 +179,7 @@ describe('Stage 4 P0-02: Checkout Validation & Payment-Method Alignment — Inte
 
         const minPaidRes = schema.safeParse({
           ...baseEventTier,
-          displayPriceInCents: 130,
+          displayPriceInCents: 83,
         });
         expect(minPaidRes.success).toBe(true);
         if (minPaidRes.success) {
@@ -225,7 +225,7 @@ describe('Stage 4 P0-02: Checkout Validation & Payment-Method Alignment — Inte
         const validPaid = schema.safeParse({
           ...baseEventTier,
           priceInCents: 2000,
-          displayPriceInCents: 2394,
+          displayPriceInCents: 2348,
         });
         expect(validPaid.success).toBe(true);
         if (validPaid.success) {
@@ -235,7 +235,7 @@ describe('Stage 4 P0-02: Checkout Validation & Payment-Method Alignment — Inte
         const validMinPaid = schema.safeParse({
           ...baseEventTier,
           priceInCents: 1,
-          displayPriceInCents: 130,
+          displayPriceInCents: 83,
         });
         expect(validMinPaid.success).toBe(true);
         if (validMinPaid.success) {
@@ -288,7 +288,7 @@ describe('Stage 4 P0-02: Checkout Validation & Payment-Method Alignment — Inte
       expect(tierAfter?.reservedQuantity).toBe(tierBefore?.reservedQuantity);
     });
 
-    it('accepts 1-cent gross tickets ($1.30 buyer total) and creates PaymentIntent with card-only payment_method_types', async () => {
+    it('accepts 1-cent gross tickets ($0.83 buyer total) and creates PaymentIntent with card-only payment_method_types', async () => {
       let capturedPiArgs: any = null;
       const piSpy = vi.spyOn(stripe.paymentIntents, 'create').mockImplementationOnce((async (
         args: any
@@ -314,10 +314,10 @@ describe('Stage 4 P0-02: Checkout Validation & Payment-Method Alignment — Inte
 
       expect(res.status).toBe(201);
       expect(res.body.data.isFreeOrder).toBe(false);
-      expect(res.body.data.totalInCents).toBe(130);
+      expect(res.body.data.totalInCents).toBe(83);
       expect(res.body.data.currency).toBe('USD');
       expect(piSpy).toHaveBeenCalledTimes(1);
-      expect(capturedPiArgs.amount).toBe(130);
+      expect(capturedPiArgs.amount).toBe(83);
       expect(capturedPiArgs.currency).toBe('usd');
       expect(capturedPiArgs.payment_method_types).toEqual(['card']);
       expect(capturedPiArgs.automatic_payment_methods).toBeUndefined();

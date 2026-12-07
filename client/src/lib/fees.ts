@@ -4,7 +4,7 @@
  */
 
 export const PLATFORM_FEE_PERCENT = 10;
-export const SERVICE_FEE_CENTS = 95;
+export const SERVICE_FEE_CENTS = 50;
 export const STRIPE_PERCENT = 0.029;
 export const STRIPE_FIXED_CENTS = 30;
 export const MIN_POSITIVE_GROSS_PRICE_CENTS = 1;
@@ -38,7 +38,7 @@ export interface CombinedEarningsBreakdown {
 
 /**
  * Calculates the all-in display price in integer cents for an organizer gross ticket price.
- * Formula: Display price = Math.round((Gross * 1.10 + 95 + 30) / (1 - 0.029))
+ * Formula: Display price = Math.round((Gross * 1.10 + 50 + 30) / (1 - 0.029))
  */
 export function calculateDisplayPriceFromGross(grossInCents: number): number {
   const safeGross = Math.max(0, Math.round(grossInCents));
@@ -50,7 +50,7 @@ export function calculateDisplayPriceFromGross(grossInCents: number): number {
 
 /**
  * Minimum all-in buyer display price in cents for a paid ticket tier,
- * derived strictly from the canonical gross-to-display formula (130 cents = $1.30 for 1-cent gross).
+ * derived strictly from the canonical gross-to-display formula (83 cents = $0.83 for 1-cent gross).
  */
 export const MIN_PAID_DISPLAY_PRICE_CENTS = calculateDisplayPriceFromGross(
   MIN_POSITIVE_GROSS_PRICE_CENTS
@@ -58,8 +58,8 @@ export const MIN_PAID_DISPLAY_PRICE_CENTS = calculateDisplayPriceFromGross(
 
 /**
  * Calculates the organizer gross ticket price in integer cents from a customer display price.
- * Inverts: Display = (Gross * 1.10 + 95 + 30) / (1 - 0.029)
- * Gross = Math.round((Display * (1 - 0.029) - 95 - 30) / 1.10)
+ * Inverts: Display = (Gross * 1.10 + 50 + 30) / (1 - 0.029)
+ * Gross = Math.round((Display * (1 - 0.029) - 50 - 30) / 1.10)
  */
 export function calculateGrossPriceFromDisplay(displayInCents: number): number {
   const safeDisplay = Math.max(0, Math.round(displayInCents));
