@@ -47,26 +47,198 @@ function generateWithdrawalIdempotencyKey(): string {
   return `wd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
 }
 
-/**
- * Strips raw secrets, account IDs, and technical exception traces from any client-displayed message.
- */
-function sanitizeClientErrorMessage(msg?: string): string {
-  if (!msg) return 'Could not load finance dashboard. Please try again.';
-  const clean = msg
+const PLATFORM_WITHDRAWAL_RESTORED_MESSAGE =
+  "We couldn't complete your withdrawal right now. Your available balance has been restored. Please try again later.";
+const PLATFORM_WITHDRAWAL_GENERIC_MESSAGE =
+  "We couldn't complete your withdrawal right now. Please try again later.";
+const RECONNECT_STRIPE_FALLBACK_MESSAGE =
+  'Payment and payout services encountered an issue. Please try again later or reconnect your Stripe account.';
+
+const ORGANIZER_ACTIONABLE_CODES = new Set([
+  'NO_CONNECTED_ACCOUNT',
+  'INVALID_CONNECTED_ACCOUNT',
+  'UNSUPPORTED_ACCOUNT_COUNTRY',
+  'CURRENCY_MISMATCH',
+  'ACCOUNT_NOT_READY_FOR_TRANSFERS',
+  'PAYOUTS_NOT_ENABLED',
+  'INSUFFICIENT_AVAILABLE_BALANCE',
+  'INVALID_WITHDRAWAL_AMOUNT',
+  'WITHDRAWAL_BELOW_MINIMUM',
+  'IDEMPOTENCY_KEY_CONFLICT',
+  'DUPLICATE_TRANSFER_IN_PROGRESS',
+  'account_invalid',
+  'transfers_not_active',
+  'resource_missing',
+  'country_unsupported',
+  'payouts_not_enabled',
+  'no_such_account',
+  'account_restricted',
+]);
+
+const PLATFORM_SIDE_CODES = new Set([
+  'STRIPE_CONFIGURATION_UNAVAILABLE',
+  'STRIPE_SERVICE_UNAVAILABLE',
+  'SERVICE_UNAVAILABLE',
+  'STRIPE_SERVICE_ERROR',
+  'STRIPE_UNKNOWN_ERROR',
+  'TRANSFER_AMOUNT_CURRENCY_MISMATCH',
+  'TRANSFER_OUTCOME_UNCERTAIN',
+  'balance_insufficient',
+  'insufficient_funds',
+]);
+
+function redactSensitiveClientTokens(msg: string): string {
+  return msg
     .replace(/sk_(?:live|test)_[a-zA-Z0-9*]{4,}/gi, '[REDACTED]')
     .replace(/rk_(?:live|test)_[a-zA-Z0-9*]{4,}/gi, '[REDACTED]')
     .replace(/whsec_[a-zA-Z0-9*]{4,}/gi, '[REDACTED]')
     .replace(/pk_(?:live|test)_[a-zA-Z0-9*]{4,}/gi, '[REDACTED]')
     .replace(/acct_[a-zA-Z0-9*]{6,}/gi, '[REDACTED]');
+}
 
+function hasInvalidAccountError(msg: string, code?: string): boolean {
+  return (
+    code === 'INVALID_CONNECTED_ACCOUNT' ||
+    /resource_missing|account_inaccessible|No such account|not have access to account|StripePermissionError/i.test(
+      msg
+    )
+  );
+}
+
+function hasRawStripeSdkTrace(msg: string): boolean {
+  return /Stripe(?:InvalidRequest|Authentication|Permission|Connection|API|RateLimit|Card|Idempotency)Error|Invalid API Key|api_key_expired|bad_api_key/i.test(
+    msg
+  );
+}
+
+function isOrganizerActionableWithdrawalError(msg: string, code?: string): boolean {
+  if (code && ORGANIZER_ACTIONABLE_CODES.has(code)) {
+    return true;
+  }
+  return /account(?:\s+is|\s+has\s+been)?\s+restricted|transfers are disabled by stripe|past-due verification|pending activation by stripe|complete your stripe onboarding|external bank payouts enabled|no connected stripe express account|no longer accessible|account could not be found|incompatible with usd withdrawals|insufficient (?:available|withdrawable) balance|verification requirements/i.test(
+    msg
+  );
+}
+
+function isPlatformSideWithdrawalFailure(msg: string, code?: string): boolean {
+  if (code && PLATFORM_SIDE_CODES.has(code)) {
+    return true;
+  }
+  return /balance_insufficient|insufficient_funds|platform\s+stripe\s+balance|insufficient funds in your stripe account|manual payouts|dashboard\.stripe\.com\/account\/payouts|currently being configured for this platform|temporarily unavailable while platform stripe configuration|transfer could not be completed|upstream stripe|temporarily unreachable|payment and payout services encountered an issue/i.test(
+      msg
+    ) || hasRawStripeSdkTrace(msg);
+}
+
+function hasConfirmedBalanceRestoration(params: {
+  message?: string;
+  code?: string;
+  balanceRestored?: boolean;
+}): boolean {
+  if (params.balanceRestored === true) {
+    return true;
+  }
+  const msg = params.message || '';
   if (
-    /Stripe|Invalid API Key|resource_missing|account_inaccessible|No such account|StripeInvalidRequestError/i.test(
-      clean
+    /(?:your\s+(?:available\s+)?)?balance\s+(?:has\s+been\s+restored|remains\s+intact)|no\s+funds\s+were\s+deducted/i.test(
+      msg
     )
   ) {
-    return 'Payment and payout services encountered an issue. Please try again later or reconnect your Stripe account.';
+    return true;
   }
+  if (
+    params.code === 'TRANSFER_ALREADY_FAILED' &&
+    isPlatformSideWithdrawalFailure(msg, params.code)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Strips raw secrets, account IDs, and technical exception traces from any client-displayed message.
+ */
+export function sanitizeClientErrorMessage(msg?: string): string {
+  if (!msg) return 'Could not load finance dashboard. Please try again.';
+  const clean = redactSensitiveClientTokens(msg);
+
+  if (hasInvalidAccountError(clean)) {
+    return RECONNECT_STRIPE_FALLBACK_MESSAGE;
+  }
+
+  if (hasRawStripeSdkTrace(clean)) {
+    return PLATFORM_WITHDRAWAL_GENERIC_MESSAGE;
+  }
+
   return clean;
+}
+
+/**
+ * Formats withdrawal submission errors for organizers without exposing Stripe internals
+ * or falsely prompting healthy accounts to reconnect Stripe.
+ */
+export function formatOrganizerWithdrawalError(
+  err:
+    | {
+        message?: string;
+        code?: string;
+        balanceRestored?: boolean;
+      }
+    | null
+    | undefined
+): string {
+  const rawMessage = typeof err?.message === 'string' ? err.message : '';
+  const code = typeof err?.code === 'string' ? err.code : undefined;
+  const clean = redactSensitiveClientTokens(rawMessage).trim();
+
+  if (isOrganizerActionableWithdrawalError(clean, code)) {
+    return sanitizeClientErrorMessage(clean);
+  }
+
+  if (isPlatformSideWithdrawalFailure(clean, code)) {
+    return hasConfirmedBalanceRestoration({
+      message: clean,
+      code,
+      balanceRestored: err?.balanceRestored,
+    })
+      ? PLATFORM_WITHDRAWAL_RESTORED_MESSAGE
+      : PLATFORM_WITHDRAWAL_GENERIC_MESSAGE;
+  }
+
+  if (!clean) {
+    return PLATFORM_WITHDRAWAL_GENERIC_MESSAGE;
+  }
+
+  return sanitizeClientErrorMessage(clean);
+}
+
+/**
+ * Formats transfer failure text in the organizer's Transfers history table without exposing
+ * platform liquidity details or internal Stripe instructions.
+ */
+export function formatOrganizerTransferFailure(transfer: {
+  status?: string;
+  failureCode?: string | null;
+  failureMessage?: string | null;
+}): string | null {
+  if (!transfer.failureMessage && !transfer.failureCode) {
+    return null;
+  }
+
+  const rawMessage = transfer.failureMessage || '';
+  const code = transfer.failureCode || undefined;
+  const clean = redactSensitiveClientTokens(rawMessage).trim();
+
+  if (isOrganizerActionableWithdrawalError(clean, code)) {
+    return sanitizeClientErrorMessage(clean);
+  }
+
+  if (isPlatformSideWithdrawalFailure(clean, code)) {
+    return transfer.status === 'FAILED'
+      ? PLATFORM_WITHDRAWAL_RESTORED_MESSAGE
+      : PLATFORM_WITHDRAWAL_GENERIC_MESSAGE;
+  }
+
+  return clean ? sanitizeClientErrorMessage(clean) : null;
 }
 
 function formatCurrency(amountInCents: number, currency?: string | null): string {
@@ -393,7 +565,7 @@ export const FinanceOrganizationPage: React.FC = () => {
       ) {
         setWithdrawIdempotencyKey(generateWithdrawalIdempotencyKey());
       }
-      setWithdrawError(sanitizeClientErrorMessage(err?.message || 'Withdrawal could not be completed. Please try again.'));
+      setWithdrawError(formatOrganizerWithdrawalError(err));
     } finally {
       setIsSubmittingWithdrawal(false);
     }
@@ -1028,11 +1200,14 @@ export const FinanceOrganizationPage: React.FC = () => {
                                 >
                                   {t.status}
                                 </span>
-                                {t.failureMessage && (
-                                  <span className="block text-[10px] text-rose-600 font-sans mt-0.5">
-                                    {t.failureMessage}
-                                  </span>
-                                )}
+                                {(() => {
+                                  const displayFailureMessage = formatOrganizerTransferFailure(t);
+                                  return displayFailureMessage ? (
+                                    <span className="block text-[10px] text-rose-600 font-sans mt-0.5">
+                                      {displayFailureMessage}
+                                    </span>
+                                  ) : null;
+                                })()}
                               </td>
                               <td className="py-3.5 text-stone-600 text-[11px]">
                                 {t.sourceType === 'ADMIN_INITIATED' ? 'Admin Transfer' : 'Organizer Withdrawal'}
