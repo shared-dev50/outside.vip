@@ -179,7 +179,7 @@ export type RecurrenceRuleInput = z.infer<typeof recurrenceRuleInputSchema>;
 
 export const createEventSchema = z
   .object({
-    title: z.string().min(2, 'Title must be at least 2 characters').max(200),
+    title: z.string().trim().min(2, 'Title must be at least 2 characters').max(200),
     tagline: z.string().max(300).optional().nullable(),
     description: z.string().default(''),
     category: z.nativeEnum(EventCategory).default(EventCategory.MUSIC),
@@ -250,7 +250,7 @@ export const createEventSchema = z
   });
 
 export const updateEventSchema = z.object({
-  title: z.string().min(2).max(200).optional(),
+  title: z.string().trim().min(2, 'Title must be at least 2 characters').max(200).optional(),
   cancellationReason: z.string().trim().max(500).optional(),
   tagline: z.string().max(300).optional().nullable(),
   description: z.string().optional(),

@@ -167,6 +167,140 @@ function slugify(text: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+const MAX_SLUG_CONFLICT_RETRIES = 5;
+
+function generateEventBaseSlug(title: string): string {
+  const trimmedTitle = title.trim();
+  if (trimmedTitle.length < 2) {
+    throw new BadRequestError('Event title must be at least 2 non-whitespace characters.');
+  }
+  return slugify(trimmedTitle) || 'event';
+}
+
+function buildEventBaseSlug(params: {
+  title: string;
+  occurrenceIndex?: number | null;
+  startAt: Date;
+  timezone?: string | null;
+}): string {
+  const baseSlug = generateEventBaseSlug(params.title);
+  if (params.occurrenceIndex && params.occurrenceIndex > 1) {
+    return `${baseSlug}-${formatOccurrenceSlugSuffix(
+      params.startAt,
+      params.timezone || 'Africa/Nairobi'
+    )}`;
+  }
+  return baseSlug;
+}
+
+function doesSlugMatchExpectedBase(currentSlug: string, expectedBase: string): boolean {
+  if (currentSlug === expectedBase) return true;
+  if (!currentSlug.startsWith(`${expectedBase}-`)) return false;
+  const suffix = currentSlug.slice(expectedBase.length + 1);
+  return /^\d+$/.test(suffix) && Number(suffix) >= 2;
+}
+
+async function findAvailableEventSlug(
+  db: { event?: { findFirst?: (args: any) => Promise<{ id: string } | null> } },
+  baseCandidate: string,
+  excludeEventId?: string
+): Promise<string> {
+  if (typeof db.event?.findFirst !== 'function') {
+    return baseCandidate;
+  }
+
+  let slug = baseCandidate;
+  let counter = 1;
+  while (
+    await db.event.findFirst({
+      where: {
+        slug,
+        ...(excludeEventId ? { id: { not: excludeEventId } } : {}),
+      },
+      select: { id: true },
+    })
+  ) {
+    counter++;
+    slug = `${baseCandidate}-${counter}`;
+  }
+  return slug;
+}
+
+function isSlugUniqueConstraintError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { code?: string; meta?: { target?: unknown }; message?: string };
+  if (err.code !== 'P2002') return false;
+  const target = err.meta?.target;
+  if (Array.isArray(target)) {
+    return target.some((entry) => String(entry).toLowerCase().includes('slug'));
+  }
+  if (typeof target === 'string') {
+    return target.toLowerCase().includes('slug');
+  }
+  return typeof err.message === 'string' && err.message.toLowerCase().includes('slug');
+}
+
+async function runWithSlugConflictRetry<T>(operation: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; attempt <= MAX_SLUG_CONFLICT_RETRIES; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (isSlugUniqueConstraintError(error) && attempt < MAX_SLUG_CONFLICT_RETRIES) {
+        continue;
+      }
+      if (isSlugUniqueConstraintError(error)) {
+        throw new ConflictError(
+          'Unable to allocate a unique URL slug due to a concurrent update. Please try again.',
+          'SLUG_CONFLICT'
+        );
+      }
+      throw error;
+    }
+  }
+  throw new ConflictError(
+    'Unable to allocate a unique URL slug. Please try again.',
+    'SLUG_CONFLICT'
+  );
+}
+
+async function resolveUpdatedDraftSlug(params: {
+  tx: any;
+  eventId: string;
+  currentStatus: EventStatus;
+  nextStatus: EventStatus;
+  currentTitle: string;
+  currentSlug: string;
+  nextTitleInput?: string;
+  occurrenceIndex?: number | null;
+  startAt: Date;
+  timezone?: string | null;
+}): Promise<string | undefined> {
+  if (params.currentStatus !== EventStatus.DRAFT) {
+    return undefined;
+  }
+
+  const targetTitle = (
+    params.nextTitleInput !== undefined ? params.nextTitleInput : params.currentTitle
+  ).trim();
+  const hasTitleChanged =
+    params.nextTitleInput !== undefined && targetTitle !== params.currentTitle.trim();
+  const expectedBase = buildEventBaseSlug({
+    title: targetTitle,
+    occurrenceIndex: params.occurrenceIndex,
+    startAt: params.startAt,
+    timezone: params.timezone,
+  });
+  const isPublishingWithMismatchedSlug =
+    params.nextStatus === EventStatus.PUBLISHED &&
+    !doesSlugMatchExpectedBase(params.currentSlug, expectedBase);
+
+  if (!hasTitleChanged && !isPublishingWithMismatchedSlug) {
+    return undefined;
+  }
+
+  return findAvailableEventSlug(params.tx, expectedBase, params.eventId);
+}
+
 /**
  * Ensures the verified user has an OrganizerProfile workspace and updates non-admin role to ORGANIZER.
  * Preserves all existing attendee capabilities and orders.
@@ -919,7 +1053,7 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
       }
     }
 
-    const baseSlug = slugify(input.title) || 'event';
+    const baseSlug = generateEventBaseSlug(input.title);
 
     let youtubeVideoId: string | null = null;
     let youtubeVideoUrl: string | null = null;
@@ -988,52 +1122,52 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
       });
 
       const result = await withCloudinaryAssetAttachLocks(attachedAssetIds, () =>
-        prisma.$transaction(async (tx) => {
-          await acquireCloudinaryAssetLocksInTx(tx, attachedAssetIds);
+        runWithSlugConflictRetry(() =>
+          prisma.$transaction(async (tx) => {
+            await acquireCloudinaryAssetLocksInTx(tx, attachedAssetIds);
 
-          let payoutDetailsId: string | null = null;
-          if (input.payoutDetails) {
-            const savedPayout = await saveOrganizerPayoutDetails(tx, organizerId, input.payoutDetails);
-            payoutDetailsId = savedPayout.id;
-          } else {
-            const existingPayout = await tx.organizerPayoutDetails.findUnique({
-              where: { userId: organizerId },
+            let payoutDetailsId: string | null = null;
+            if (input.payoutDetails) {
+              const savedPayout = await saveOrganizerPayoutDetails(tx, organizerId, input.payoutDetails);
+              payoutDetailsId = savedPayout.id;
+            } else {
+              const existingPayout = await tx.organizerPayoutDetails.findUnique({
+                where: { userId: organizerId },
+              });
+              if (existingPayout) {
+                payoutDetailsId = existingPayout.id;
+              }
+            }
+
+            const series = await tx.eventSeries.create({
+              data: {
+                organizerId,
+                title: input.title,
+                frequency: input.recurrence!.frequency,
+                interval: input.recurrence!.interval ?? 1,
+                byWeekday: input.recurrence!.byWeekday ?? [],
+                startDate: new Date(input.startAt),
+                endDate: input.recurrence!.endDate ? new Date(input.recurrence!.endDate) : null,
+                count: input.recurrence!.count ?? occurrences.length,
+                timezone: input.timezone,
+                showOnExplore: input.showOnExplore,
+                hideGuestCount: input.hideGuestCount,
+                isPasswordProtected: input.isPasswordProtected,
+                passwordHash,
+                youtubeVideoId,
+                youtubeVideoUrl,
+              },
             });
-            if (existingPayout) {
-              payoutDetailsId = existingPayout.id;
-            }
-          }
 
-          const series = await tx.eventSeries.create({
-            data: {
-              organizerId,
-              title: input.title,
-              frequency: input.recurrence!.frequency,
-              interval: input.recurrence!.interval ?? 1,
-              byWeekday: input.recurrence!.byWeekday ?? [],
-              startDate: new Date(input.startAt),
-              endDate: input.recurrence!.endDate ? new Date(input.recurrence!.endDate) : null,
-              count: input.recurrence!.count ?? occurrences.length,
-              timezone: input.timezone,
-              showOnExplore: input.showOnExplore,
-              hideGuestCount: input.hideGuestCount,
-              isPasswordProtected: input.isPasswordProtected,
-              passwordHash,
-              youtubeVideoId,
-              youtubeVideoUrl,
-            },
-          });
-
-          const createdEvents = [];
-          for (const occ of occurrences) {
-            const occSuffix = occ.occurrenceIndex === 1 ? '' : `-${formatOccurrenceSlugSuffix(occ.startAt, input.timezone)}`;
-            const candidateBaseSlug = `${baseSlug}${occSuffix}`;
-            let occSlug = candidateBaseSlug;
-            let counter = 1;
-            while (await tx.event.findUnique({ where: { slug: occSlug } })) {
-              counter++;
-              occSlug = `${candidateBaseSlug}-${counter}`;
-            }
+            const createdEvents = [];
+            for (const occ of occurrences) {
+              const candidateBaseSlug = buildEventBaseSlug({
+                title: input.title,
+                occurrenceIndex: occ.occurrenceIndex,
+                startAt: occ.startAt,
+                timezone: input.timezone,
+              });
+              const occSlug = await findAvailableEventSlug(tx, candidateBaseSlug);
 
             const created = await tx.event.create({
               data: {
@@ -1124,7 +1258,7 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
             series,
             occurrences: createdEvents,
           };
-        })
+        }))
       );
 
       res.status(201).json({
@@ -1151,31 +1285,27 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
       return;
     }
 
-    let slug = baseSlug;
-    let counter = 1;
-    while (await prisma.event.findUnique({ where: { slug } })) {
-      counter++;
-      slug = `${baseSlug}-${counter}`;
-    }
-
     const event = await withCloudinaryAssetAttachLocks(attachedAssetIds, () =>
-      prisma.$transaction(async (tx) => {
-        await acquireCloudinaryAssetLocksInTx(tx, attachedAssetIds);
+      runWithSlugConflictRetry(() =>
+        prisma.$transaction(async (tx) => {
+          await acquireCloudinaryAssetLocksInTx(tx, attachedAssetIds);
 
-        let payoutDetailsId: string | null = null;
-        if (input.payoutDetails) {
-          const savedPayout = await saveOrganizerPayoutDetails(tx, organizerId, input.payoutDetails);
-          payoutDetailsId = savedPayout.id;
-        } else {
-          const existingPayout = await tx.organizerPayoutDetails.findUnique({
-            where: { userId: organizerId },
-          });
-          if (existingPayout) {
-            payoutDetailsId = existingPayout.id;
+          const slug = await findAvailableEventSlug(tx, baseSlug);
+
+          let payoutDetailsId: string | null = null;
+          if (input.payoutDetails) {
+            const savedPayout = await saveOrganizerPayoutDetails(tx, organizerId, input.payoutDetails);
+            payoutDetailsId = savedPayout.id;
+          } else {
+            const existingPayout = await tx.organizerPayoutDetails.findUnique({
+              where: { userId: organizerId },
+            });
+            if (existingPayout) {
+              payoutDetailsId = existingPayout.id;
+            }
           }
-        }
 
-        return tx.event.create({
+          return tx.event.create({
           data: {
             slug,
             organizerId,
@@ -1244,7 +1374,7 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
             payoutDetails: true,
           },
         });
-      })
+      }))
     );
 
     res.status(201).json({
@@ -1665,37 +1795,50 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
     let cancelEmailsEnqueued = false;
 
     const updatedEvent = await withCloudinaryAssetAttachLocks(attachedAssetIds, () =>
-      prisma.$transaction(async (tx) => {
-        // Acquire canonical locks upfront before any series, event, or tier mutations:
-        // EventSeries (FOR UPDATE, if series update) -> Event (id ASC FOR UPDATE) -> Cloudinary asset locks.
-        if (input.applyToFuture && existingEvent.seriesId) {
-          await tx.$queryRaw<Array<{ id: string }>>`
-            SELECT id
-            FROM "EventSeries"
-            WHERE id = ${existingEvent.seriesId}
-            FOR UPDATE
-          `;
-        }
+      runWithSlugConflictRetry(() =>
+        prisma.$transaction(async (tx) => {
+          // Acquire canonical locks upfront before any series, event, or tier mutations:
+          // EventSeries (FOR UPDATE, if series update) -> Event (id ASC FOR UPDATE) -> Cloudinary asset locks.
+          if (input.applyToFuture && existingEvent.seriesId) {
+            await tx.$queryRaw<Array<{ id: string }>>`
+              SELECT id
+              FROM "EventSeries"
+              WHERE id = ${existingEvent.seriesId}
+              FOR UPDATE
+            `;
+          }
 
-        const lockedEventRows =
-          input.applyToFuture && existingEvent.seriesId
-            ? await tx.$queryRaw<
-                Array<{ id: string; status: EventStatus; startAt: Date }>
-              >`
-                SELECT id, status, "startAt"
-                FROM "Event"
-                WHERE "seriesId" = ${existingEvent.seriesId}
-                ORDER BY id ASC
-                FOR UPDATE
-              `
-            : await tx.$queryRaw<
-                Array<{ id: string; status: EventStatus; startAt: Date }>
-              >`
-                SELECT id, status, "startAt"
-                FROM "Event"
-                WHERE id = ${id}
-                FOR UPDATE
-              `;
+          const lockedEventRows =
+            input.applyToFuture && existingEvent.seriesId
+              ? await tx.$queryRaw<
+                  Array<{
+                    id: string;
+                    status: EventStatus;
+                    startAt: Date;
+                    title?: string;
+                    slug?: string;
+                  }>
+                >`
+                  SELECT id, status, "startAt", title, slug
+                  FROM "Event"
+                  WHERE "seriesId" = ${existingEvent.seriesId}
+                  ORDER BY id ASC
+                  FOR UPDATE
+                `
+              : await tx.$queryRaw<
+                  Array<{
+                    id: string;
+                    status: EventStatus;
+                    startAt: Date;
+                    title?: string;
+                    slug?: string;
+                  }>
+                >`
+                  SELECT id, status, "startAt", title, slug
+                  FROM "Event"
+                  WHERE id = ${id}
+                  FOR UPDATE
+                `;
 
         const lockedPrimary = lockedEventRows.find((r) => r.id === id);
       if (!lockedPrimary) {
@@ -1822,8 +1965,32 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
             targetIdsToCancel.push(occ.id);
           }
 
+          const occNextStatus =
+            input.status !== undefined &&
+            input.status !== EventStatus.CANCELLED &&
+            occ.status !== EventStatus.CANCELLED
+              ? input.status
+              : occ.status;
+
+          const occNextSlug =
+            typeof occ.title === 'string' && typeof occ.slug === 'string'
+              ? await resolveUpdatedDraftSlug({
+                  tx,
+                  eventId: occ.id,
+                  currentStatus: occ.status,
+                  nextStatus: occNextStatus,
+                  currentTitle: occ.title,
+                  currentSlug: occ.slug,
+                  nextTitleInput: input.title,
+                  occurrenceIndex: occ.occurrenceIndex,
+                  startAt: occ.startAt,
+                  timezone: input.timezone ?? occ.timezone,
+                })
+              : undefined;
+
           const occData = {
             ...(input.title !== undefined && { title: input.title }),
+            ...(occNextSlug !== undefined && { slug: occNextSlug }),
             ...(input.tagline !== undefined && { tagline: input.tagline }),
             ...(input.description !== undefined && { description: input.description }),
             ...(input.category !== undefined && { category: input.category }),
@@ -1935,8 +2102,22 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
         }
       }
 
+      const primaryNextSlug = await resolveUpdatedDraftSlug({
+        tx,
+        eventId: id,
+        currentStatus: lockedPrimary.status,
+        nextStatus,
+        currentTitle: lockedPrimary.title ?? existingEvent.title,
+        currentSlug: lockedPrimary.slug ?? existingEvent.slug,
+        nextTitleInput: input.title,
+        occurrenceIndex: existingEvent.occurrenceIndex,
+        startAt: startAtDate,
+        timezone: input.timezone ?? existingEvent.timezone,
+      });
+
       const primaryData = {
         ...(input.title !== undefined && { title: input.title }),
+        ...(primaryNextSlug !== undefined && { slug: primaryNextSlug }),
         ...(input.tagline !== undefined && { tagline: input.tagline }),
         ...(input.description !== undefined && { description: input.description }),
         ...(input.category !== undefined && { category: input.category }),
@@ -2138,7 +2319,7 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
           },
         },
       });
-    })
+    }))
     );
 
     // Safely delete replaced/removed Cloudinary assets ONLY after DB commit, owner check,
@@ -2283,14 +2464,62 @@ export async function publishEvent(req: Request, res: Response, next: NextFuncti
         await assertStripeReadyForPaidPublishing(event.organizerId);
       }
 
-      await prisma.event.updateMany({
-        where: {
-          seriesId: event.seriesId,
-          startAt: { gte: new Date() },
-          status: { not: EventStatus.CANCELLED },
-        },
-        data: { status: EventStatus.PUBLISHED },
-      });
+      await runWithSlugConflictRetry(() =>
+        prisma.$transaction(async (tx) => {
+          const txOccurrences = await tx.event.findMany({
+            where: {
+              seriesId: event.seriesId!,
+              startAt: { gte: new Date() },
+              status: { not: EventStatus.CANCELLED },
+            },
+            select: {
+              id: true,
+              status: true,
+              title: true,
+              slug: true,
+              occurrenceIndex: true,
+              startAt: true,
+              timezone: true,
+            },
+            orderBy: { id: 'asc' },
+          });
+
+          for (const occ of txOccurrences) {
+            const repairedSlug = await resolveUpdatedDraftSlug({
+              tx,
+              eventId: occ.id,
+              currentStatus: occ.status,
+              nextStatus: EventStatus.PUBLISHED,
+              currentTitle: occ.title,
+              currentSlug: occ.slug,
+              occurrenceIndex: occ.occurrenceIndex,
+              startAt: occ.startAt,
+              timezone: occ.timezone,
+            });
+
+            if (repairedSlug) {
+              await tx.event.updateMany({
+                where: {
+                  id: occ.id,
+                  status: EventStatus.DRAFT,
+                },
+                data: {
+                  status: EventStatus.PUBLISHED,
+                  slug: repairedSlug,
+                },
+              });
+            } else if (occ.status !== EventStatus.PUBLISHED) {
+              await tx.event.updateMany({
+                where: {
+                  id: occ.id,
+                  status: { not: EventStatus.CANCELLED },
+                },
+                data: { status: EventStatus.PUBLISHED },
+              });
+            }
+          }
+        })
+      );
 
       const updated = await prisma.event.findUnique({
         where: { id },
@@ -2314,13 +2543,63 @@ export async function publishEvent(req: Request, res: Response, next: NextFuncti
       await assertStripeReadyForPaidPublishing(event.organizerId);
     }
 
-    const publishedRes = await prisma.event.updateMany({
-      where: {
-        id,
-        status: { not: EventStatus.CANCELLED },
-      },
-      data: { status: EventStatus.PUBLISHED },
-    });
+    const publishedRes = await runWithSlugConflictRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const fresh = await tx.event.findUnique({
+          where: { id },
+          select: {
+            id: true,
+            status: true,
+            title: true,
+            slug: true,
+            occurrenceIndex: true,
+            startAt: true,
+            timezone: true,
+          },
+        });
+
+        if (!fresh || fresh.status === EventStatus.CANCELLED) {
+          return { count: 0 };
+        }
+
+        const repairedSlug = await resolveUpdatedDraftSlug({
+          tx,
+          eventId: fresh.id,
+          currentStatus: fresh.status,
+          nextStatus: EventStatus.PUBLISHED,
+          currentTitle: fresh.title,
+          currentSlug: fresh.slug,
+          occurrenceIndex: fresh.occurrenceIndex,
+          startAt: fresh.startAt,
+          timezone: fresh.timezone,
+        });
+
+        if (repairedSlug) {
+          const repairedRes = await tx.event.updateMany({
+            where: {
+              id,
+              status: EventStatus.DRAFT,
+            },
+            data: {
+              status: EventStatus.PUBLISHED,
+              slug: repairedSlug,
+            },
+          });
+
+          if (repairedRes.count > 0) {
+            return repairedRes;
+          }
+        }
+
+        return tx.event.updateMany({
+          where: {
+            id,
+            status: { not: EventStatus.CANCELLED },
+          },
+          data: { status: EventStatus.PUBLISHED },
+        });
+      })
+    );
 
     if (publishedRes.count === 0) {
       throw new ConflictError('A cancelled event cannot be republished.', 'EVENT_CANCELLED');
