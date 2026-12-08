@@ -465,7 +465,10 @@ describe('Stripe Onboarding Gate — Publish Flow UX Refinement', () => {
     vi.restoreAllMocks();
   });
 
-  async function mountEditPage(initialEntry: string) {
+  async function mountEditPage(
+    initialEntry: string,
+    options?: { user?: User; refreshUser?: () => Promise<User | null> }
+  ) {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -476,14 +479,14 @@ describe('Stripe Onboarding Gate — Publish Flow UX Refinement', () => {
         <QueryClientProvider client={queryClient}>
           <AuthContext.Provider
             value={{
-              user: organizerUser,
+              user: options?.user ?? organizerUser,
               isLoading: false,
               login: vi.fn(),
               verifyEmail: vi.fn(),
               resendVerification: vi.fn(),
               register: vi.fn(),
               logout: vi.fn(),
-              refreshUser: vi.fn(),
+              refreshUser: options?.refreshUser ?? vi.fn(),
             }}
           >
             <MemoryRouter initialEntries={[initialEntry]}>
@@ -861,5 +864,67 @@ describe('Stripe Onboarding Gate — Publish Flow UX Refinement', () => {
       doc.dispatchEvent(new MiniEvent('keydown', { key: 'Escape' }));
     });
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('11. Refreshes authenticated user once after ATTENDEE first event creation and skips refresh for existing ORGANIZER', async () => {
+    const attendeeUser: User = {
+      id: 'att-verified-1',
+      email: 'creator@outside.vip',
+      name: 'First-Time Creator',
+      role: 'ATTENDEE',
+      emailVerified: true,
+      emailVerifiedAt: new Date().toISOString(),
+    };
+    const refreshAttendeeSpy = vi.fn().mockResolvedValue({
+      ...attendeeUser,
+      role: 'ORGANIZER',
+    });
+    const createSpy = vi
+      .spyOn(api.organizer, 'createEvent')
+      .mockResolvedValue({ event: makeDraftEvent({ id: 'evt-new-att-1' }) });
+
+    await mountEditPage('/organizer/events/new', {
+      user: attendeeUser,
+      refreshUser: refreshAttendeeSpy,
+    });
+
+    const saveDraftButtons = container!.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('Save Draft')
+    );
+    expect(saveDraftButtons.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      saveDraftButtons[0].click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(refreshAttendeeSpy).toHaveBeenCalledTimes(1);
+
+    // Existing ORGANIZER saving a new draft does NOT trigger an extra /auth/me refresh
+    createSpy.mockClear();
+    const refreshOrganizerSpy = vi.fn();
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+    container = doc.createElement('div');
+    doc.body.appendChild(container);
+
+    await mountEditPage('/organizer/events/new', {
+      user: organizerUser,
+      refreshUser: refreshOrganizerSpy,
+    });
+
+    const saveDraftButtonsOrg = container!.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('Save Draft')
+    );
+    await act(async () => {
+      saveDraftButtonsOrg[0].click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(refreshOrganizerSpy).not.toHaveBeenCalled();
   });
 });

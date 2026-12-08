@@ -1252,6 +1252,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
           const res = await api.organizer.createEvent(payload);
           savedEventId = res.event.id;
           createdDraftIdRef.current = savedEventId;
+          if (user?.role === 'ATTENDEE' && auth?.refreshUser) {
+            await Promise.resolve(auth.refreshUser()).catch(() => null);
+          }
           if (publish && res.event.status !== 'PUBLISHED') {
             await api.organizer.publishEvent(savedEventId, isRecurring);
           }
@@ -1401,6 +1404,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
         const res = await api.organizer.createEvent(draftPayload);
         savedDraftId = res.event.id;
         createdDraftIdRef.current = savedDraftId;
+        if (user?.role === 'ATTENDEE' && auth?.refreshUser) {
+          await Promise.resolve(auth.refreshUser()).catch(() => null);
+        }
       }
 
       setHasUnsavedChanges(false);

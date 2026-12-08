@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import { app } from '../app.js';
+import { env } from '../config/env.js';
 import { prisma } from '../db/prisma.js';
 import { stripe } from '../lib/stripe.js';
 import {
@@ -490,6 +491,89 @@ describe('Account, Role, Email Verification, Organizer Onboarding & Admin Archit
         .set('Authorization', `Bearer ${verifiedAttendeeToken}`);
       expect(listRes.status).toBe(200);
       expect(listRes.body.data.events.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('4c. Newly OTP-verified ATTENDEE (including one with OrganizerProfile from signup) can sign new-draft cover uploads, remains blocked on other organizers events, and promotes to ORGANIZER on first event creation', async () => {
+      const prevCloudName = env.CLOUDINARY_CLOUD_NAME;
+      const prevApiKey = env.CLOUDINARY_API_KEY;
+      const prevApiSecret = env.CLOUDINARY_API_SECRET;
+      (env as any).CLOUDINARY_CLOUD_NAME = 'test-cloud-outside';
+      (env as any).CLOUDINARY_API_KEY = 'test-key-outside';
+      (env as any).CLOUDINARY_API_SECRET = 'test-secret-outside';
+
+      try {
+        const email = `signup_profile_${Date.now()}@outside.vip`;
+        const regRes = await request(app).post('/api/auth/register').send({
+          email,
+          password: 'OutsidePassword2026!',
+          name: 'Preprofile Creator',
+          organizerDisplayName: 'Studio Collective X',
+        });
+        expect(regRes.status).toBe(201);
+        expect(regRes.body.data.user.role).toBe('ATTENDEE');
+        expect(regRes.body.data.user.organizer?.displayName).toBe('Studio Collective X');
+        const userId = regRes.body.data.user.id;
+        createdUserIds.push(userId);
+
+        // OTP email verification alone does NOT auto-promote to ORGANIZER
+        const otpCode = getLatestVerificationEmail(email)!.code;
+        const verifyRes = await request(app)
+          .post('/api/auth/verify-email')
+          .set('Authorization', `Bearer ${regRes.body.data.token}`)
+          .send({ code: otpCode });
+        expect(verifyRes.status).toBe(200);
+        expect(verifyRes.body.data.user.role).toBe('ATTENDEE');
+        expect(verifyRes.body.data.user.emailVerified).toBe(true);
+        const token = verifyRes.body.data.token;
+
+        // Verified ATTENDEE CAN obtain signed Cloudinary upload params for a new draft
+        const signNewRes = await request(app)
+          .post('/api/organizer/upload/sign')
+          .set('Authorization', `Bearer ${token}`)
+          .send({});
+        expect(signNewRes.status).toBe(200);
+        expect(signNewRes.body.data.folder).toBe(`outside-vip/event-covers/${userId}`);
+
+        // Verified ATTENDEE CANNOT obtain upload params targeting another organizer's event
+        const signOtherRes = await request(app)
+          .post('/api/organizer/upload/sign')
+          .set('Authorization', `Bearer ${token}`)
+          .send({ eventId: seededPublishedEventId });
+        expect(signOtherRes.status).toBe(403);
+
+        // Creating first event preserves existing OrganizerProfile and promotes ATTENDEE -> ORGANIZER
+        const createRes = await request(app)
+          .post('/api/organizer/events')
+          .set('Authorization', `Bearer ${token}`)
+          .send({
+            title: 'Studio Collective Debut Draft',
+            description: 'Testing first draft promotion when OrganizerProfile already exists',
+            category: 'MUSIC',
+            status: 'DRAFT',
+            coverImageUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819',
+            venueName: 'Warehouse Loft',
+            venueAddress: '450 Main St',
+            city: 'Austin',
+            country: 'US',
+            startAt: new Date(Date.now() + 86400000 * 6).toISOString(),
+            endAt: new Date(Date.now() + 86400000 * 6 + 10800000).toISOString(),
+            timezone: 'America/Chicago',
+            ticketTiers: [],
+          });
+        expect(createRes.status).toBe(201);
+        createdEventIds.push(createRes.body.data.event.id);
+
+        const meRes = await request(app)
+          .get('/api/auth/me')
+          .set('Authorization', `Bearer ${token}`);
+        expect(meRes.status).toBe(200);
+        expect(meRes.body.data.user.role).toBe('ORGANIZER');
+        expect(meRes.body.data.user.organizer?.displayName).toBe('Studio Collective X');
+      } finally {
+        (env as any).CLOUDINARY_CLOUD_NAME = prevCloudName;
+        (env as any).CLOUDINARY_API_KEY = prevApiKey;
+        (env as any).CLOUDINARY_API_SECRET = prevApiSecret;
+      }
     });
 
     it('5. Verified attendee can publish a FREE event without Stripe onboarding', async () => {

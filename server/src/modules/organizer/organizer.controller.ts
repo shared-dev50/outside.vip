@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { randomUUID } from 'node:crypto';
-import { AccountStatus, EventStatus, TicketTierStatus, OrderStatus, PaymentProvider, TicketStatus, RecurrenceFrequency, Role, EventStaffStatus, EventTeamRole, TeamMemberStatus, Prisma } from '@prisma/client';
+import { AccountStatus, EventStatus, TicketTierStatus, OrderStatus, PaymentProvider, TicketStatus, RecurrenceFrequency, Role, EventStaffStatus, Prisma } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import {
   createEventSchema,
@@ -184,35 +184,45 @@ export async function ensureOrganizerWorkspaceForUser(
       where: { userId },
     });
 
-    if (existingProfile) {
-      return existingProfile;
-    }
-
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, name: true, role: true },
     });
 
     if (!user) {
-      return null;
+      return existingProfile ?? null;
     }
 
-    const displayName = (preferredDisplayName || user.name || 'Organizer').trim();
-    const baseSlug = slugify(displayName) || 'organizer';
-    let slug = baseSlug;
-    let counter = 1;
-    while (await prisma.organizerProfile.findUnique({ where: { slug } })) {
-      counter++;
-      slug = `${baseSlug}-${counter}`;
-    }
+    let profile = existingProfile;
 
-    const createdProfile = await prisma.organizerProfile.create({
-      data: {
-        userId: user.id,
-        displayName,
-        slug,
-      },
-    });
+    if (!profile) {
+      const displayName = (preferredDisplayName || user.name || 'Organizer').trim();
+      const baseSlug = slugify(displayName) || 'organizer';
+      let slug = baseSlug;
+      let counter = 1;
+      while (await prisma.organizerProfile.findUnique({ where: { slug } })) {
+        counter++;
+        slug = `${baseSlug}-${counter}`;
+      }
+
+      try {
+        profile = await prisma.organizerProfile.create({
+          data: {
+            userId: user.id,
+            displayName,
+            slug,
+          },
+        });
+      } catch (createErr: any) {
+        if (createErr?.code === 'P2002') {
+          profile = await prisma.organizerProfile.findUnique({
+            where: { userId },
+          });
+        } else {
+          throw createErr;
+        }
+      }
+    }
 
     if (user.role === Role.ATTENDEE) {
       await prisma.user.update({
@@ -228,7 +238,7 @@ export async function ensureOrganizerWorkspaceForUser(
       });
     }
 
-    return createdProfile;
+    return profile;
   } catch {
     return null;
   }
@@ -667,10 +677,28 @@ export const UPLOAD_DIRECT_HOURLY_MAX = 40;
 export const UPLOAD_DIRECT_HOURLY_WINDOW_MS = 60 * 60 * 1000;
 
 /**
- * Authorizes organizer-studio media uploads exclusively for active, email-verified:
- * - ORGANIZER / platform ADMIN accounts
- * - Delegated EventTeamMember ADMIN accounts holding `canEditDetails` permission
- * Ordinary ATTENDEE accounts, HOSTs, and ticket-only Event Admins are rejected (403).
+ * Extracts an optional target event ID from upload request body or query parameters.
+ */
+function extractRequestedEventId(req: Request): string | null {
+  const bodyEventId =
+    req.body && typeof req.body === 'object' && typeof req.body.eventId === 'string'
+      ? req.body.eventId.trim()
+      : '';
+  if (bodyEventId) return bodyEventId;
+
+  const queryEventId =
+    req.query && typeof req.query === 'object' && typeof req.query.eventId === 'string'
+      ? req.query.eventId.trim()
+      : '';
+  return queryEventId || null;
+}
+
+/**
+ * Authorizes organizer-studio media uploads for active, email-verified users:
+ * - When `eventId` is supplied, enforces `canEditDetails` via `resolveEventAuthorization`.
+ * - When no `eventId` is supplied (new-event draft creation), allows any active, email-verified user
+ *   (`ATTENDEE`, `ORGANIZER`, or `ADMIN`) to upload to their own user-scoped Cloudinary folder,
+ *   regardless of collaborator assignments on other events.
  */
 export async function requireUploadAuthorization(
   req: Request,
@@ -690,28 +718,20 @@ export async function requireUploadAuthorization(
       throw new ForbiddenError('Verified email address is required to upload event media.');
     }
 
-    if (req.user.role === Role.ORGANIZER || req.user.role === Role.ADMIN) {
+    const requestedEventId = extractRequestedEventId(req);
+    if (requestedEventId) {
+      await resolveEventAuthorization(requestedEventId, req.user, 'canEditDetails');
       next();
       return;
     }
 
-    if (prisma.eventTeamMember && typeof prisma.eventTeamMember.findMany === 'function') {
-      const adminMemberships = await prisma.eventTeamMember.findMany({
-        where: {
-          userId: req.user.userId,
-          role: EventTeamRole.ADMIN,
-          status: TeamMemberStatus.ACTIVE,
-        },
-        select: { permissions: true },
-      });
-
-      const hasEditableEventAdminAccess = adminMemberships.some(
-        (m) => parseAdminPermissions(m.permissions).canEditDetails
-      );
-      if (hasEditableEventAdminAccess) {
-        next();
-        return;
-      }
+    if (
+      req.user.role === Role.ORGANIZER ||
+      req.user.role === Role.ADMIN ||
+      req.user.role === Role.ATTENDEE
+    ) {
+      next();
+      return;
     }
 
     throw new ForbiddenError(
@@ -790,8 +810,9 @@ export const enforceDirectUploadRateLimit = createUploadRateLimitMiddleware({
 
 export async function getUploadSignature(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    if (req.body && typeof req.body === 'object' && typeof req.body.eventId === 'string' && req.body.eventId.trim()) {
-      await resolveEventAuthorization(req.body.eventId.trim(), req.user!, 'canEditDetails');
+    const requestedEventId = extractRequestedEventId(req);
+    if (requestedEventId) {
+      await resolveEventAuthorization(requestedEventId, req.user!, 'canEditDetails');
     }
 
     if (!isCloudinaryConfigured()) {
@@ -813,8 +834,9 @@ export async function getUploadSignature(req: Request, res: Response, next: Next
 
 export async function handleDirectUpload(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    if (req.body && typeof req.body === 'object' && typeof req.body.eventId === 'string' && req.body.eventId.trim()) {
-      await resolveEventAuthorization(req.body.eventId.trim(), req.user!, 'canEditDetails');
+    const requestedEventId = extractRequestedEventId(req);
+    if (requestedEventId) {
+      await resolveEventAuthorization(requestedEventId, req.user!, 'canEditDetails');
     }
 
     if (!req.file || !req.file.buffer) {
