@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import multer from 'multer';
 import sharp from 'sharp';
-import { AccountStatus, EventTeamRole, Role, TeamMemberStatus } from '@prisma/client';
+import { AccountStatus, EventStaffStatus, EventTeamRole, Role, TeamMemberStatus } from '@prisma/client';
 import { prisma } from '../db/prisma.js';
 import { env } from '../config/env.js';
 import { getRedisClient } from '../lib/redis.js';
@@ -133,11 +133,9 @@ describe('SEC-08: Cloudinary Upload Authorization, Resource/Type Restrictions & 
       expect(directLimitNext).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 401 }));
     });
 
-    it('2. ordinary ATTENDEEs, Event HOSTs, ticket-only Event Admins, unverified users, and suspended users are rejected with 403', async () => {
-      vi.spyOn(prisma.eventTeamMember, 'findMany').mockResolvedValue([]);
-
-      // Ordinary attendee
-      const nextAtt = vi.fn();
+    it('2. allows active verified ATTENDEEs (including existing HOST/STAFF/ticket-only collaborators) for new draft uploads while rejecting unauthorized eventId, unverified users, and suspended users with 403', async () => {
+      // Eligible verified self-service ATTENDEE creating a new draft (no existing eventId)
+      const nextSelfServeAttendee = vi.fn();
       await requireUploadAuthorization(
         {
           user: {
@@ -146,34 +144,126 @@ describe('SEC-08: Cloudinary Upload Authorization, Resource/Type Restrictions & 
             emailVerified: true,
             accountStatus: AccountStatus.ACTIVE,
           },
+          body: {},
         } as any,
         createMockResponse(),
-        nextAtt
+        nextSelfServeAttendee
       );
-      expect(nextAtt).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+      expect(nextSelfServeAttendee).toHaveBeenCalledWith();
 
-      // Event HOST only (no Event ADMIN canEditDetails)
-      vi.spyOn(prisma.eventTeamMember, 'findMany').mockResolvedValueOnce([]);
-      const nextHost = vi.fn();
-      await requireUploadAuthorization(
-        {
-          user: {
-            userId: ATTENDEE_1,
-            role: Role.ATTENDEE,
-            emailVerified: true,
-            accountStatus: AccountStatus.ACTIVE,
-          },
-        } as any,
-        createMockResponse(),
-        nextHost
-      );
-      expect(nextHost).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
-
-      // Delegated Event Admin lacking canEditDetails (ticket-only)
-      vi.spyOn(prisma.eventTeamMember, 'findMany').mockResolvedValueOnce([
-        { permissions: { canEditDetails: false, canManageTickets: true } },
+      // Verified ATTENDEE who is HOST, active STAFF, or ticket-only Event Admin on another event
+      // is still allowed to upload a cover image for their own new draft (no eventId supplied)
+      vi.spyOn(prisma.eventTeamMember, 'findMany').mockResolvedValue([
+        { role: EventTeamRole.HOST, permissions: null },
+        { role: EventTeamRole.ADMIN, permissions: { canEditDetails: false, canManageTickets: true } },
       ] as any);
-      const nextTicketAdmin = vi.fn();
+      vi.spyOn(prisma.eventStaff, 'findFirst').mockResolvedValue({
+        id: 'staff-other-event',
+        status: EventStaffStatus.ACTIVE,
+      } as any);
+      const nextCollaboratorNewDraft = vi.fn();
+      await requireUploadAuthorization(
+        {
+          user: {
+            userId: ATTENDEE_1,
+            role: Role.ATTENDEE,
+            emailVerified: true,
+            accountStatus: AccountStatus.ACTIVE,
+          },
+          body: {},
+        } as any,
+        createMockResponse(),
+        nextCollaboratorNewDraft
+      );
+      expect(nextCollaboratorNewDraft).toHaveBeenCalledWith();
+
+      // ATTENDEE targeting an existing event they do not own or administer -> 403 before upload/signing
+      vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
+        id: 'evt-other-owner',
+        slug: 'evt-other-owner',
+        organizerId: ORGANIZER_2,
+      } as any);
+      vi.spyOn(prisma.eventTeamMember, 'findUnique').mockResolvedValueOnce(null);
+      const nextWrongEvent = vi.fn();
+      await requireUploadAuthorization(
+        {
+          user: {
+            userId: ATTENDEE_1,
+            role: Role.ATTENDEE,
+            emailVerified: true,
+            accountStatus: AccountStatus.ACTIVE,
+          },
+          body: { eventId: 'evt-other-owner' },
+        } as any,
+        createMockResponse(),
+        nextWrongEvent
+      );
+      expect(nextWrongEvent).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+
+      // Event HOST targeting that existing event -> 403
+      vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
+        id: 'evt-host-target',
+        slug: 'evt-host-target',
+        organizerId: ORGANIZER_2,
+      } as any);
+      vi.spyOn(prisma.eventTeamMember, 'findUnique').mockResolvedValueOnce({
+        id: 'tm-host',
+        role: EventTeamRole.HOST,
+        status: TeamMemberStatus.ACTIVE,
+        permissions: null,
+      } as any);
+      const nextHostExistingEvent = vi.fn();
+      await requireUploadAuthorization(
+        {
+          user: {
+            userId: ATTENDEE_1,
+            role: Role.ATTENDEE,
+            emailVerified: true,
+            accountStatus: AccountStatus.ACTIVE,
+          },
+          body: { eventId: 'evt-host-target' },
+        } as any,
+        createMockResponse(),
+        nextHostExistingEvent
+      );
+      expect(nextHostExistingEvent).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+
+      // Active Event STAFF targeting that existing event (not owner/EventTeamMember) -> 403
+      vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
+        id: 'evt-staff-target',
+        slug: 'evt-staff-target',
+        organizerId: ORGANIZER_2,
+      } as any);
+      vi.spyOn(prisma.eventTeamMember, 'findUnique').mockResolvedValueOnce(null);
+      const nextStaffExistingEvent = vi.fn();
+      await requireUploadAuthorization(
+        {
+          user: {
+            userId: ATTENDEE_1,
+            role: Role.ATTENDEE,
+            emailVerified: true,
+            accountStatus: AccountStatus.ACTIVE,
+          },
+          query: { eventId: 'evt-staff-target' },
+        } as any,
+        createMockResponse(),
+        nextStaffExistingEvent
+      );
+      expect(nextStaffExistingEvent).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+
+      // Ticket-only Event Admin (canEditDetails: false) targeting that existing event -> 403
+      vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
+        id: 'evt-ticket-admin-target',
+        slug: 'evt-ticket-admin-target',
+        organizerId: ORGANIZER_2,
+      } as any);
+      vi.spyOn(prisma.eventTeamMember, 'findUnique').mockResolvedValueOnce({
+        id: 'tm-ticket-admin',
+        role: EventTeamRole.ADMIN,
+        status: TeamMemberStatus.ACTIVE,
+        permissions: { canEditDetails: false, canManageTickets: true },
+      } as any);
+      const nextTicketAdminExistingEvent = vi.fn();
       await requireUploadAuthorization(
         {
           user: {
@@ -182,13 +272,16 @@ describe('SEC-08: Cloudinary Upload Authorization, Resource/Type Restrictions & 
             emailVerified: true,
             accountStatus: AccountStatus.ACTIVE,
           },
+          body: { eventId: 'evt-ticket-admin-target' },
         } as any,
         createMockResponse(),
-        nextTicketAdmin
+        nextTicketAdminExistingEvent
       );
-      expect(nextTicketAdmin).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+      expect(nextTicketAdminExistingEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode: 403 })
+      );
 
-      // Unverified email organizer
+      // Unverified email organizer -> 403
       const nextUnverified = vi.fn();
       await requireUploadAuthorization(
         {
@@ -204,7 +297,7 @@ describe('SEC-08: Cloudinary Upload Authorization, Resource/Type Restrictions & 
       );
       expect(nextUnverified).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
 
-      // Suspended organizer
+      // Suspended organizer -> 403
       const nextSuspended = vi.fn();
       await requireUploadAuthorization(
         {
@@ -254,10 +347,18 @@ describe('SEC-08: Cloudinary Upload Authorization, Resource/Type Restrictions & 
       );
       expect(nextAdmin).toHaveBeenCalledWith();
 
-      // Delegated Event Admin (role ATTENDEE at user level, ACTIVE ADMIN with canEditDetails on an event)
-      vi.spyOn(prisma.eventTeamMember, 'findMany').mockResolvedValueOnce([
-        { permissions: { canEditDetails: true, canManageTickets: false } },
-      ] as any);
+      // Delegated Event Admin (role ATTENDEE at user level, ACTIVE ADMIN with canEditDetails on the target event)
+      vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
+        id: 'evt-delegated-admin',
+        slug: 'evt-delegated-admin',
+        organizerId: ORGANIZER_2,
+      } as any);
+      vi.spyOn(prisma.eventTeamMember, 'findUnique').mockResolvedValueOnce({
+        id: 'tm-edit-admin',
+        role: EventTeamRole.ADMIN,
+        status: TeamMemberStatus.ACTIVE,
+        permissions: { canEditDetails: true, canManageTickets: false },
+      } as any);
       const nextEventAdmin = vi.fn();
       await requireUploadAuthorization(
         {
@@ -267,6 +368,7 @@ describe('SEC-08: Cloudinary Upload Authorization, Resource/Type Restrictions & 
             emailVerified: true,
             accountStatus: AccountStatus.ACTIVE,
           },
+          body: { eventId: 'evt-delegated-admin' },
         } as any,
         createMockResponse(),
         nextEventAdmin
@@ -274,12 +376,23 @@ describe('SEC-08: Cloudinary Upload Authorization, Resource/Type Restrictions & 
       expect(nextEventAdmin).toHaveBeenCalledWith();
 
       // Delegated Event Admin can also obtain user-scoped signed upload parameters
+      vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
+        id: 'evt-delegated-admin',
+        slug: 'evt-delegated-admin',
+        organizerId: ORGANIZER_2,
+      } as any);
+      vi.spyOn(prisma.eventTeamMember, 'findUnique').mockResolvedValueOnce({
+        id: 'tm-edit-admin',
+        role: EventTeamRole.ADMIN,
+        status: TeamMemberStatus.ACTIVE,
+        permissions: { canEditDetails: true, canManageTickets: false },
+      } as any);
       const signRes = createMockResponse();
       const signNext = vi.fn();
       await getUploadSignature(
         {
           user: { userId: EVENT_ADMIN_1, role: Role.ATTENDEE, emailVerified: true },
-          body: {},
+          body: { eventId: 'evt-delegated-admin' },
         } as any,
         signRes,
         signNext
@@ -287,6 +400,57 @@ describe('SEC-08: Cloudinary Upload Authorization, Resource/Type Restrictions & 
       expect(signNext).not.toHaveBeenCalled();
       expect(signRes.body?.success).toBe(true);
       expect(signRes.body?.data?.folder).toBe(`outside-vip/event-covers/${EVENT_ADMIN_1}`);
+
+      // Direct upload fallback rejects verified ATTENDEE or HOST targeting an existing event without edit access before calling Cloudinary
+      vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
+        id: 'evt-other-direct',
+        slug: 'evt-other-direct',
+        organizerId: ORGANIZER_2,
+      } as any);
+      vi.spyOn(prisma.eventTeamMember, 'findUnique').mockResolvedValueOnce({
+        id: 'tm-direct-host',
+        role: EventTeamRole.HOST,
+        status: TeamMemberStatus.ACTIVE,
+        permissions: null,
+      } as any);
+      const uploadSpy = vi.spyOn(cloudinary.uploader, 'upload_stream');
+      const directNext = vi.fn();
+      await handleDirectUpload(
+        {
+          user: { userId: ATTENDEE_1, role: Role.ATTENDEE, emailVerified: true },
+          body: { eventId: 'evt-other-direct' },
+          file: { buffer: Buffer.from('not-used') },
+        } as any,
+        createMockResponse(),
+        directNext
+      );
+      expect(directNext).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+      expect(uploadSpy).not.toHaveBeenCalled();
+
+      // Direct upload fallback also rejects ticket-only Event Admin (canEditDetails: false) targeting an existing event
+      vi.spyOn(prisma.event, 'findFirst').mockResolvedValueOnce({
+        id: 'evt-ticket-only-direct',
+        slug: 'evt-ticket-only-direct',
+        organizerId: ORGANIZER_2,
+      } as any);
+      vi.spyOn(prisma.eventTeamMember, 'findUnique').mockResolvedValueOnce({
+        id: 'tm-direct-ticket-admin',
+        role: EventTeamRole.ADMIN,
+        status: TeamMemberStatus.ACTIVE,
+        permissions: { canEditDetails: false, canManageTickets: true },
+      } as any);
+      const directTicketAdminNext = vi.fn();
+      await handleDirectUpload(
+        {
+          user: { userId: EVENT_ADMIN_1, role: Role.ATTENDEE, emailVerified: true },
+          body: { eventId: 'evt-ticket-only-direct' },
+          file: { buffer: Buffer.from('not-used') },
+        } as any,
+        createMockResponse(),
+        directTicketAdminNext
+      );
+      expect(directTicketAdminNext).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+      expect(uploadSpy).not.toHaveBeenCalled();
     });
   });
 

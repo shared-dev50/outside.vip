@@ -417,6 +417,50 @@ describe('Authentication Stage 4: Backend Cross-Role Security & Invitation Harde
       expect(invalidateSpy).toHaveBeenCalledWith('usr-att-2');
     });
 
+    it('ensureOrganizerWorkspaceForUser promotes ATTENDEE to ORGANIZER and invalidates Redis cache even when OrganizerProfile already exists (and never alters ADMIN)', async () => {
+      const invalidateSpy = vi
+        .spyOn(sessionService, 'invalidateUserAuthCache')
+        .mockResolvedValue(undefined);
+      const existingProfile = {
+        id: 'org-pre',
+        userId: 'usr-att-preprofile',
+        displayName: 'Precreated Collective',
+        slug: 'precreated-collective',
+      };
+      vi.spyOn(prisma.organizerProfile, 'findUnique').mockResolvedValueOnce(existingProfile as any);
+      vi.spyOn(prisma.user, 'findUnique').mockResolvedValueOnce({
+        id: 'usr-att-preprofile',
+        name: 'Collective User',
+        role: Role.ATTENDEE,
+      } as any);
+      const createSpy = vi.spyOn(prisma.organizerProfile, 'create');
+      const updateUserSpy = vi.spyOn(prisma.user, 'update').mockResolvedValueOnce({} as any);
+
+      const returned = await ensureOrganizerWorkspaceForUser('usr-att-preprofile');
+
+      expect(returned).toEqual(existingProfile);
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(updateUserSpy).toHaveBeenCalledWith({
+        where: { id: 'usr-att-preprofile' },
+        data: { role: Role.ORGANIZER },
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith('usr-att-preprofile');
+
+      // Existing ADMIN must never be modified or demoted
+      invalidateSpy.mockClear();
+      updateUserSpy.mockClear();
+      vi.spyOn(prisma.organizerProfile, 'findUnique').mockResolvedValueOnce(existingProfile as any);
+      vi.spyOn(prisma.user, 'findUnique').mockResolvedValueOnce({
+        id: 'usr-admin-1',
+        name: 'Platform Admin',
+        role: Role.ADMIN,
+      } as any);
+
+      await ensureOrganizerWorkspaceForUser('usr-admin-1');
+      expect(updateUserSpy).not.toHaveBeenCalled();
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    });
+
     it('getScannerGates includes owned events independently of global user.role and includes active EventStaff without granting access to Hosts/Admins', async () => {
       const eventFindManySpy = vi.spyOn(prisma.event, 'findMany').mockResolvedValueOnce([
         {

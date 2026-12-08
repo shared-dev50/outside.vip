@@ -160,6 +160,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
   );
 
   const [title, setTitle] = useState('');
+  const [titleValidationError, setTitleValidationError] = useState<string | null>(null);
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<EventCategory>('MUSIC');
   const [coverImageUrl, setCoverImageUrl] = useState(PRESET_COVERS[0].url);
@@ -327,6 +328,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       }
       hydratedEventKeyRef.current = syncKey;
       setTitle(evt.title);
+      setTitleValidationError(null);
       setDescription(evt.description || '');
       setCategory(evt.category);
       setCoverImageUrl(evt.coverImageUrl);
@@ -936,9 +938,12 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
   const validateStep = (stepNumber: WizardStep): boolean => {
     if (stepNumber === 1) {
       if (!title.trim() || title.trim().length < 2) {
-        showNotification('error', 'Event title is required (at least 2 characters).');
+        const msg = 'Event title is required (at least 2 non-whitespace characters).';
+        setTitleValidationError(msg);
+        showNotification('error', msg);
         return false;
       }
+      setTitleValidationError(null);
       if (!coverImageUrl || !coverImageUrl.trim()) {
         showNotification('error', 'A cover artwork image or flyer is required.');
         return false;
@@ -1038,7 +1043,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
     } : undefined;
 
     const payload: Record<string, any> = {
-      title: title.trim() || 'Untitled Experience Draft',
+      title: title.trim(),
       description: fullDescription,
       category,
       coverImageUrl: coverImageUrl.trim(),
@@ -1192,6 +1197,16 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       return 'Base64 image data cannot be newly uploaded. Please use the image upload option.';
     }
 
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle || trimmedTitle.length < 2) {
+      const msg = publish
+        ? 'Event title must be at least 2 non-whitespace characters long to publish.'
+        : 'Event title must be at least 2 non-whitespace characters before saving.';
+      setTitleValidationError(msg);
+      return msg;
+    }
+    setTitleValidationError(null);
+
     const startMs = new Date(startAt).getTime();
     const endMs = new Date(endAt).getTime();
     if (endMs <= startMs) {
@@ -1199,9 +1214,6 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
     }
 
     if (publish) {
-      if (!title.trim() || title.trim().length < 2) {
-        return 'Event title must be at least 2 characters long to publish.';
-      }
       if (!venueName.trim()) {
         return 'Venue name is required before publishing.';
       }
@@ -1252,6 +1264,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
           const res = await api.organizer.createEvent(payload);
           savedEventId = res.event.id;
           createdDraftIdRef.current = savedEventId;
+          if (user?.role === 'ATTENDEE' && auth?.refreshUser) {
+            await Promise.resolve(auth.refreshUser()).catch(() => null);
+          }
           if (publish && res.event.status !== 'PUBLISHED') {
             await api.organizer.publishEvent(savedEventId, isRecurring);
           }
@@ -1386,6 +1401,13 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       return;
     }
 
+    const validationError = validateBeforeSaveOrPublish(false);
+    if (validationError) {
+      setStripeGateError(validationError);
+      showNotification('error', validationError);
+      return;
+    }
+
     setIsStartingStripeSetup(true);
     setStripeGateError(null);
 
@@ -1401,6 +1423,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
         const res = await api.organizer.createEvent(draftPayload);
         savedDraftId = res.event.id;
         createdDraftIdRef.current = savedDraftId;
+        if (user?.role === 'ATTENDEE' && auth?.refreshUser) {
+          await Promise.resolve(auth.refreshUser()).catch(() => null);
+        }
       }
 
       setHasUnsavedChanges(false);
@@ -1607,7 +1632,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-display font-black text-sm sm:text-base text-stone-900 truncate max-w-[180px] sm:max-w-md">
-                  {title || 'Untitled Experience Draft'}
+                  {title.trim() || 'New Event Draft'}
                 </span>
                 {currentStatus === 'PUBLISHED' ? (
                   <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-50 text-emerald-700 border border-emerald-300 font-bold shrink-0">
@@ -1995,14 +2020,33 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                     </label>
                     <input
                       type="text"
+                      data-testid="event-title-input"
+                      aria-invalid={Boolean(titleValidationError)}
                       placeholder="e.g. AFTERLIFE: Mirage Season Opening"
                       value={title}
                       onChange={(e) => {
-                        setTitle(e.target.value);
+                        const nextTitle = e.target.value;
+                        setTitle(nextTitle);
+                        if (titleValidationError && nextTitle.trim().length >= 2) {
+                          setTitleValidationError(null);
+                        }
                         setHasUnsavedChanges(true);
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-lg bg-[#FAF8F5] border border-stone-300 text-stone-900 placeholder-stone-400 text-sm focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
+                      className={`w-full px-3.5 py-2.5 rounded-lg bg-[#FAF8F5] border text-stone-900 placeholder-stone-400 text-sm focus:outline-none focus:bg-white transition-colors ${
+                        titleValidationError
+                          ? 'border-rose-400 focus:border-rose-600'
+                          : 'border-stone-300 focus:border-stone-900'
+                      }`}
                     />
+                    {titleValidationError && (
+                      <p
+                        role="alert"
+                        data-testid="event-title-error"
+                        className="mt-1.5 text-xs font-medium text-rose-600"
+                      >
+                        {titleValidationError}
+                      </p>
+                    )}
                   </div>
 
                   <div>

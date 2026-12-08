@@ -443,6 +443,15 @@ function makeDraftEvent(overrides?: Partial<Event>): Event {
   };
 }
 
+function setInputValue(el: MiniElement, nextValue: string) {
+  el.value = nextValue;
+  const propsKey = Object.keys(el).find((k) => k.startsWith('__reactProps$'));
+  const reactProps = propsKey ? (el as any)[propsKey] : null;
+  if (reactProps?.onChange) {
+    reactProps.onChange({ target: { value: nextValue }, currentTarget: { value: nextValue } });
+  }
+}
+
 describe('Stripe Onboarding Gate — Publish Flow UX Refinement', () => {
   let doc: MiniDocument;
   let win: any;
@@ -465,7 +474,10 @@ describe('Stripe Onboarding Gate — Publish Flow UX Refinement', () => {
     vi.restoreAllMocks();
   });
 
-  async function mountEditPage(initialEntry: string) {
+  async function mountEditPage(
+    initialEntry: string,
+    options?: { user?: User; refreshUser?: () => Promise<User | null> }
+  ) {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -476,14 +488,14 @@ describe('Stripe Onboarding Gate — Publish Flow UX Refinement', () => {
         <QueryClientProvider client={queryClient}>
           <AuthContext.Provider
             value={{
-              user: organizerUser,
+              user: options?.user ?? organizerUser,
               isLoading: false,
               login: vi.fn(),
               verifyEmail: vi.fn(),
               resendVerification: vi.fn(),
               register: vi.fn(),
               logout: vi.fn(),
-              refreshUser: vi.fn(),
+              refreshUser: options?.refreshUser ?? vi.fn(),
             }}
           >
             <MemoryRouter initialEntries={[initialEntry]}>
@@ -861,5 +873,169 @@ describe('Stripe Onboarding Gate — Publish Flow UX Refinement', () => {
       doc.dispatchEvent(new MiniEvent('keydown', { key: 'Escape' }));
     });
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('11. Refreshes authenticated user once after ATTENDEE first event creation and skips refresh for existing ORGANIZER', async () => {
+    const attendeeUser: User = {
+      id: 'att-verified-1',
+      email: 'creator@outside.vip',
+      name: 'First-Time Creator',
+      role: 'ATTENDEE',
+      emailVerified: true,
+      emailVerifiedAt: new Date().toISOString(),
+    };
+    const refreshAttendeeSpy = vi.fn().mockResolvedValue({
+      ...attendeeUser,
+      role: 'ORGANIZER',
+    });
+    const createSpy = vi
+      .spyOn(api.organizer, 'createEvent')
+      .mockResolvedValue({ event: makeDraftEvent({ id: 'evt-new-att-1' }) });
+
+    await mountEditPage('/organizer/events/new', {
+      user: attendeeUser,
+      refreshUser: refreshAttendeeSpy,
+    });
+
+    const titleInputAttendee = container!.findByTestId('event-title-input')!;
+    expect(titleInputAttendee).toBeDefined();
+    await act(async () => {
+      setInputValue(titleInputAttendee, 'Verified Creator Debut');
+    });
+
+    const saveDraftButtons = container!.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('Save Draft')
+    );
+    expect(saveDraftButtons.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      saveDraftButtons[0].click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy.mock.calls[0][0].title).toBe('Verified Creator Debut');
+    expect(refreshAttendeeSpy).toHaveBeenCalledTimes(1);
+
+    // Existing ORGANIZER saving a new draft does NOT trigger an extra /auth/me refresh
+    createSpy.mockClear();
+    const refreshOrganizerSpy = vi.fn();
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+    container = doc.createElement('div');
+    doc.body.appendChild(container);
+
+    await mountEditPage('/organizer/events/new', {
+      user: organizerUser,
+      refreshUser: refreshOrganizerSpy,
+    });
+
+    const titleInputOrg = container!.findByTestId('event-title-input')!;
+    await act(async () => {
+      setInputValue(titleInputOrg, 'Organizer Showcase');
+    });
+
+    const saveDraftButtonsOrg = container!.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('Save Draft')
+    );
+    await act(async () => {
+      saveDraftButtonsOrg[0].click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy.mock.calls[0][0].title).toBe('Organizer Showcase');
+    expect(refreshOrganizerSpy).not.toHaveBeenCalled();
+  });
+
+  it('12. Requires at least 2 non-whitespace characters when saving a draft or using Stripe-gate draft save and never falls back to Untitled Experience Draft', async () => {
+    const createSpy = vi
+      .spyOn(api.organizer, 'createEvent')
+      .mockResolvedValue({ event: makeDraftEvent({ id: 'evt-real-title-1', title: 'Soundgasm Launch', slug: 'soundgasm-launch' }) });
+
+    await mountEditPage('/organizer/events/new');
+
+    const titleInput = container!.findByTestId('event-title-input')!;
+    const saveDraftButtons = container!.findAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.includes('Save Draft')
+    );
+    expect(saveDraftButtons.length).toBeGreaterThan(0);
+
+    // Empty title is rejected on header Save Draft
+    await act(async () => {
+      saveDraftButtons[0].click();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(container!.findByTestId('event-title-error')?.textContent).toContain('2 non-whitespace characters');
+
+    // Whitespace-only and 1-char titles are also rejected
+    for (const invalidTitle of ['   ', ' A ']) {
+      await act(async () => {
+        setInputValue(titleInput, invalidTitle);
+      });
+      await act(async () => {
+        saveDraftButtons[0].click();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      expect(createSpy).not.toHaveBeenCalled();
+      expect(container!.findByTestId('event-title-error')).toBeDefined();
+    }
+
+    // Valid title clears inline error and sends trimmed title (never "Untitled Experience Draft")
+    await act(async () => {
+      setInputValue(titleInput, '  Soundgasm Launch  ');
+    });
+    expect(container!.findByTestId('event-title-error')).toBeUndefined();
+
+    await act(async () => {
+      saveDraftButtons[0].click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy.mock.calls[0][0].title).toBe('Soundgasm Launch');
+
+    // Also verify Stripe-gate Complete Stripe Setup rejects whitespace-only title without sending draft or redirecting
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+    container = doc.createElement('div');
+    doc.body.appendChild(container);
+
+    const paidDraft = makeDraftEvent();
+    vi.spyOn(api.organizer, 'getEvent').mockResolvedValue({ event: paidDraft });
+    vi.spyOn(api.finance, 'getStatus').mockResolvedValue(incompleteStripeStatus);
+    vi.spyOn(api.finance, 'getSupportedCountries').mockResolvedValue({
+      countries: [{ code: 'US', name: 'United States' }],
+      defaultCountry: 'US',
+    });
+    const updateSpy = vi.spyOn(api.organizer, 'updateEvent');
+    const createLinkSpy = vi.spyOn(api.finance, 'createOnboardingLink');
+
+    await mountEditPage('/organizer/events/evt-paid-1/edit');
+
+    await act(async () => {
+      container!.findByTestId('header-publish-btn')!.click();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(container!.findByTestId('stripe-onboarding-gate-modal')).toBeDefined();
+
+    // Clear title to whitespace-only while modal is open and click Complete Stripe Setup
+    await act(async () => {
+      setInputValue(container!.findByTestId('event-title-input')!, '   ');
+    });
+    await act(async () => {
+      container!.findByTestId('stripe-gate-complete-setup-btn')!.click();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(createLinkSpy).not.toHaveBeenCalled();
+    expect(container!.findByTestId('stripe-gate-error')?.textContent).toContain(
+      '2 non-whitespace characters'
+    );
   });
 });
