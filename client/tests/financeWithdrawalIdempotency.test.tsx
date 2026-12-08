@@ -4,7 +4,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { AuthContext } from '../src/context/AuthContext';
-import { FinanceOrganizationPage } from '../src/pages/FinanceOrganizationPage';
+import {
+  FinanceOrganizationPage,
+  formatOrganizerWithdrawalError,
+  formatOrganizerTransferFailure,
+  sanitizeClientErrorMessage,
+} from '../src/pages/FinanceOrganizationPage';
+import { AdminActivityPage } from '../src/pages/admin/AdminActivityPage';
 import { api } from '../src/lib/api';
 import { User } from '../src/types';
 
@@ -637,5 +643,395 @@ describe('FinanceOrganizationPage Mounted Withdrawal Idempotency & Double-Submit
 
     expect(withdrawSpy).toHaveBeenCalledTimes(5);
     expect(withdrawSpy.mock.calls[4][0].idempotencyKey).not.toBe(keyAfterTerminalFailure);
+  });
+});
+
+describe('Organizer vs Admin Withdrawal Error Messaging', () => {
+  let container: MiniElement;
+  let root: Root | null = null;
+  let queryClient: QueryClient;
+
+  const organizerUser: User = {
+    id: 'usr-org-msg-1',
+    email: 'org-msg@outside.vip',
+    name: 'Message Test Organizer',
+    role: 'ORGANIZER',
+    status: 'ACTIVE',
+    emailVerified: true,
+  };
+
+  const connectedReadyStatus = {
+    connected: true,
+    connectionStatus: 'connected' as const,
+    stripeAccountId: 'acct_ready_msg_1',
+    country: 'US',
+    defaultCurrency: 'USD',
+    detailsSubmitted: true,
+    chargesEnabled: true,
+    payoutsEnabled: true,
+    sellTickets: { enabled: true, status: 'enabled' as const, message: 'Enabled' },
+    transferBalance: { enabled: true, status: 'enabled' as const, message: 'Enabled' },
+    requirements: {
+      currentlyDue: [],
+      eventuallyDue: [],
+      pastDue: [],
+      pendingVerification: [],
+      disabledReason: null,
+    },
+    externalAccounts: [
+      {
+        id: 'ba_msg_1',
+        bankName: 'Chase',
+        accountHolderName: 'Message Test Organizer',
+        last4: '4242',
+        routingNumber: '••••0025',
+        currency: 'usd',
+        isDefault: true,
+        status: 'verified',
+      },
+    ],
+    payoutSchedule: { interval: 'daily', delayDays: 2 },
+    supportedCountries: [{ code: 'US', name: 'United States' }],
+    supportedCurrencies: ['USD'],
+    defaultCountry: 'US',
+  };
+
+  beforeEach(() => {
+    const dom = setupMiniDom();
+    container = dom.container;
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+
+    vi.spyOn(api.finance, 'getSupportedCountries').mockResolvedValue({
+      countries: [{ code: 'US', name: 'United States' }],
+      defaultCountry: 'US',
+    });
+    vi.spyOn(api.finance, 'getStatus').mockResolvedValue(connectedReadyStatus as any);
+    vi.spyOn(api.finance, 'getBalance').mockResolvedValue({
+      availableInCents: 7500,
+      pendingInCents: 2000,
+      transferredInCents: 0,
+      recoverableInCents: 0,
+      lifetimeEarningsInCents: 9500,
+      currency: 'USD',
+      available: [{ amount: 0, currency: 'usd' }],
+      pending: [{ amount: 0, currency: 'usd' }],
+    } as any);
+    vi.spyOn(api.finance, 'getTransfers').mockResolvedValue({
+      total: 1,
+      page: 1,
+      limit: 20,
+      totalPages: 1,
+      transfers: [
+        {
+          id: 'trf_hist_1',
+          transferNumber: 'TRF-2026-HIST1',
+          stripeTransferId: null,
+          amountInCents: 7500,
+          reversedAmountInCents: 0,
+          currency: 'USD',
+          status: 'FAILED',
+          reconciliationRequired: false,
+          sourceType: 'MANUAL_ORGANIZER_REQUEST',
+          failureCode: 'balance_insufficient',
+          failureMessage:
+            'You have insufficient funds in your Stripe account. One likely reason you have insufficient funds is that your funds are automatically being paid out; try enabling manual payouts by going to https://dashboard.stripe.com/account/payouts.',
+          createdAt: '2026-12-08T18:00:00.000Z',
+          initiatedBy: null,
+        },
+      ],
+    });
+    vi.spyOn(api.finance, 'getPayouts').mockResolvedValue({ payouts: [] } as any);
+    vi.spyOn(api.finance, 'getDisputes').mockResolvedValue({ disputes: [] } as any);
+    vi.spyOn(api.finance, 'getLedger').mockResolvedValue({
+      total: 0,
+      page: 1,
+      limit: 20,
+      totalPages: 0,
+      entries: [],
+    });
+    vi.spyOn(api.organizer, 'getPayoutDetails').mockResolvedValue({ payoutDetails: null });
+  });
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root!.unmount();
+      });
+      root = null;
+    }
+    vi.restoreAllMocks();
+  });
+
+  it('shows neutral restored message for balance_insufficient without prompting reconnect or exposing internal Stripe text', async () => {
+    const withdrawSpy = vi.spyOn(api.finance, 'withdraw').mockRejectedValueOnce(
+      Object.assign(
+        new Error(
+          'Platform Stripe balance is temporarily insufficient to fund this transfer. Your balance has been restored.'
+        ),
+        { statusCode: 400, code: 'TRANSFER_EXECUTION_FAILED' }
+      )
+    );
+
+    root = createRoot(container as any);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/organizer/finance']}>
+            <AuthContext.Provider
+              value={{
+                user: organizerUser,
+                token: 'tok-fin',
+                isLoading: false,
+                login: vi.fn(),
+                signup: vi.fn(),
+                logout: vi.fn(),
+                refreshUser: vi.fn(),
+                clearSessionState: vi.fn(),
+              } as any}
+            >
+              <FinanceOrganizationPage />
+            </AuthContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    });
+    await flushMicrotasks();
+
+    // Persisted transfer history row must also hide internal Stripe payout/liquidity hints
+    expect(container.textContent).toContain(
+      "We couldn't complete your withdrawal right now. Your available balance has been restored. Please try again later."
+    );
+    expect(container.textContent).not.toContain('insufficient funds in your Stripe account');
+    expect(container.textContent).not.toContain('dashboard.stripe.com/account/payouts');
+    expect(container.textContent).not.toContain('balance_insufficient');
+
+    const openBtn = container
+      .findAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Request Withdrawal'))
+      .find(Boolean);
+    expect(openBtn).toBeDefined();
+    await act(async () => {
+      openBtn!.dispatchEvent(new MiniEvent('click', { bubbles: true }));
+    });
+    await flushMicrotasks();
+
+    const withdrawForm = container.findAll(
+      (el) => el.tagName === 'FORM' && el.textContent.includes('Confirm Withdrawal')
+    )[0];
+    expect(withdrawForm).toBeDefined();
+
+    await act(async () => {
+      withdrawForm.dispatchEvent(new MiniEvent('submit', { bubbles: true }));
+    });
+    await flushMicrotasks();
+
+    expect(withdrawSpy).toHaveBeenCalledTimes(1);
+    const modalText = withdrawForm.parentNode?.textContent || '';
+    expect(modalText).toContain(
+      "We couldn't complete your withdrawal right now. Your available balance has been restored. Please try again later."
+    );
+    expect(modalText).not.toContain('reconnect');
+    expect(modalText).not.toContain('Platform Stripe balance');
+    expect(modalText).not.toContain('balance_insufficient');
+  });
+
+  it('only shows balance-restored reassurance when restoration is confirmed', async () => {
+    const withdrawSpy = vi
+      .spyOn(api.finance, 'withdraw')
+      .mockRejectedValueOnce(
+        Object.assign(
+          new Error(
+            'Stripe services are temporarily unreachable. Please check your connection and try refreshing in a few moments.'
+          ),
+          { statusCode: 503, code: 'STRIPE_SERVICE_UNAVAILABLE' }
+        )
+      )
+      .mockRejectedValueOnce(
+        Object.assign(
+          new Error('StripeAPIError: Upstream timeout during transfer'),
+          { statusCode: 500, code: 'TRANSFER_EXECUTION_FAILED' }
+        )
+      );
+
+    root = createRoot(container as any);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/organizer/finance']}>
+            <AuthContext.Provider
+              value={{
+                user: organizerUser,
+                token: 'tok-fin',
+                isLoading: false,
+                login: vi.fn(),
+                signup: vi.fn(),
+                logout: vi.fn(),
+                refreshUser: vi.fn(),
+                clearSessionState: vi.fn(),
+              } as any}
+            >
+              <FinanceOrganizationPage />
+            </AuthContext.Provider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    });
+    await flushMicrotasks();
+
+    const openBtn = container
+      .findAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Request Withdrawal'))
+      .find(Boolean);
+    await act(async () => {
+      openBtn!.dispatchEvent(new MiniEvent('click', { bubbles: true }));
+    });
+    await flushMicrotasks();
+
+    const getForm = () =>
+      container.findAll((el) => el.tagName === 'FORM' && el.textContent.includes('Confirm Withdrawal'))[0];
+
+    await act(async () => {
+      getForm().dispatchEvent(new MiniEvent('submit', { bubbles: true }));
+    });
+    await flushMicrotasks();
+
+    const firstModalText = getForm().parentNode?.textContent || '';
+    expect(firstModalText).toContain("We couldn't complete your withdrawal right now. Please try again later.");
+    expect(firstModalText).not.toContain('available balance has been restored');
+    expect(firstModalText).not.toContain('reconnect');
+
+    await act(async () => {
+      getForm().dispatchEvent(new MiniEvent('submit', { bubbles: true }));
+    });
+    await flushMicrotasks();
+
+    expect(withdrawSpy).toHaveBeenCalledTimes(2);
+    const secondModalText = getForm().parentNode?.textContent || '';
+    expect(secondModalText).toContain("We couldn't complete your withdrawal right now. Please try again later.");
+    expect(secondModalText).not.toContain('available balance has been restored');
+
+    // Direct helper coverage for pending/ambiguous transfers vs confirmed failed transfers
+    expect(
+      formatOrganizerTransferFailure({
+        status: 'PENDING',
+        failureCode: 'balance_insufficient',
+        failureMessage: 'Platform Stripe balance check pending',
+      })
+    ).toBe("We couldn't complete your withdrawal right now. Please try again later.");
+    expect(
+      formatOrganizerWithdrawalError({
+        code: 'STRIPE_CONFIGURATION_UNAVAILABLE',
+        message: 'Withdrawals are temporarily unavailable while platform Stripe configuration is being completed.',
+      })
+    ).toBe("We couldn't complete your withdrawal right now. Please try again later.");
+  });
+
+  it('preserves actionable organizer-side restriction, onboarding, and reconnect errors', () => {
+    const restrictionMsg =
+      'Transfers are disabled by Stripe: rejected.fraud. Please update your account details in the Stripe dashboard.';
+    expect(
+      formatOrganizerWithdrawalError({
+        code: 'ACCOUNT_NOT_READY_FOR_TRANSFERS',
+        message: restrictionMsg,
+      })
+    ).toBe(restrictionMsg);
+
+    const pastDueMsg =
+      'Your Stripe account has past-due verification requirements. Please complete identity or bank verification in the Stripe dashboard.';
+    expect(
+      formatOrganizerWithdrawalError({
+        code: 'ACCOUNT_NOT_READY_FOR_TRANSFERS',
+        message: pastDueMsg,
+      })
+    ).toBe(pastDueMsg);
+
+    const payoutsDisabledMsg =
+      'Your connected Stripe Express account must have external bank payouts enabled before you can withdraw funds.';
+    expect(
+      formatOrganizerWithdrawalError({
+        code: 'PAYOUTS_NOT_ENABLED',
+        message: payoutsDisabledMsg,
+      })
+    ).toBe(payoutsDisabledMsg);
+
+    const reconnectMsg =
+      'The previously connected Stripe account could not be found or is no longer accessible. Please reconnect your Stripe account.';
+    expect(
+      formatOrganizerWithdrawalError({
+        code: 'INVALID_CONNECTED_ACCOUNT',
+        message: reconnectMsg,
+      })
+    ).toBe(reconnectMsg);
+
+    expect(sanitizeClientErrorMessage(restrictionMsg)).toBe(restrictionMsg);
+    expect(sanitizeClientErrorMessage('StripeInvalidRequestError: No such account: acct_123456789')).toBe(
+      'Payment and payout services encountered an issue. Please try again later or reconnect your Stripe account.'
+    );
+  });
+
+  it('keeps AdminActivityPage exposing original Stripe failureCode and failureMessage including balance_insufficient', async () => {
+    const rawStripeMessage =
+      'You have insufficient funds in your Stripe account. One likely reason you have insufficient funds is that your funds are automatically being paid out.';
+    vi.spyOn(api.admin, 'listActivity').mockResolvedValue({
+      generatedAt: '2026-12-08T18:10:00.000Z',
+      filter: {
+        types: ['TRANSFER'],
+        status: 'ISSUES',
+        startDate: null,
+        endDate: null,
+      },
+      countsByCategory: {
+        audit: 0,
+        email: 0,
+        payment: 0,
+        settlement: 0,
+        refund: 0,
+        transfer: 1,
+        payout: 0,
+      },
+      limitations: {
+        historicalFailedWebhooksPersisted: false,
+        note: 'Test note',
+      },
+      items: [
+        {
+          id: 'transfer:trf_admin_1',
+          category: 'TRANSFER',
+          timestamp: '2026-12-08T18:07:32.000Z',
+          severity: 'ERROR',
+          status: 'FAILED',
+          title: 'Transfer TRF-2026-XCFMJAQE (FAILED)',
+          details: {
+            organizerId: '85a9e508-6498-4208-b523-5d7a0d2a0aee',
+            transferNumber: 'TRF-2026-XCFMJAQE',
+            failureCode: 'balance_insufficient',
+            failureMessage: rawStripeMessage,
+          },
+        },
+      ],
+      pagination: {
+        page: 1,
+        limit: 25,
+        total: 1,
+        totalPages: 1,
+        hasNextPage: false,
+        hasPreviousPage: false,
+      },
+    });
+
+    root = createRoot(container as any);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/admin/activity']}>
+            <AdminActivityPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    });
+    await flushMicrotasks();
+
+    expect(container.textContent).toContain('[balance_insufficient]');
+    expect(container.textContent).toContain(rawStripeMessage);
   });
 });
