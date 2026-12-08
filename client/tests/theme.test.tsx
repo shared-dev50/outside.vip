@@ -1,5 +1,6 @@
 import React from 'react';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
@@ -793,7 +794,7 @@ describe('Application Theme System (Light / Dark / System)', () => {
     const cssSource = readFileSync(path.resolve(__dirname, '../src/index.css'), 'utf8');
 
     // Global CSS dark rules must cover group-hover text, alpha hover surfaces, status tints, and select dropdowns
-    expect(cssSource).toContain('.group:hover .group-hover\\:text-stone-700');
+    expect(cssSource).toContain(':where(.group:hover) .group-hover\\:text-stone-700');
     expect(cssSource).toContain('.hover\\:bg-stone-50\\/70:hover');
     expect(cssSource).toContain('.hover\\:bg-stone-50\\/80:hover');
     expect(cssSource).toContain('.hover\\:bg-stone-200\\/80:hover');
@@ -940,5 +941,411 @@ describe('Application Theme System (Light / Dark / System)', () => {
     );
     expect(hostPage).toContain('dark:bg-[#E5E0D6]');
     expect(hostPage).toContain('dark:group-hover:bg-white');
+  });
+
+  it('compiles dark-theme form input cascade rules without overriding explicit dark: classes or light theme', async () => {
+    const require = createRequire(import.meta.url);
+    const postcss = require('postcss') as {
+      (plugins: unknown[]): { process: (css: string, opts: { from: string }) => Promise<{ css: string }> };
+      parse: (css: string) => {
+        walkRules: (cb: (rule: { selector: string; parent?: { type?: string; name?: string }; walkDecls: (cb: (decl: { prop: string; value: string }) => void) => void }) => void) => void;
+      };
+    };
+    const tailwindcss = require('tailwindcss') as (config: unknown) => unknown;
+    const autoprefixer = require('autoprefixer') as () => unknown;
+
+    const cssEntryPath = path.resolve(__dirname, '../src/index.css');
+    const cssSource = readFileSync(cssEntryPath, 'utf8');
+
+    const sampleMarkup = `
+      <div data-qr-surface><div class="bg-white"></div></div>
+      <div data-theme-preserve><input type="text" class="bg-white text-stone-900" /></div>
+      <input type="text" class="bg-[#FAF8F5] border border-stone-300 text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-900" />
+      <input type="email" class="bg-stone-50 border border-stone-200 text-stone-900 placeholder:text-stone-400 focus:ring-2 focus:ring-stone-900" />
+      <input type="url" class="bg-gray-50/60 border border-gray-200 text-gray-900 focus:bg-white" />
+      <input type="datetime-local" class="bg-[#FAF8F5] text-stone-900 focus:bg-white" />
+      <input type="text" class="border border-stone-200 text-stone-900 placeholder:text-stone-400" />
+      <textarea class="bg-[#FAF8F5] text-stone-900 placeholder-stone-400 focus:bg-white"></textarea>
+      <select class="bg-[#FAF8F5] text-stone-900 focus:bg-white"><option>Music</option></select>
+      <select disabled class="bg-white border border-stone-300 text-stone-900 disabled:bg-stone-100"><option>US</option></select>
+      <input type="text" class="bg-white dark:bg-[#12141A] text-stone-900 dark:text-[#F3F1EC] placeholder:text-stone-400 dark:placeholder:text-[#6E6A63]" />
+      <input type="text" class="bg-white dark:bg-[#0D0E12] text-sm" />
+      <input type="text" class="bg-stone-50/70 dark:bg-[#12141A] focus:bg-white dark:focus:bg-[#181B23]" />
+      <select disabled class="bg-white dark:bg-[#12141A] disabled:bg-stone-100 dark:disabled:bg-[#1C1F28]"></select>
+      <input type="checkbox" />
+      <input type="radio" />
+      <input type="range" class="bg-stone-800" />
+      <input type="file" class="sr-only" />
+    `;
+
+    const result = await postcss([
+      tailwindcss({
+        darkMode: 'class',
+        content: [{ raw: sampleMarkup, extension: 'html' }],
+      }),
+      autoprefixer(),
+    ]).process(cssSource, { from: cssEntryPath });
+
+    type Specificity = [number, number, number];
+    type RuleEntry = {
+      selector: string;
+      specificity: Specificity;
+      order: number;
+      decls: Record<string, string>;
+    };
+
+    const splitTopLevel = (input: string, sep: string): string[] => {
+      const parts: string[] = [];
+      let paren = 0;
+      let bracket = 0;
+      let start = 0;
+      for (let i = 0; i < input.length; i += 1) {
+        const ch = input[i];
+        if (ch === '\\') {
+          i += 1;
+          continue;
+        }
+        if (ch === '(') paren += 1;
+        else if (ch === ')') paren = Math.max(0, paren - 1);
+        else if (ch === '[') bracket += 1;
+        else if (ch === ']') bracket = Math.max(0, bracket - 1);
+        else if (ch === sep && paren === 0 && bracket === 0) {
+          parts.push(input.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      parts.push(input.slice(start).trim());
+      return parts.filter(Boolean);
+    };
+
+    const maxSpec = (a: Specificity, b: Specificity): Specificity => {
+      if (a[0] !== b[0]) return a[0] > b[0] ? a : b;
+      if (a[1] !== b[1]) return a[1] > b[1] ? a : b;
+      return a[2] >= b[2] ? a : b;
+    };
+
+    const addSpec = (a: Specificity, b: Specificity): Specificity => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+
+    const computeSpecificity = (selector: string): Specificity => {
+      let spec: Specificity = [0, 0, 0];
+      let i = 0;
+      while (i < selector.length) {
+        const ch = selector[i];
+        if (ch === ' ' || ch === '>' || ch === '+' || ch === '~' || ch === '*') {
+          i += 1;
+          continue;
+        }
+        if (ch === '#') {
+          i += 1;
+          while (i < selector.length && !/[\s>+~.:\[#()]/.test(selector[i])) {
+            if (selector[i] === '\\') i += 1;
+            i += 1;
+          }
+          spec = addSpec(spec, [1, 0, 0]);
+          continue;
+        }
+        if (ch === '.') {
+          i += 1;
+          while (i < selector.length && !/[\s>+~.:\[#()]/.test(selector[i])) {
+            if (selector[i] === '\\') i += 1;
+            i += 1;
+          }
+          spec = addSpec(spec, [0, 1, 0]);
+          continue;
+        }
+        if (ch === '[') {
+          let depth = 1;
+          i += 1;
+          while (i < selector.length && depth > 0) {
+            if (selector[i] === '\\') i += 2;
+            else {
+              if (selector[i] === '[') depth += 1;
+              else if (selector[i] === ']') depth -= 1;
+              i += 1;
+            }
+          }
+          spec = addSpec(spec, [0, 1, 0]);
+          continue;
+        }
+        if (ch === ':') {
+          const isDouble = selector[i + 1] === ':';
+          i += isDouble ? 2 : 1;
+          const nameStart = i;
+          while (i < selector.length && /[a-zA-Z0-9_-]/.test(selector[i])) i += 1;
+          const name = selector.slice(nameStart, i);
+          if (selector[i] === '(') {
+            let depth = 1;
+            i += 1;
+            const argStart = i;
+            while (i < selector.length && depth > 0) {
+              if (selector[i] === '\\') i += 2;
+              else {
+                if (selector[i] === '(') depth += 1;
+                else if (selector[i] === ')') depth -= 1;
+                i += 1;
+              }
+            }
+            const arg = selector.slice(argStart, i - 1);
+            if (name === 'where') {
+              continue;
+            }
+            if (name === 'is' || name === 'not' || name === 'has') {
+              let best: Specificity = [0, 0, 0];
+              for (const sub of splitTopLevel(arg, ',')) {
+                best = maxSpec(best, computeSpecificity(sub));
+              }
+              spec = addSpec(spec, best);
+              continue;
+            }
+            spec = addSpec(spec, [0, 1, 0]);
+            continue;
+          }
+          spec = addSpec(spec, isDouble ? [0, 0, 1] : [0, 1, 0]);
+          continue;
+        }
+        // type selector
+        while (i < selector.length && !/[\s>+~.:\[#()]/.test(selector[i])) i += 1;
+        spec = addSpec(spec, [0, 0, 1]);
+      }
+      return spec;
+    };
+
+    const parsed = postcss.parse(result.css);
+    const rules: RuleEntry[] = [];
+    let order = 0;
+    parsed.walkRules((rule) => {
+      if (rule.parent?.type === 'atrule' && rule.parent.name === 'keyframes') return;
+      const decls: Record<string, string> = {};
+      rule.walkDecls((decl) => {
+        decls[decl.prop] = decl.value;
+      });
+      for (const sel of splitTopLevel(rule.selector, ',')) {
+        rules.push({
+          selector: sel,
+          specificity: computeSpecificity(sel),
+          order: order += 1,
+          decls,
+        });
+      }
+    });
+
+    type MockControl = {
+      tag: 'input' | 'textarea' | 'select' | 'option' | 'div';
+      type?: string;
+      classes: string[];
+      states?: Array<'focus' | 'disabled' | 'hover' | '-webkit-autofill'>;
+      pseudoElement?: 'placeholder';
+      preservedAncestor?: boolean;
+      qrAncestor?: boolean;
+      isDark: boolean;
+    };
+
+    const matchesSimpleCompound = (
+      compound: string,
+      ctrl: MockControl,
+      isAncestorHtml: boolean,
+      isTarget: boolean,
+      checkPseudoElement = true
+    ): boolean => {
+      let s = compound.trim();
+      if (!s) return false;
+
+      if (isAncestorHtml) {
+        if (s === 'html') return true;
+        if (s === 'html.dark' || s === '.dark') return ctrl.isDark;
+        if (s === '[data-qr-surface]') return Boolean(ctrl.qrAncestor);
+        if (s === '[data-theme-preserve]') return Boolean(ctrl.preservedAncestor);
+        return false;
+      }
+
+      if (!isTarget) return false;
+
+      // Handle :where(...) / :is(...) / :not(...) / pseudo-elements / classes / type
+      const unescapeClass = (raw: string) => raw.replace(/\\(.)/g, '$1');
+      let rest = s;
+
+      // Check pseudo-element only on the top-level target compound
+      if (rest.includes('::-moz-placeholder')) return false;
+      if (checkPseudoElement) {
+        if (rest.includes('::placeholder')) {
+          if (ctrl.pseudoElement !== 'placeholder') return false;
+          rest = rest.replace('::placeholder', '');
+        } else if (ctrl.pseudoElement) {
+          return false;
+        }
+      }
+
+      // Evaluate top-level tokens left-to-right
+      let idx = 0;
+      while (idx < rest.length) {
+        const ch = rest[idx];
+        if (ch === '*') {
+          idx += 1;
+          continue;
+        }
+        if (ch === '.') {
+          idx += 1;
+          let cls = '';
+          while (idx < rest.length && !/[.:\[#()]/.test(rest[idx])) {
+            if (rest[idx] === '\\') {
+              idx += 1;
+              cls += rest[idx] ?? '';
+            } else {
+              cls += rest[idx];
+            }
+            idx += 1;
+          }
+          if (!ctrl.classes.includes(cls) && !ctrl.classes.includes(unescapeClass(cls))) return false;
+          continue;
+        }
+        if (ch === '[') {
+          const end = rest.indexOf(']', idx);
+          const attrExpr = rest.slice(idx + 1, end);
+          idx = end + 1;
+          if (attrExpr.startsWith('type=')) {
+            const val = attrExpr.slice(5).replace(/^["']|["']$/g, '');
+            if (ctrl.type !== val) return false;
+          } else if (attrExpr === 'data-qr-surface') {
+            if (!ctrl.qrAncestor) return false;
+          } else if (attrExpr === 'data-theme-preserve') {
+            if (!ctrl.preservedAncestor) return false;
+          } else {
+            return false;
+          }
+          continue;
+        }
+        if (ch === ':') {
+          idx += 1;
+          const start = idx;
+          while (idx < rest.length && /[a-zA-Z0-9_-]/.test(rest[idx])) idx += 1;
+          const pseudo = rest.slice(start, idx);
+          if (rest[idx] === '(') {
+            let depth = 1;
+            idx += 1;
+            const argStart = idx;
+            while (idx < rest.length && depth > 0) {
+              if (rest[idx] === '(') depth += 1;
+              else if (rest[idx] === ')') depth -= 1;
+              idx += 1;
+            }
+            const arg = rest.slice(argStart, idx - 1);
+            if (pseudo === 'where' || pseudo === 'is') {
+              const subs = splitTopLevel(arg, ',');
+              if (!subs.some((sub) => matchesCompoundChain(sub, ctrl, false))) return false;
+              continue;
+            }
+            if (pseudo === 'not') {
+              if (matchesCompoundChain(arg, ctrl, false)) return false;
+              continue;
+            }
+            return false;
+          }
+          if (pseudo === 'focus' || pseudo === 'disabled' || pseudo === 'hover' || pseudo === '-webkit-autofill') {
+            if (!ctrl.states?.includes(pseudo)) return false;
+            continue;
+          }
+          return false;
+        }
+        // type name
+        const start = idx;
+        while (idx < rest.length && !/[.:\[#()]/.test(rest[idx])) idx += 1;
+        const tagName = rest.slice(start, idx);
+        if (tagName !== ctrl.tag) return false;
+      }
+      return true;
+    };
+
+    const matchesCompoundChain = (selector: string, ctrl: MockControl, checkPseudoElement = true): boolean => {
+      const tokens = splitTopLevel(selector, ' ');
+      if (tokens.length === 1) {
+        return matchesSimpleCompound(tokens[0], ctrl, false, true, checkPseudoElement);
+      }
+      if (tokens.length === 2) {
+        const [ancestor, target] = tokens;
+        if (ancestor === '.dark' || ancestor === 'html.dark' || ancestor === ':where(html.dark)') {
+          const ancestorOk = ancestor === ':where(html.dark)' ? ctrl.isDark : matchesSimpleCompound(ancestor, ctrl, true, false, false);
+          return ancestorOk && matchesSimpleCompound(target, ctrl, false, true, checkPseudoElement);
+        }
+        if (ancestor === '[data-qr-surface]' || ancestor === '[data-theme-preserve]') {
+          return matchesSimpleCompound(ancestor, ctrl, true, false, false) && matchesSimpleCompound(target, ctrl, false, true, checkPseudoElement);
+        }
+        if (ancestor === 'select' && target === 'option') {
+          return ctrl.tag === 'option' && (!checkPseudoElement || !ctrl.pseudoElement);
+        }
+      }
+      if (tokens.length === 3 && tokens[0] === ':where(html.dark)' && tokens[1] === 'select' && tokens[2] === 'option') {
+        return ctrl.isDark && ctrl.tag === 'option' && (!checkPseudoElement || !ctrl.pseudoElement);
+      }
+      return false;
+    };
+
+    const resolveProp = (ctrl: MockControl, prop: string): string | undefined => {
+      let winner: RuleEntry | undefined;
+      for (const entry of rules) {
+        if (!(prop in entry.decls)) continue;
+        if (!matchesCompoundChain(entry.selector, ctrl)) continue;
+        if (!winner) {
+          winner = entry;
+          continue;
+        }
+        const cmp =
+          entry.specificity[0] - winner.specificity[0] ||
+          entry.specificity[1] - winner.specificity[1] ||
+          entry.specificity[2] - winner.specificity[2];
+        if (cmp > 0 || (cmp === 0 && entry.order >= winner.order)) {
+          winner = entry;
+        }
+      }
+      return winner?.decls[prop];
+    };
+
+    // 1. Light theme preserves exact light backgrounds, placeholders, and disabled styles
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['bg-[#FAF8F5]', 'text-stone-900', 'focus:bg-white'], isDark: false }, 'background-color')).toBe('rgb(250 248 245 / var(--tw-bg-opacity, 1))');
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['bg-[#FAF8F5]', 'focus:bg-white'], states: ['focus'], isDark: false }, 'background-color')).toBe('rgb(255 255 255 / var(--tw-bg-opacity, 1))');
+    expect(resolveProp({ tag: 'select', classes: ['bg-white', 'disabled:bg-stone-100'], states: ['disabled'], isDark: false }, 'background-color')).toBe('rgb(245 245 244 / var(--tw-bg-opacity, 1))');
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['placeholder:text-stone-400'], pseudoElement: 'placeholder', isDark: false }, 'color')).toBe('rgb(168 162 158 / var(--tw-text-opacity, 1))');
+
+    // 2. Dark theme: CreateEventPage / Checkout / Auth light-only inputs resolve to --bg-input & --text-primary,
+    //    and focus:bg-white stays on --bg-surface-elevated (never rgb(255 255 255))
+    for (const bgClass of ['bg-[#FAF8F5]', 'bg-white', 'bg-stone-50', 'bg-gray-50/60']) {
+      const ctrl: MockControl = {
+        tag: 'input',
+        type: 'text',
+        classes: [bgClass, 'border-stone-300', 'text-stone-900', 'focus:bg-white', 'focus:border-stone-900'],
+        isDark: true,
+      };
+      expect(resolveProp(ctrl, 'background-color')).toBe('var(--bg-input)');
+      expect(resolveProp(ctrl, 'color')).toBe('var(--text-primary)');
+      expect(resolveProp(ctrl, 'color-scheme')).toBe('dark');
+
+      const focused: MockControl = { ...ctrl, states: ['focus'] };
+      expect(resolveProp(focused, 'background-color')).toBe('var(--bg-surface-elevated)');
+      expect(resolveProp(focused, 'border-color')).toBe('#7c8499');
+    }
+
+    // Covers datetime-local, textarea, select, option, unstyled-bg inputs, placeholders, disabled, and autofill
+    expect(resolveProp({ tag: 'input', type: 'datetime-local', classes: ['bg-[#FAF8F5]', 'focus:bg-white'], states: ['focus'], isDark: true }, 'background-color')).toBe('var(--bg-surface-elevated)');
+    expect(resolveProp({ tag: 'textarea', classes: ['bg-[#FAF8F5]', 'text-stone-900'], isDark: true }, 'background-color')).toBe('var(--bg-input)');
+    expect(resolveProp({ tag: 'select', classes: ['bg-[#FAF8F5]', 'text-stone-900', 'focus:bg-white'], states: ['focus'], isDark: true }, 'background-color')).toBe('var(--bg-surface-elevated)');
+    expect(resolveProp({ tag: 'option', classes: [], isDark: true }, 'background-color')).toBe('var(--bg-surface)');
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['border-stone-200', 'placeholder:text-stone-400'], isDark: true }, 'background-color')).toBe('var(--bg-input)');
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['placeholder:text-stone-400'], pseudoElement: 'placeholder', isDark: true }, 'color')).toBe('#7d8596');
+    expect(resolveProp({ tag: 'select', classes: ['bg-white', 'disabled:bg-stone-100'], states: ['disabled'], isDark: true }, 'background-color')).toBe('var(--bg-surface-elevated)');
+    expect(resolveProp({ tag: 'input', type: 'email', classes: ['bg-[#FAF8F5]'], states: ['-webkit-autofill'], isDark: true }, '-webkit-text-fill-color')).toBe('var(--text-primary)');
+    expect(resolveProp({ tag: 'input', type: 'email', classes: ['bg-[#FAF8F5]'], states: ['-webkit-autofill', 'focus'], isDark: true }, 'box-shadow')).toBe('0 0 0 1000px var(--bg-input) inset');
+
+    // 3. Explicit Tailwind dark: classes still override fallback rules
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['bg-white', 'dark:bg-[#12141A]'], isDark: true }, 'background-color')).toBe('rgb(18 20 26 / var(--tw-bg-opacity, 1))');
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['bg-white', 'dark:bg-[#0D0E12]'], isDark: true }, 'background-color')).toBe('rgb(13 14 18 / var(--tw-bg-opacity, 1))');
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['bg-stone-50/70', 'dark:bg-[#12141A]', 'focus:bg-white', 'dark:focus:bg-[#181B23]'], states: ['focus'], isDark: true }, 'background-color')).toBe('rgb(24 27 35 / var(--tw-bg-opacity, 1))');
+    expect(resolveProp({ tag: 'select', classes: ['bg-white', 'dark:bg-[#12141A]', 'disabled:bg-stone-100', 'dark:disabled:bg-[#1C1F28]'], states: ['disabled'], isDark: true }, 'background-color')).toBe('rgb(28 31 40 / var(--tw-bg-opacity, 1))');
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['placeholder:text-stone-400', 'dark:placeholder:text-[#6E6A63]'], pseudoElement: 'placeholder', isDark: true }, 'color')).toBe('rgb(110 106 99 / var(--tw-text-opacity, 1))');
+
+    // 4. Non-text controls, QR surfaces, and [data-theme-preserve] remain excluded
+    for (const type of ['checkbox', 'radio', 'range', 'file']) {
+      expect(resolveProp({ tag: 'input', type, classes: [], isDark: true }, 'background-color')).toBeUndefined();
+    }
+    expect(resolveProp({ tag: 'div', classes: ['bg-white'], qrAncestor: true, isDark: true }, 'background-color')).toBe('rgb(255 255 255 / var(--tw-bg-opacity, 1))');
+    expect(resolveProp({ tag: 'input', type: 'text', classes: ['bg-white'], preservedAncestor: true, isDark: true }, 'background-color')).toBe('rgb(255 255 255 / var(--tw-bg-opacity, 1))');
   });
 });

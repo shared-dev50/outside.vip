@@ -1,6 +1,7 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+@tailwind variants;
 
 @layer base {
   :root,
@@ -78,7 +79,7 @@
 
 /* Zero-specificity baseline dark theme mappings so explicit Tailwind dark: classes always win,
    while preserving intentional QR quiet zones ([data-qr-surface]) and preserved dark chrome ([data-theme-preserve]). */
-:where(html.dark) .bg-white:not([data-qr-surface]):not([data-qr-surface] *):not([data-theme-preserve]) {
+:where(html.dark) .bg-white:where(:not([data-qr-surface]):not([data-qr-surface] *):not([data-theme-preserve])) {
   background-color: var(--bg-surface);
 }
 
@@ -207,6 +208,11 @@
   background-color: var(--bg-surface-elevated);
 }
 
+:where(html.dark) .disabled\:bg-stone-100:disabled,
+:where(html.dark) .disabled\:bg-gray-100:disabled {
+  background-color: var(--bg-surface-elevated);
+}
+
 :where(html.dark) .border-stone-200,
 :where(html.dark) .border-stone-200\/60,
 :where(html.dark) .border-stone-200\/80,
@@ -280,15 +286,15 @@
 :where(html.dark) .hover\:text-black:hover,
 :where(html.dark) .hover\:text-stone-700:hover,
 :where(html.dark) .hover\:text-gray-700:hover,
-:where(html.dark) button:hover .text-stone-500,
-:where(html.dark) button:hover .text-stone-600,
-:where(html.dark) button:hover .text-stone-700,
-:where(html.dark) a:hover .text-stone-500,
-:where(html.dark) a:hover .text-stone-600,
-:where(html.dark) a:hover .text-stone-700,
-:where(html.dark) .group:hover .group-hover\:text-stone-900,
-:where(html.dark) .group:hover .group-hover\:text-stone-800,
-:where(html.dark) .group:hover .group-hover\:text-stone-700 {
+:where(html.dark) :where(button:hover) .text-stone-500,
+:where(html.dark) :where(button:hover) .text-stone-600,
+:where(html.dark) :where(button:hover) .text-stone-700,
+:where(html.dark) :where(a:hover) .text-stone-500,
+:where(html.dark) :where(a:hover) .text-stone-600,
+:where(html.dark) :where(a:hover) .text-stone-700,
+:where(html.dark) :where(.group:hover) .group-hover\:text-stone-900,
+:where(html.dark) :where(.group:hover) .group-hover\:text-stone-800,
+:where(html.dark) :where(.group:hover) .group-hover\:text-stone-700 {
   color: var(--text-primary);
 }
 
@@ -299,7 +305,7 @@
 :where(html.dark) .hover\:border-stone-400:hover,
 :where(html.dark) .hover\:border-gray-300:hover,
 :where(html.dark) .hover\:border-stone-900:hover,
-:where(html.dark) .group:hover .group-hover\:border-stone-900 {
+:where(html.dark) :where(.group:hover) .group-hover\:border-stone-900 {
   border-color: #7c8499;
 }
 
@@ -312,16 +318,31 @@
 
 :where(html.dark) .placeholder-stone-400::placeholder,
 :where(html.dark) .placeholder-gray-400::placeholder,
+:where(html.dark) .placeholder\:text-stone-400::placeholder,
+:where(html.dark) .placeholder\:text-gray-400::placeholder,
 :where(html.dark) input::placeholder,
 :where(html.dark) textarea::placeholder {
   color: #7d8596;
 }
 
-:where(html.dark) input:not([type="checkbox"]):not([type="radio"]):not(.bg-white):not(.bg-\[\#FAF8F5\]):not(.bg-stone-50):not(.bg-gray-50),
-:where(html.dark) textarea:not(.bg-white):not(.bg-\[\#FAF8F5\]):not(.bg-stone-50):not(.bg-gray-50),
-:where(html.dark) select {
+/* Central dark-mode form control baseline:
+   Specificity (0, 1, 1) overrides light-only utility backgrounds (0, 1, 0) while allowing
+   explicit Tailwind dark: utilities (0, 2, 0+) and focus/disabled state overrides to win. */
+html.dark :where(input, textarea, select):where(:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]):not([data-theme-preserve]):not([data-theme-preserve] *):not([data-qr-surface]):not([data-qr-surface] *)) {
   background-color: var(--bg-input);
   color: var(--text-primary);
+  color-scheme: dark;
+}
+
+html.dark :where(input, textarea, select):where(:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]):not([data-theme-preserve]):not([data-theme-preserve] *):not([data-qr-surface]):not([data-qr-surface] *)):-webkit-autofill,
+html.dark :where(input, textarea, select):where(:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]):not([data-theme-preserve]):not([data-theme-preserve] *):not([data-qr-surface]):not([data-qr-surface] *)):-webkit-autofill:hover,
+html.dark :where(input, textarea, select):where(:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]):not([data-theme-preserve]):not([data-theme-preserve] *):not([data-qr-surface]):not([data-qr-surface] *)):-webkit-autofill:focus,
+html.dark :where(input, textarea, select):where(:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="color"]):not([data-theme-preserve]):not([data-theme-preserve] *):not([data-qr-surface]):not([data-qr-surface] *)):-webkit-autofill:active {
+  -webkit-text-fill-color: var(--text-primary);
+  -webkit-box-shadow: 0 0 0 1000px var(--bg-input) inset;
+  box-shadow: 0 0 0 1000px var(--bg-input) inset;
+  caret-color: var(--text-primary);
+  transition: background-color 5000s ease-in-out 0s;
 }
 
 :where(html.dark) select option {
