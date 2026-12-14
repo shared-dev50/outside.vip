@@ -460,7 +460,7 @@ describe('Role-Based Navigation Reorganization', () => {
     await act(async () => {
       root!.render(
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={[options.route ?? '/']}>
+          <MemoryRouter key={options.route ?? '/'} initialEntries={[options.route ?? '/']}>
             <AuthContext.Provider value={createAuthMock(options.user, logoutMock)}>
               <Navbar />
               {options.extraContent}
@@ -481,7 +481,7 @@ describe('Role-Based Navigation Reorganization', () => {
   }
 
   describe('1. Logged-out, Ordinary Attendee, Scanner-only, Host-only & Organizer Matrix', () => {
-    it('logged-out visitor sees only Home, Discover, Sign in, and Create Event', () => {
+    it('logged-out visitor sees Discover (to /), Sign in, and Create Event without Home link', () => {
       const orgSpy = vi.spyOn(api.organizer, 'listEvents');
       const hostSpy = vi.spyOn(api.host, 'getEvents');
       const scannerSpy = vi.spyOn(api.scanner, 'getGates');
@@ -497,7 +497,9 @@ describe('Role-Based Navigation Reorganization', () => {
       );
 
       expect(html).toContain('href="/"');
-      expect(html).toContain('href="/events"');
+      expect(html).not.toContain('href="/events"');
+      expect(html).toContain('>Discover<');
+      expect(html).not.toContain('>Home<');
       expect(html).toContain('href="/login"');
       expect(html).toContain('href="/organizer/events/new"');
       expect(html).not.toContain('href="/orders"');
@@ -511,7 +513,33 @@ describe('Role-Based Navigation Reorganization', () => {
       expect(scannerSpy).not.toHaveBeenCalled();
     });
 
-    it('ordinary ATTENDEE sees Home, Discover, Create Event and zero organizer/staff/host workspaces (no /orders)', async () => {
+    it('highlights Discover as active on both / and /events and omits Home link in desktop and mobile nav', async () => {
+      await mountNavbar({ user: null, route: '/' });
+      let discoverLink = container
+        .querySelectorAll('a')
+        .find((a) => a.textContent.trim() === 'Discover');
+      expect(discoverLink).toBeDefined();
+      expect(discoverLink!.getAttribute('href')).toBe('/');
+      expect(discoverLink!.className).toContain('border-b-2');
+      expect(container.querySelectorAll('a').some((a) => a.textContent.trim() === 'Home')).toBe(false);
+
+      await mountNavbar({ user: null, route: '/events' });
+      discoverLink = container
+        .querySelectorAll('a')
+        .find((a) => a.textContent.trim() === 'Discover');
+      expect(discoverLink).toBeDefined();
+      expect(discoverLink!.getAttribute('href')).toBe('/');
+      expect(discoverLink!.className).toContain('border-b-2');
+
+      await mountNavbar({ user: null, route: '/login' });
+      discoverLink = container
+        .querySelectorAll('a')
+        .find((a) => a.textContent.trim() === 'Discover');
+      expect(discoverLink).toBeDefined();
+      expect(discoverLink!.className).not.toContain('border-b-2');
+    });
+
+    it('ordinary ATTENDEE sees Discover (/), Create Event and zero organizer/staff/host workspaces (no /orders)', async () => {
       vi.spyOn(api.organizer, 'listEvents').mockResolvedValue({ events: [] });
       vi.spyOn(api.host, 'getEvents').mockResolvedValue([]);
       vi.spyOn(api.scanner, 'getGates').mockResolvedValue({ events: [] });
@@ -520,7 +548,7 @@ describe('Role-Based Navigation Reorganization', () => {
 
       const hrefs = getAnchorHrefs();
       expect(hrefs).toContain('/');
-      expect(hrefs).toContain('/events');
+      expect(hrefs).not.toContain('/events');
       expect(hrefs).toContain('/organizer/events/new');
       expect(hrefs).not.toContain('/orders');
       expect(hrefs).not.toContain('/teams');
@@ -530,7 +558,7 @@ describe('Role-Based Navigation Reorganization', () => {
       expect(hrefs).not.toContain('/scanner');
     });
 
-    it('scanner-only user sees Home, Discover, Door Scanner only and hides Create Event', async () => {
+    it('scanner-only user sees Discover (/), Door Scanner only and hides Create Event', async () => {
       vi.spyOn(api.organizer, 'listEvents').mockResolvedValue({ events: [] });
       vi.spyOn(api.host, 'getEvents').mockResolvedValue([]);
       vi.spyOn(api.scanner, 'getGates').mockResolvedValue({
@@ -550,7 +578,7 @@ describe('Role-Based Navigation Reorganization', () => {
 
       const hrefs = getAnchorHrefs();
       expect(hrefs).toContain('/');
-      expect(hrefs).toContain('/events');
+      expect(hrefs).not.toContain('/events');
       expect(hrefs).toContain('/scanner');
       expect(hrefs).not.toContain('/organizer/events/new');
       expect(hrefs).not.toContain('/organizer');
@@ -560,7 +588,7 @@ describe('Role-Based Navigation Reorganization', () => {
       expect(hrefs).not.toContain('/host');
     });
 
-    it('host-only user sees Home, Discover, Host Workspace only and hides Create Event & Door Scanner', async () => {
+    it('host-only user sees Discover (/), Host Workspace only and hides Create Event & Door Scanner', async () => {
       vi.spyOn(api.organizer, 'listEvents').mockResolvedValue({ events: [] });
       vi.spyOn(api.host, 'getEvents').mockResolvedValue([makeHostEvent()]);
       vi.spyOn(api.scanner, 'getGates').mockResolvedValue({ events: [] });
@@ -569,7 +597,7 @@ describe('Role-Based Navigation Reorganization', () => {
 
       const hrefs = getAnchorHrefs();
       expect(hrefs).toContain('/');
-      expect(hrefs).toContain('/events');
+      expect(hrefs).not.toContain('/events');
       expect(hrefs).toContain('/host');
       expect(hrefs).not.toContain('/organizer/events/new');
       expect(hrefs).not.toContain('/scanner');
@@ -997,7 +1025,7 @@ describe('Role-Based Navigation Reorganization', () => {
 
       const hrefs = getAnchorHrefs();
       expect(hrefs).toContain('/');
-      expect(hrefs).toContain('/events');
+      expect(hrefs).not.toContain('/events');
       expect(hrefs).toContain('/organizer/events/new');
       expect(hrefs).not.toContain('/organizer');
       expect(hrefs).not.toContain('/orders');

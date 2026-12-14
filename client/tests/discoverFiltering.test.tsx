@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DiscoverPage } from '../src/pages/DiscoverPage';
 import { api } from '../src/lib/api';
+import { invalidateEventAvailabilityQueries } from '../src/lib/queryCache';
 import { Event } from '../src/types';
 
 class MiniEvent {
@@ -669,5 +670,243 @@ describe('DiscoverPage Time Filter & Category Consistency (Option A)', () => {
     expect(isTabHighlighted('All')).toBe(true);
     expect(container.textContent).toContain('Distant Relatives');
     expect(container.textContent).not.toContain('Lil Maina');
+  });
+
+  it('renders DiscoverPage at / with Home hero branding, decorative waves, TapeRibbons below event cards and pagination, and working filters', async () => {
+    const listSpy = vi.mocked(api.events.list);
+    const defaultImpl = listSpy.getMockImplementation()!;
+    listSpy.mockImplementation(async (params: any) => {
+      const result = await defaultImpl(params);
+      return {
+        ...result,
+        pagination: {
+          ...result.pagination,
+          total: 24,
+          totalPages: 2,
+          hasMore: true,
+        },
+      };
+    });
+
+    root = createRoot(container as any);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/']}>
+            <LocationProbe onLocation={(loc) => { latestLocation = loc; }} />
+            <Routes>
+              <Route path="/" element={<DiscoverPage />} />
+              <Route path="/events" element={<DiscoverPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    });
+    await flushMicrotasks();
+
+    expect(latestLocation).toBe('/');
+    expect(listSpy.mock.calls[0]?.[0]).toMatchObject({
+      category: undefined,
+      timeFilter: 'upcoming',
+    });
+
+    // Home hero copy and branding present; old BROWSING EVENTS IN headline removed
+    expect(container.textContent).toContain('CURATED EVENTS & EXPERIENCES');
+    expect(container.textContent).toContain('OUTSIDE AWAITS');
+    expect(container.textContent).toContain('FIND SOMETHING WORTH SHOWING UP FOR');
+    expect(container.textContent).not.toContain('BROWSING EVENTS IN');
+
+    // Decorative waves + grid markers preserved
+    const decorativeLayer = container.findAll(
+      (el) => el.getAttribute('aria-hidden') === 'true' && el.findAll((c) => c.tagName === 'SVG').length >= 2
+    );
+    expect(decorativeLayer.length).toBeGreaterThan(0);
+
+    // TapeRibbons rendered below event cards and pagination at bottom of Discover catalogue
+    const ribbonEl = container.findAll(
+      (el) => el.getAttribute('aria-label') === 'Outside.vip experience categories'
+    )[0];
+    expect(ribbonEl).toBeDefined();
+    expect(ribbonEl.textContent).toContain('OUTSIDE.VIP');
+    const animatedMarquees = ribbonEl.findAll((el) => el.className.includes('animate-[marquee'));
+    expect(animatedMarquees.length).toBe(2);
+
+    const paginationBtn = container.findAll(
+      (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'Go to page 2'
+    )[0];
+    expect(paginationBtn).toBeDefined();
+
+    const fullText = container.textContent;
+    expect(fullText.indexOf('CURATED EVENTS & EXPERIENCES')).toBeLessThan(fullText.indexOf('OUTSIDE AWAITS'));
+    expect(fullText.indexOf('OUTSIDE AWAITS')).toBeLessThan(fullText.indexOf('FIND SOMETHING WORTH SHOWING UP FOR'));
+    expect(fullText.indexOf('FIND SOMETHING WORTH SHOWING UP FOR')).toBeLessThan(fullText.indexOf('All Destinations'));
+    expect(fullText.indexOf('All Destinations')).toBeLessThan(fullText.indexOf('Concerts & Music'));
+    expect(fullText.indexOf('Concerts & Music')).toBeLessThan(fullText.indexOf('Distant Relatives'));
+    expect(fullText.indexOf('Distant Relatives')).toBeLessThan(fullText.indexOf('OUTSIDE.VIP'));
+    expect(fullText.indexOf('Page 1 of 2') >= 0 || paginationBtn.textContent === '2').toBe(true);
+    // Pagination button text ('1' / '2') appears before the ribbon in document order
+    expect(fullText.indexOf('Distant Relatives') + 'Distant Relatives'.length).toBeLessThan(
+      fullText.lastIndexOf('2')
+    );
+    expect(fullText.lastIndexOf('2')).toBeLessThan(fullText.indexOf('OUTSIDE.VIP'));
+
+    // Filtering at / preserves / path with upcoming time filter
+    await act(async () => {
+      findTabButton('Concerts & Music').dispatchEvent(new MiniEvent('click', { bubbles: true }));
+    });
+    await flushMicrotasks();
+
+    expect(latestLocation).toBe('/?category=MUSIC');
+    expect(isTabHighlighted('Concerts & Music')).toBe(true);
+    expect(container.textContent).toContain('Distant Relatives');
+    expect(container.textContent).not.toContain('SOUNDGASM: Independence Celebration');
+  });
+
+  it('shows only unique upcoming destinations, filters by destination, preserves All Destinations, and refreshes on availability changes', async () => {
+    const cityCatalogByMode = {
+      cities: ['Kilifi', ' kilifi ', '', '   ', 'Seattle'] as string[],
+      events: [
+        makeCatalogueEvent({
+          id: 'evt-kilifi',
+          title: 'Distant Relatives Kilifi',
+          slug: 'distant-relatives-kilifi',
+          city: 'Kilifi',
+          category: 'MUSIC',
+          startAt: '2026-12-29T18:00:00.000Z',
+          endAt: '2026-12-30T03:00:00.000Z',
+        }),
+        makeCatalogueEvent({
+          id: 'evt-seattle',
+          title: 'Seattle Sound Night',
+          slug: 'seattle-sound-night',
+          city: 'Seattle',
+          category: 'NIGHTLIFE',
+          startAt: '2026-12-20T20:00:00.000Z',
+          endAt: '2026-12-21T02:00:00.000Z',
+        }),
+      ],
+    };
+
+    const citiesSpy = vi.mocked(api.events.cities).mockImplementation(async () => ({
+      cities: [...cityCatalogByMode.cities],
+    }));
+    const listSpy = vi.mocked(api.events.list).mockImplementation(async (params) => {
+      const filtered = cityCatalogByMode.events.filter(
+        (ev) => !params?.city || ev.city.toLowerCase() === params.city.toLowerCase()
+      );
+      return {
+        events: filtered,
+        pagination: {
+          page: 1,
+          limit: 12,
+          total: filtered.length,
+          totalPages: 1,
+          hasMore: false,
+        },
+      };
+    });
+
+    root = createRoot(container as any);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/events']}>
+            <LocationProbe onLocation={(loc) => { latestLocation = loc; }} />
+            <Routes>
+              <Route path="/" element={<DiscoverPage />} />
+              <Route path="/events" element={<DiscoverPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    });
+    await flushMicrotasks();
+
+    const getCitySelect = () => {
+      const select = container.findAll(
+        (el) => el.tagName === 'SELECT' && el.getAttribute('aria-label') === 'Filter events by city'
+      )[0];
+      expect(select).toBeDefined();
+      return select!;
+    };
+    const getOptionValues = () =>
+      getCitySelect()
+        .findAll((el) => el.tagName === 'OPTION')
+        .map((opt) => ({
+          value: opt.getAttribute('value') ?? '',
+          label: opt.textContent.trim(),
+        }));
+
+    // 1. Default All Destinations preserved, duplicates/blanks eliminated, omitted past/empty cities excluded
+    expect(getOptionValues()).toEqual([
+      { value: '', label: 'All Destinations' },
+      { value: 'Kilifi', label: 'Kilifi' },
+      { value: 'Seattle', label: 'Seattle' },
+    ]);
+    expect(container.textContent).toContain('Distant Relatives Kilifi');
+    expect(container.textContent).toContain('Seattle Sound Night');
+
+    // 2. Selecting a destination filters the catalogue and updates URL
+    await act(async () => {
+      const select = getCitySelect() as any;
+      select.value = 'Seattle';
+      select.dispatchEvent(new MiniEvent('change', { bubbles: true }));
+    });
+    await flushMicrotasks();
+
+    expect(latestLocation).toBe('/events?city=Seattle');
+    expect(listSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        city: 'Seattle',
+        timeFilter: 'upcoming',
+      })
+    );
+    expect(container.textContent).toContain('Seattle Sound Night');
+    expect(container.textContent).not.toContain('Distant Relatives Kilifi');
+    // Other upcoming destinations remain selectable even while one destination is filtered
+    expect(getOptionValues().map((o) => o.value)).toEqual(['', 'Kilifi', 'Seattle']);
+
+    // 3. Selecting All Destinations restores all upcoming events and clears ?city
+    await act(async () => {
+      const select = getCitySelect() as any;
+      select.value = '';
+      select.dispatchEvent(new MiniEvent('change', { bubbles: true }));
+    });
+    await flushMicrotasks();
+
+    expect(latestLocation).toBe('/events');
+    expect(container.textContent).toContain('Distant Relatives Kilifi');
+    expect(container.textContent).toContain('Seattle Sound Night');
+
+    // 4. When event availability changes (e.g. Kilifi cancelled, Mombasa published) & cache invalidates,
+    // dropdown updates automatically
+    cityCatalogByMode.cities = ['Mombasa', 'Seattle'];
+    cityCatalogByMode.events = [
+      cityCatalogByMode.events[1],
+      makeCatalogueEvent({
+        id: 'evt-mombasa',
+        title: 'Mombasa Sunset Sessions',
+        slug: 'mombasa-sunset-sessions',
+        city: 'Mombasa',
+        category: 'MUSIC',
+        startAt: '2026-12-30T16:00:00.000Z',
+        endAt: '2026-12-30T23:00:00.000Z',
+      }),
+    ];
+
+    const callsBefore = citiesSpy.mock.calls.length;
+    await act(async () => {
+      invalidateEventAvailabilityQueries(queryClient);
+    });
+    await flushMicrotasks();
+
+    expect(citiesSpy.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(getOptionValues()).toEqual([
+      { value: '', label: 'All Destinations' },
+      { value: 'Mombasa', label: 'Mombasa' },
+      { value: 'Seattle', label: 'Seattle' },
+    ]);
+    expect(container.textContent).toContain('Mombasa Sunset Sessions');
+    expect(container.textContent).not.toContain('Distant Relatives Kilifi');
   });
 });

@@ -364,15 +364,16 @@ describe('Stage 3 Implementation 2: Centralized Route Guards', () => {
       'utf-8'
     );
 
-    it('verifies public routes are NOT wrapped with RequireAuth or RequireRole', () => {
+    it('verifies public routes are NOT wrapped with RequireAuth or RequireRole and preserves HomePage', () => {
       // Public routes: /, /login, /signin, /register, /forgot-password, /events, /events/:slug
-      expect(appSource).toMatch(/<Route\s+path="\/"\s+element=\{<HomePage \/>\}/);
+      expect(appSource).toMatch(/<Route\s+path="\/"\s+element=\{<DiscoverPage \/>\}/);
       expect(appSource).toMatch(/<Route\s+path="\/login"\s+element=\{<AuthPage \/>\}/);
       expect(appSource).toMatch(/<Route\s+path="\/signin"\s+element=\{<AuthPage \/>\}/);
       expect(appSource).toMatch(/<Route\s+path="\/register"\s+element=\{<AuthPage \/>\}/);
       expect(appSource).toMatch(/<Route\s+path="\/forgot-password"\s+element=\{<AuthPage \/>\}/);
       expect(appSource).toMatch(/<Route\s+path="\/events"\s+element=\{<DiscoverPage \/>\}/);
       expect(appSource).toMatch(/<Route\s+path="\/events\/:slug"\s+element=\{<EventDetailPage \/>\}/);
+      expect(fs.existsSync(path.resolve(__dirname, '../src/pages/HomePage.tsx'))).toBe(true);
     });
 
     it('verifies conditional/specialized routes remain outside generic guards', () => {

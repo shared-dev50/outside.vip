@@ -2,7 +2,6 @@ import React from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
-import { HomePage } from './pages/HomePage';
 import { DiscoverPage } from './pages/DiscoverPage';
 import { EventDetailPage } from './pages/EventDetailPage';
 import { OrdersPage } from './pages/OrdersPage';
@@ -62,7 +61,7 @@ export const App: React.FC = () => {
       <main className={`flex-1 ${isHome ? '-mt-16' : ''}`}>
         <Routes>
           {/* Public Catalogue & Authentication Routes */}
-          <Route path="/" element={<HomePage />} />
+          <Route path="/" element={<DiscoverPage />} />
           <Route path="/login" element={<AuthPage />} />
           <Route path="/signin" element={<AuthPage />} />
           <Route path="/register" element={<AuthPage />} />
