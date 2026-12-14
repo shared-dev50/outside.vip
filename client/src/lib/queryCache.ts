@@ -31,6 +31,7 @@ export function invalidateEventAvailabilityQueries(
   }
   queryClient.invalidateQueries({ queryKey: ['homepage-events'] });
   queryClient.invalidateQueries({ queryKey: ['events-discover'] });
+  queryClient.invalidateQueries({ queryKey: ['cities'] });
   queryClient.invalidateQueries({ queryKey: ['events'] });
   if (eventSlug) {
     queryClient.invalidateQueries({ queryKey: ['event', eventSlug] });

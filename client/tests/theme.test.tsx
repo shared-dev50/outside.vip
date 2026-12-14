@@ -760,8 +760,9 @@ describe('Application Theme System (Light / Dark / System)', () => {
 
     const mobileDrawer = miniDoc.getElementById('mobile-navigation-drawer');
     expect(mobileDrawer).not.toBeNull();
-    expect(mobileDrawer!.textContent).toContain('Home');
+    expect(mobileDrawer!.textContent).not.toContain('Home');
     expect(mobileDrawer!.textContent).toContain('Discover');
+    expect(mobileDrawer!.querySelector('a[href="/"]')?.textContent.trim()).toBe('Discover');
     expect(mobileDrawer!.textContent).toContain('Appearance');
     expect(mobileDrawer!.textContent).toContain('Sign out');
 

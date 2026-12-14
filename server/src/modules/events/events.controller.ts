@@ -23,6 +23,16 @@ import {
 } from './eventMetadata.service.js';
 import { sanitizePersistedHttpUrl } from '../../utils/safeUrl.js';
 
+function resolveReferenceNow(req: Request): Date {
+  if (process.env.NODE_ENV !== 'production' && req.headers['x-simulated-now']) {
+    const parsed = new Date(req.headers['x-simulated-now'] as string);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed;
+    }
+  }
+  return new Date();
+}
+
 function sanitizeOrganizerContactUrls<
   T extends {
     avatarUrl?: string | null;
@@ -245,10 +255,7 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
     }
 
     // Support simulated reference time in non-production environments for automated time testing
-    const now =
-      process.env.NODE_ENV !== 'production' && req.headers['x-simulated-now']
-        ? new Date(req.headers['x-simulated-now'] as string)
-        : new Date();
+    const now = resolveReferenceNow(req);
 
     if (timeFilter === 'today') {
       // Find events whose duration overlaps today according to their configured IANA timezone.
@@ -767,20 +774,35 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
   }
 }
 
-export async function getCities(_req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function getCities(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
+    const now = resolveReferenceNow(req);
     const cities = await prisma.event.findMany({
       where: {
         status: EventStatus.PUBLISHED,
         showOnExplore: true,
+        endAt: { gte: now },
       },
       select: { city: true },
       distinct: ['city'],
+      orderBy: { city: 'asc' },
     });
+
+    const uniqueCities: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of cities) {
+      const trimmed = typeof entry.city === 'string' ? entry.city.trim() : '';
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      uniqueCities.push(trimmed);
+    }
+    uniqueCities.sort((a, b) => a.localeCompare(b));
 
     res.json({
       success: true,
-      data: { cities: cities.map((c) => c.city) },
+      data: { cities: uniqueCities },
     });
   } catch (error) {
     next(error);

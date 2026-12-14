@@ -1289,6 +1289,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       queryClient.invalidateQueries({ queryKey: ['events'] });
       queryClient.invalidateQueries({ queryKey: ['homepage-events'] });
       queryClient.invalidateQueries({ queryKey: ['events-discover'] });
+      queryClient.invalidateQueries({ queryKey: ['cities'] });
       queryClient.invalidateQueries({ queryKey: ['event'] });
 
       showNotification(
@@ -1498,6 +1499,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       queryClient.invalidateQueries({ queryKey: ['events'] });
       queryClient.invalidateQueries({ queryKey: ['homepage-events'] });
       queryClient.invalidateQueries({ queryKey: ['events-discover'] });
+      queryClient.invalidateQueries({ queryKey: ['cities'] });
       queryClient.invalidateQueries({ queryKey: ['event'] });
       showNotification('success', 'Event reverted to draft status. Hidden from discovery.');
     },
@@ -1524,6 +1526,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       queryClient.invalidateQueries({ queryKey: ['events'] });
       queryClient.invalidateQueries({ queryKey: ['homepage-events'] });
       queryClient.invalidateQueries({ queryKey: ['events-discover'] });
+      queryClient.invalidateQueries({ queryKey: ['cities'] });
       queryClient.invalidateQueries({ queryKey: ['event'] });
       showNotification(
         'success',

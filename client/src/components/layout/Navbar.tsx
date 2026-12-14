@@ -56,7 +56,7 @@ const NavbarContent: React.FC<{
   const mobileToggleRef = useRef<HTMLButtonElement | null>(null);
 
   const isHome = location.pathname === '/';
-  const isDiscover = location.pathname.startsWith('/events');
+  const isDiscover = location.pathname === '/' || location.pathname.startsWith('/events');
   const isFinance = location.pathname.startsWith('/organizer/finance');
   const isOrganizerDashboard =
     location.pathname === '/organizer' ||
@@ -408,10 +408,7 @@ const NavbarContent: React.FC<{
             className="hidden sm:flex items-center gap-5 lg:gap-6 text-sm"
             aria-label="Primary navigation"
           >
-            <Link to="/" className={navLinkClass(isHome)}>
-              Home
-            </Link>
-            <Link to="/events" className={navLinkClass(isDiscover)}>
+            <Link to="/" className={navLinkClass(isDiscover)}>
               Discover
             </Link>
 
@@ -647,13 +644,6 @@ const NavbarContent: React.FC<{
           <div className="space-y-1 text-sm font-medium">
             <Link
               to="/"
-              onClick={() => setMobileMenuOpen(false)}
-              className={`block py-1.5 ${isHome ? 'text-stone-900 dark:text-[#F3F1EC] font-bold' : 'text-stone-600 dark:text-[#958F86]'}`}
-            >
-              Home
-            </Link>
-            <Link
-              to="/events"
               onClick={() => setMobileMenuOpen(false)}
               className={`block py-1.5 ${
                 isDiscover ? 'text-stone-900 dark:text-[#F3F1EC] font-bold' : 'text-stone-600 dark:text-[#958F86]'
