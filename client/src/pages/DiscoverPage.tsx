@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../lib/api';
@@ -45,8 +45,21 @@ export const DiscoverPage: React.FC = () => {
   const [currentPage, setCurrentPage] = useState<number>(initialPage);
 
   const CARDS_PER_PAGE = 12;
+  const lastSyncedQueryRef = useRef<string>(searchParams.toString());
 
   useEffect(() => {
+    const currentUrlQuery = searchParams.toString();
+    if (currentUrlQuery !== lastSyncedQueryRef.current) {
+      lastSyncedQueryRef.current = currentUrlQuery;
+      setSearchTerm(searchParams.get('search') || '');
+      setSelectedCategory((searchParams.get('category') as EventCategory) || undefined);
+      setSelectedCity(searchParams.get('city') || '');
+      setTimeFilter(searchParams.get('time') || 'upcoming');
+      setSortBy(searchParams.get('sort') || 'date_asc');
+      setCurrentPage(Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1));
+      return;
+    }
+
     const params = new URLSearchParams();
     if (searchTerm.trim()) params.set('search', searchTerm.trim());
     if (selectedCategory) params.set('category', selectedCategory);
@@ -54,8 +67,13 @@ export const DiscoverPage: React.FC = () => {
     if (timeFilter && timeFilter !== 'upcoming') params.set('time', timeFilter);
     if (sortBy && sortBy !== 'date_asc') params.set('sort', sortBy);
     if (currentPage > 1) params.set('page', currentPage.toString());
-    setSearchParams(params, { replace: true });
-  }, [searchTerm, selectedCategory, selectedCity, timeFilter, sortBy, currentPage, setSearchParams]);
+
+    const nextQuery = params.toString();
+    if (nextQuery !== currentUrlQuery) {
+      lastSyncedQueryRef.current = nextQuery;
+      setSearchParams(params, { replace: true });
+    }
+  }, [searchParams, searchTerm, selectedCategory, selectedCity, timeFilter, sortBy, currentPage, setSearchParams]);
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['events-discover', searchTerm, selectedCategory, selectedCity, timeFilter, sortBy, currentPage],
@@ -141,13 +159,13 @@ export const DiscoverPage: React.FC = () => {
     setCurrentPage(1);
     if (tab.type === 'all') {
       setSelectedCategory(undefined);
-      setTimeFilter('all');
+      setTimeFilter('upcoming');
     } else if (tab.type === 'time') {
       setSelectedCategory(undefined);
-      setTimeFilter(tab.timeValue || 'all');
+      setTimeFilter(tab.timeValue || 'upcoming');
     } else if (tab.type === 'category') {
       setSelectedCategory(tab.categoryValue);
-      setTimeFilter('all');
+      setTimeFilter('upcoming');
     }
   };
 
