@@ -156,17 +156,12 @@ Outside.vip uses Stripe Checkout for test payments. No real money should be char
 ### 1. Start the webhook listener
 
 Make sure the Stripe CLI is authenticated to the **Outside.vip sandbox**, then run:
-
 ```
 stripe listen \
-  --events checkout.session.completed,checkout.session.expired,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,payment_intent.succeeded,payment_intent.payment_failed,charge.updated,charge.refunded,refund.created,refund.failed,refund.updated \
-  --forward-to localhost:4000/api/webhooks/stripe
+  --events balance.available,charge.dispute.closed,charge.dispute.created,charge.dispute.updated,charge.refunded,charge.updated,payment_intent.canceled,payment_intent.payment_failed,payment_intent.processing,payment_intent.succeeded,refund.created,refund.failed,refund.updated,transfer.created,transfer.reversed,transfer.updated,account.updated,capability.updated,payout.canceled,payout.created,payout.failed,payout.paid,payout.updated \
+  --forward-to localhost:4000/api/webhooks/stripe \
+  --forward-connect-to localhost:4000/api/webhooks/stripe/connect
 ```
-```
-stripe listen \
-  --events account.updated,capability.updated,payout.canceled,payout.created,payout.failed,payout.paid,payout.updated \
-  --forward-to localhost:4000/api/webhooks/stripe/connect
-  ```
 
 Keep this terminal running. The CLI will print a webhook signing secret beginning with `whsec_`.
 

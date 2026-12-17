@@ -1,6 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Elements, CardElement, useStripe, useElements } from '@stripe/react-stripe-js';
+import {
+  Elements,
+  ExpressCheckoutElement,
+  PaymentElement,
+  useStripe,
+  useElements,
+} from '@stripe/react-stripe-js';
+import type {
+  StripeElementsOptions,
+  StripeExpressCheckoutElementClickEvent,
+  StripeExpressCheckoutElementConfirmEvent,
+  StripeExpressCheckoutElementOptions,
+  StripeExpressCheckoutElementReadyEvent,
+  StripePaymentElementOptions,
+} from '@stripe/stripe-js';
 import { X, ShieldCheck, Clock, AlertCircle, Lock, CheckCircle2 } from 'lucide-react';
 import { Event, TicketTier, CheckoutSessionResult } from '../../types';
 import { getStripePromise } from '../../lib/stripe';
@@ -73,6 +87,13 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [processingNotice, setProcessingNotice] = useState<string | null>(null);
   const [isReady, setIsReady] = useState(false);
+  const [expressAvailability, setExpressAvailability] = useState<
+    'loading' | 'available' | 'unavailable'
+  >('loading');
+  const [availableWallets, setAvailableWallets] = useState<{
+    applePay: boolean;
+    googlePay: boolean;
+  }>({ applePay: false, googlePay: false });
   const [secondsRemaining, setSecondsRemaining] = useState<number>(() => {
     const diff = Math.floor((new Date(paymentSession.expiresAt).getTime() - Date.now()) / 1000);
     return Math.max(0, diff);
@@ -82,6 +103,8 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
   const activeOrderNumberRef = useRef(paymentSession.orderNumber);
   const attemptTokenRef = useRef(0);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const submissionInFlightRef = useRef(false);
+  const walletSheetOpenRef = useRef(false);
 
   const clearPollTimer = () => {
     if (pollTimerRef.current !== null) {
@@ -95,6 +118,8 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
     return () => {
       isMountedRef.current = false;
       attemptTokenRef.current += 1;
+      submissionInFlightRef.current = false;
+      walletSheetOpenRef.current = false;
       clearPollTimer();
     };
   }, []);
@@ -102,6 +127,8 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
   useEffect(() => {
     activeOrderNumberRef.current = paymentSession.orderNumber;
     attemptTokenRef.current += 1;
+    submissionInFlightRef.current = false;
+    walletSheetOpenRef.current = false;
     clearPollTimer();
     setPaymentStep('idle');
     setErrorMessage(null);
@@ -159,54 +186,99 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
 
   const isExpired = secondsRemaining <= 0;
 
+  const isHoldExpiredNow = () =>
+    secondsRemaining <= 0 || new Date(paymentSession.expiresAt).getTime() <= Date.now();
+
   const formatCountdown = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
   };
 
-  const handlePayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!stripe || !elements || isFormLocked) {
-      return;
-    }
-
-    const cardElement = elements.getElement(CardElement);
-    if (!cardElement) {
-      setErrorMessage('Card entry component could not be loaded. Please refresh the page.');
-      return;
-    }
-
-    const currentName = name.trim() || attendeeName;
-    const currentEmail = email.trim() || attendeeEmail;
+  const validateAttendeeDetails = ():
+    | { ok: true; name: string; email: string; phone: string }
+    | { ok: false; message: string } => {
+    const currentName = name.trim() || attendeeName.trim();
+    const currentEmail = email.trim() || attendeeEmail.trim();
     const currentPhone = phone.trim();
 
     if (!currentName) {
-      setErrorMessage('Please provide attendee full name.');
-      return;
+      return { ok: false, message: 'Please provide attendee full name.' };
     }
 
     if (!currentEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(currentEmail)) {
-      setErrorMessage('Please provide a valid attendee email address.');
-      return;
+      return { ok: false, message: 'Please provide a valid attendee email address.' };
     }
 
     const phoneCheck = validateAndNormalizePhone(currentPhone);
     if (!currentPhone || !phoneCheck.isValid) {
-      setErrorMessage(
-        phoneCheck.error || 'Please provide a valid phone number (e.g. +1 555-123-4567 or +254 712 345678).'
-      );
+      return {
+        ok: false,
+        message:
+          phoneCheck.error ||
+          'Please provide a valid phone number (e.g. +1 555-123-4567 or +254 712 345678).',
+      };
+    }
+
+    return {
+      ok: true,
+      name: currentName,
+      email: currentEmail,
+      phone: phoneCheck.normalized || currentPhone,
+    };
+  };
+
+  const confirmCheckoutPayment = async (options: {
+    source: 'card' | 'express';
+    onWalletPaymentFailed?: StripeExpressCheckoutElementConfirmEvent['paymentFailed'];
+  }) => {
+    const expiredNow = isHoldExpiredNow();
+    if (!stripe || !elements || isFormLocked || expiredNow || submissionInFlightRef.current) {
+      if (expiredNow) {
+        const expiredMsg =
+          'Your ticket reservation hold has expired. Please close this dialog and select tickets again.';
+        setErrorMessage(expiredMsg);
+        options.onWalletPaymentFailed?.({ reason: 'fail', message: expiredMsg });
+      } else {
+        options.onWalletPaymentFailed?.({
+          reason: 'fail',
+          message: 'A payment submission is already in progress.',
+        });
+      }
+      return;
+    }
+
+    const validation = validateAttendeeDetails();
+    if (!validation.ok) {
+      setErrorMessage(validation.message);
+      options.onWalletPaymentFailed?.({
+        reason: 'invalid_payment_data',
+        message: validation.message,
+      });
       return;
     }
 
     if (!paymentSession.clientSecret) {
-      setErrorMessage('Payment session is missing a Stripe client secret. Please refresh and try again.');
+      const missingSecretMsg =
+        'Payment session is missing a Stripe client secret. Please refresh and try again.';
+      setErrorMessage(missingSecretMsg);
+      options.onWalletPaymentFailed?.({ reason: 'fail', message: missingSecretMsg });
       return;
     }
 
+    // Synchronous submission lock shared across Express Checkout and Payment Element.
+    submissionInFlightRef.current = true;
+
     const sessionOrderNumber = paymentSession.orderNumber;
     const sessionAccessToken = paymentSession.orderAccessToken;
+    const orderStatusUrl = `/orders/${sessionOrderNumber}?token=${encodeURIComponent(
+      sessionAccessToken
+    )}`;
+    const absoluteReturnUrl =
+      typeof window !== 'undefined' && window.location?.origin
+        ? `${window.location.origin}${orderStatusUrl}`
+        : orderStatusUrl;
+
     const runToken = ++attemptTokenRef.current;
     const isStaleAttempt = () =>
       !isMountedRef.current ||
@@ -215,33 +287,40 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
 
     setPaymentStep('processing');
     setErrorMessage(null);
+    setCardError(null);
     setProcessingNotice(null);
 
     try {
-      const result = await stripe.confirmCardPayment(paymentSession.clientSecret, {
-        payment_method: {
-          card: cardElement,
-          billing_details: {
-            name: currentName,
-            email: currentEmail,
-            phone: phoneCheck.normalized || currentPhone,
+      const result = await stripe.confirmPayment({
+        elements,
+        clientSecret: paymentSession.clientSecret,
+        confirmParams: {
+          return_url: absoluteReturnUrl,
+          payment_method_data: {
+            billing_details: {
+              name: validation.name,
+              email: validation.email,
+              phone: validation.phone,
+            },
           },
         },
+        redirect: 'if_required',
       });
 
       if (isStaleAttempt()) return;
 
       if (result.error) {
-        setErrorMessage(
-          result.error.message || 'Payment attempt was declined. Please verify your card details and try again.'
-        );
+        const declineMessage =
+          result.error.message ||
+          (options.source === 'express'
+            ? 'Wallet payment could not be completed. Please try again or pay with a card.'
+            : 'Payment attempt was declined. Please verify your card details and try again.');
+        options.onWalletPaymentFailed?.({ reason: 'fail', message: declineMessage });
+        setErrorMessage(declineMessage);
+        submissionInFlightRef.current = false;
         setPaymentStep('idle');
         return;
       }
-
-      const orderStatusUrl = `/orders/${sessionOrderNumber}?token=${encodeURIComponent(
-        sessionAccessToken
-      )}`;
 
       if (
         result.paymentIntent?.status === 'succeeded' ||
@@ -282,6 +361,7 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
               resolvedOrderStatus === 'EXPIRED' ||
               resolvedOrderStatus === 'FAILED'
             ) {
+              submissionInFlightRef.current = false;
               setPaymentStep('idle');
               setProcessingNotice(null);
               setErrorMessage(
@@ -312,20 +392,179 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
           'Your payment is still pending confirmation with our server. Do not resubmit payment — view your order page for live status or close this dialog.'
         );
       } else if (result.paymentIntent?.status === 'canceled') {
-        setErrorMessage(
-          'This payment session was canceled. Please close this dialog and start a new checkout to try again.'
-        );
+        const canceledMsg =
+          'This payment session was canceled. Please close this dialog and start a new checkout to try again.';
+        options.onWalletPaymentFailed?.({ reason: 'fail', message: canceledMsg });
+        setErrorMessage(canceledMsg);
+        submissionInFlightRef.current = false;
+        setPaymentStep('idle');
+      } else if (
+        result.paymentIntent?.status === 'requires_action' ||
+        result.paymentIntent?.status === 'requires_payment_method'
+      ) {
+        const retryMsg =
+          result.paymentIntent.status === 'requires_action'
+            ? 'Additional payment authentication was not completed. Please try again.'
+            : 'Payment method could not be confirmed. Please try again or use another payment method.';
+        options.onWalletPaymentFailed?.({ reason: 'fail', message: retryMsg });
+        setErrorMessage(retryMsg);
+        submissionInFlightRef.current = false;
         setPaymentStep('idle');
       } else {
-        setErrorMessage('Unexpected payment response. Please check your order status or try again.');
+        const unexpectedMsg =
+          'Unexpected payment response. Please check your order status or try again.';
+        options.onWalletPaymentFailed?.({ reason: 'fail', message: unexpectedMsg });
+        setErrorMessage(unexpectedMsg);
+        submissionInFlightRef.current = false;
         setPaymentStep('idle');
       }
     } catch (err: any) {
       if (isStaleAttempt()) return;
-      setErrorMessage(err.message || 'An unexpected error occurred while processing your card payment.');
+      const fallbackMsg =
+        err?.message ||
+        (options.source === 'express'
+          ? 'An unexpected error occurred while processing your wallet payment.'
+          : 'An unexpected error occurred while processing your payment.');
+      options.onWalletPaymentFailed?.({ reason: 'fail', message: fallbackMsg });
+      setErrorMessage(fallbackMsg);
+      submissionInFlightRef.current = false;
       setPaymentStep('idle');
     }
   };
+
+  const handlePayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (walletSheetOpenRef.current) {
+      return;
+    }
+    await confirmCheckoutPayment({ source: 'card' });
+  };
+
+  const handleExpressReady = (event: StripeExpressCheckoutElementReadyEvent) => {
+    const hasApplePay = Boolean(event.availablePaymentMethods?.applePay);
+    const hasGooglePay = Boolean(event.availablePaymentMethods?.googlePay);
+    setAvailableWallets({ applePay: hasApplePay, googlePay: hasGooglePay });
+    setExpressAvailability(hasApplePay || hasGooglePay ? 'available' : 'unavailable');
+  };
+
+  const handleExpressClick = (event: StripeExpressCheckoutElementClickEvent) => {
+    const expiredNow = isHoldExpiredNow();
+    if (
+      !stripe ||
+      !elements ||
+      isFormLocked ||
+      expiredNow ||
+      submissionInFlightRef.current ||
+      walletSheetOpenRef.current
+    ) {
+      if (expiredNow) {
+        setErrorMessage(
+          'Your ticket reservation hold has expired. Please close this dialog and select tickets again.'
+        );
+      }
+      event.reject();
+      return;
+    }
+
+    const validation = validateAttendeeDetails();
+    if (!validation.ok) {
+      setErrorMessage(validation.message);
+      event.reject();
+      return;
+    }
+
+    setErrorMessage(null);
+    setCardError(null);
+    walletSheetOpenRef.current = true;
+    event.resolve();
+  };
+
+  const handleExpressCancel = () => {
+    walletSheetOpenRef.current = false;
+    if (
+      !submissionInFlightRef.current &&
+      paymentStep !== 'pending_timeout' &&
+      paymentStep !== 'success'
+    ) {
+      setPaymentStep('idle');
+    }
+  };
+
+  const handleExpressConfirm = async (event: StripeExpressCheckoutElementConfirmEvent) => {
+    walletSheetOpenRef.current = false;
+    await confirmCheckoutPayment({
+      source: 'express',
+      onWalletPaymentFailed: event.paymentFailed,
+    });
+  };
+
+  const expressCheckoutOptions = useMemo<StripeExpressCheckoutElementOptions>(
+    () => ({
+      paymentMethods: {
+        applePay: 'auto',
+        googlePay: 'auto',
+        link: 'never',
+        amazonPay: 'never',
+        paypal: 'never',
+        klarna: 'never',
+      },
+      emailRequired: false,
+      phoneNumberRequired: false,
+      billingAddressRequired: false,
+      shippingAddressRequired: false,
+      buttonHeight: 44,
+      buttonTheme: {
+        applePay: isDarkTheme ? 'white' : 'black',
+        googlePay: isDarkTheme ? 'white' : 'black',
+      },
+      buttonType: {
+        applePay: 'buy',
+        googlePay: 'buy',
+      },
+      layout: {
+        maxColumns: 2,
+        maxRows: 1,
+        overflow: 'never',
+      },
+    }),
+    [isDarkTheme]
+  );
+
+  const paymentElementOptions = useMemo<StripePaymentElementOptions>(
+    () => ({
+      layout: 'tabs',
+      readOnly: isFormLocked,
+      wallets: {
+        applePay: 'never',
+        googlePay: 'never',
+        link: 'never',
+      },
+      defaultValues: {
+        billingDetails: {
+          name: attendeeName,
+          email: attendeeEmail,
+          phone: attendeePhone || '',
+        },
+      },
+      fields: {
+        billingDetails: {
+          name: 'never',
+          email: 'never',
+          phone: 'never',
+          address: 'auto',
+        },
+      },
+    }),
+    [isFormLocked, attendeeName, attendeeEmail, attendeePhone]
+  );
+
+  const hasExpressWallet =
+    expressAvailability === 'available' &&
+    (availableWallets.applePay || availableWallets.googlePay);
+  const expressWalletLabels = [
+    availableWallets.applePay ? 'Apple Pay' : null,
+    availableWallets.googlePay ? 'Google Pay' : null,
+  ].filter(Boolean);
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -522,12 +761,58 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
           </div>
 
           <div
+            data-testid="express-checkout-section"
+            aria-hidden={!hasExpressWallet}
+            className={
+              hasExpressWallet
+                ? `bg-white border border-gray-200 rounded-xl p-4 space-y-3 shadow-xs ${
+                    isFormLocked ? 'opacity-50 pointer-events-none' : ''
+                  }`
+                : 'hidden'
+            }
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] uppercase tracking-wider font-semibold text-gray-500">
+                Express Checkout
+              </span>
+              {expressWalletLabels.length > 0 && (
+                <span className="text-[11px] text-gray-400 font-medium">
+                  {expressWalletLabels.join(' · ')}
+                </span>
+              )}
+            </div>
+
+            <div id="express-checkout-container" className="min-h-[44px]">
+              {paymentSession.clientSecret && (
+                <ExpressCheckoutElement
+                  options={expressCheckoutOptions}
+                  onReady={handleExpressReady}
+                  onClick={handleExpressClick}
+                  onConfirm={handleExpressConfirm}
+                  onCancel={handleExpressCancel}
+                  onLoadError={() => setExpressAvailability('unavailable')}
+                />
+              )}
+            </div>
+          </div>
+
+          {hasExpressWallet && (
+            <div className="flex items-center gap-3 px-1" data-testid="express-checkout-divider">
+              <div className="h-px flex-1 bg-gray-200 dark:bg-[#2A2F3D]" />
+              <span className="text-[10px] font-mono uppercase tracking-wider text-gray-400">
+                Or pay with card
+              </span>
+              <div className="h-px flex-1 bg-gray-200 dark:bg-[#2A2F3D]" />
+            </div>
+          )}
+
+          <div
             className={`bg-white border border-gray-200 rounded-xl p-4 space-y-2.5 shadow-xs ${
               isExpired || paymentStep === 'pending_timeout' ? 'opacity-50 pointer-events-none' : ''
             }`}
           >
             <div className="flex items-center justify-between">
-              <label htmlFor="card-element-container" className="text-[11px] uppercase tracking-wider font-semibold text-gray-500 block">
+              <label htmlFor="payment-element-container" className="text-[11px] uppercase tracking-wider font-semibold text-gray-500 block">
                 Card Details
               </label>
               <div className="flex items-center gap-1.5 text-[11px] text-gray-400 font-medium">
@@ -537,7 +822,7 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
             </div>
 
             <div
-              id="card-element-container"
+              id="payment-element-container"
               className={`p-3.5 rounded-lg border bg-white transition-all min-h-[46px] relative ${
                 cardError
                   ? 'border-rose-400 ring-1 ring-rose-400'
@@ -552,35 +837,21 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
               )}
 
               <div className={`transition-opacity duration-150 ${isReady ? 'opacity-100' : 'opacity-0'}`}>
-                <CardElement
-                  onChange={(e) => {
-                    if (e.error) {
-                      setCardError(e.error.message);
-                    } else {
-                      setCardError(null);
-                    }
-                  }}
-                  onReady={() => setIsReady(true)}
-                  options={{
-                    disabled: isFormLocked,
-                    style: {
-                      base: {
-                        fontSize: '13px',
-                        color: isDarkTheme ? '#F3F1EC' : '#111827',
-                        fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
-                        '::placeholder': {
-                          color: isDarkTheme ? '#6F7687' : '#9ca3af',
-                        },
-                        iconColor: isDarkTheme ? '#D1D5DB' : '#374151',
-                      },
-                      invalid: {
-                        color: isDarkTheme ? '#FDA4AF' : '#e11d48',
-                        iconColor: isDarkTheme ? '#FDA4AF' : '#e11d48',
-                      },
-                    },
-                    hidePostalCode: false,
-                  }}
-                />
+                {paymentSession.clientSecret && (
+                  <PaymentElement
+                    options={paymentElementOptions}
+                    onChange={(e) => {
+                      if (!e.empty && cardError) {
+                        setCardError(null);
+                      }
+                    }}
+                    onReady={() => setIsReady(true)}
+                    onLoadError={() => {
+                      setIsReady(true);
+                      setCardError('Unable to load payment form. Please refresh and try again.');
+                    }}
+                  />
+                )}
               </div>
             </div>
 
@@ -683,7 +954,7 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
 
       <div className="px-5 sm:px-6 py-2.5 sm:py-3 border-t border-gray-100 bg-white flex items-center justify-center gap-1.5 text-[11px] text-gray-400 shrink-0">
         <ShieldCheck className="w-3.5 h-3.5 text-gray-400 shrink-0" />
-        <span>End-to-end 256-bit encrypted card checkout via Stripe</span>
+        <span>End-to-end 256-bit encrypted checkout via Stripe</span>
       </div>
     </div>
   );
@@ -818,6 +1089,57 @@ export const CheckoutDialog: React.FC<CheckoutDialogProps> = ({
   onSessionExpired,
 }) => {
   const [isBusy, setIsBusy] = useState(false);
+  const themeContext = useOptionalTheme();
+  const isDarkTheme = themeContext?.resolvedTheme === 'dark';
+
+  const isFreeSession = Boolean(
+    paymentSession &&
+      (paymentSession.isFreeOrder === true ||
+        paymentSession.paymentProvider === 'FREE' ||
+        (paymentSession.totalInCents === 0 && !paymentSession.clientSecret))
+  );
+
+  const stripePromise = useMemo(
+    () =>
+      isOpen && paymentSession && !isFreeSession
+        ? getStripePromise(paymentSession.publishableKey)
+        : null,
+    [isOpen, paymentSession?.publishableKey, isFreeSession]
+  );
+
+  const elementsOptions = useMemo<StripeElementsOptions | undefined>(() => {
+    if (!paymentSession?.clientSecret) {
+      return undefined;
+    }
+    return {
+      clientSecret: paymentSession.clientSecret,
+      appearance: {
+        theme: isDarkTheme ? 'night' : 'stripe',
+        variables: {
+          fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
+          fontSizeBase: '13px',
+          borderRadius: '8px',
+          colorPrimary: isDarkTheme ? '#F3F1EC' : '#111827',
+          colorBackground: isDarkTheme ? '#12141A' : '#FFFFFF',
+          colorText: isDarkTheme ? '#F3F1EC' : '#111827',
+          colorTextSecondary: isDarkTheme ? '#9B958C' : '#6B7280',
+          colorTextPlaceholder: isDarkTheme ? '#6F7687' : '#9CA3AF',
+          colorDanger: isDarkTheme ? '#FDA4AF' : '#E11D48',
+          colorIcon: isDarkTheme ? '#D1D5DB' : '#374151',
+        },
+        rules: {
+          '.Input': {
+            border: isDarkTheme ? '1px solid #3A4154' : '1px solid #E5E7EB',
+            boxShadow: 'none',
+          },
+          '.Input:focus': {
+            border: isDarkTheme ? '1px solid #7C8499' : '1px solid #111827',
+            boxShadow: isDarkTheme ? '0 0 0 1px #7C8499' : '0 0 0 1px #111827',
+          },
+        },
+      },
+    };
+  }, [paymentSession?.clientSecret, isDarkTheme]);
 
   // Prevent background scrolling while modal is open
   useEffect(() => {
@@ -845,11 +1167,6 @@ export const CheckoutDialog: React.FC<CheckoutDialogProps> = ({
   if (!isOpen || !paymentSession) {
     return null;
   }
-
-  const isFreeSession =
-    paymentSession.isFreeOrder === true ||
-    paymentSession.paymentProvider === 'FREE' ||
-    (paymentSession.totalInCents === 0 && !paymentSession.clientSecret);
 
   return (
     <div
@@ -884,7 +1201,11 @@ export const CheckoutDialog: React.FC<CheckoutDialogProps> = ({
             onBusyChange={setIsBusy}
           />
         ) : (
-          <Elements stripe={getStripePromise(paymentSession.publishableKey)}>
+          <Elements
+            key={paymentSession.clientSecret || paymentSession.orderNumber}
+            stripe={stripePromise}
+            options={elementsOptions}
+          >
             <PaymentContent
               onClose={onClose}
               event={event}
