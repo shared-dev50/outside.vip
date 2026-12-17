@@ -23,7 +23,7 @@ import { api } from '../src/lib/api';
 import { CheckoutSessionResult, Event, TicketTier } from '../src/types';
 
 const stripeMockState = vi.hoisted(() => ({
-  confirmCardPayment: vi.fn(),
+  confirmPayment: vi.fn(),
   getStripePromise: vi.fn(() => Promise.resolve(null)),
 }));
 
@@ -31,19 +31,27 @@ vi.mock('@stripe/react-stripe-js', () => ({
   Elements: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="stripe-elements">{children}</div>
   ),
-  CardElement: ({ onReady }: { onReady?: () => void }) => {
+  ExpressCheckoutElement: ({ onReady }: { onReady?: (event: any) => void }) => {
+    const onReadyRef = React.useRef(onReady);
+    onReadyRef.current = onReady;
+    React.useEffect(() => {
+      onReadyRef.current?.({ elementType: 'expressCheckout', availablePaymentMethods: undefined });
+    }, []);
+    return <div data-testid="stripe-express-checkout-element">ExpressCheckoutElement</div>;
+  },
+  PaymentElement: ({ onReady }: { onReady?: () => void }) => {
     const onReadyRef = React.useRef(onReady);
     onReadyRef.current = onReady;
     React.useEffect(() => {
       onReadyRef.current?.();
     }, []);
-    return <div data-testid="stripe-card-element">CardElement</div>;
+    return <div data-testid="stripe-payment-element">PaymentElement</div>;
   },
   useStripe: () => ({
-    confirmCardPayment: stripeMockState.confirmCardPayment,
+    confirmPayment: stripeMockState.confirmPayment,
   }),
   useElements: () => ({
-    getElement: () => ({ mockCard: true }),
+    getElement: () => ({ mockPaymentElement: true }),
   }),
 }));
 
@@ -336,7 +344,7 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-    stripeMockState.confirmCardPayment.mockReset();
+    stripeMockState.confirmPayment.mockReset();
 
     doc = new MiniDocument();
     const fakeWindow: any = {
@@ -560,7 +568,7 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
     it('keeps form locked without re-enabling Pay button when processing PaymentIntent remains PENDING after 6 polls', async () => {
       vi.useFakeTimers();
       try {
-        stripeMockState.confirmCardPayment.mockResolvedValueOnce({
+        stripeMockState.confirmPayment.mockResolvedValueOnce({
           paymentIntent: { id: 'pi_p002_proc', status: 'processing' },
         });
         vi.spyOn(api.orders, 'getByOrderNumber').mockResolvedValue({
@@ -626,11 +634,11 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
         const inputs = container.findAll((el) => el.tagName === 'INPUT');
         expect(inputs.every((i) => i.disabled)).toBe(true);
 
-        // Attempting to submit form again must never call confirmCardPayment again
+        // Attempting to submit form again must never call confirmPayment again
         await act(async () => {
           triggerFormSubmit(dialogForm);
         });
-        expect(stripeMockState.confirmCardPayment).toHaveBeenCalledTimes(1);
+        expect(stripeMockState.confirmPayment).toHaveBeenCalledTimes(1);
       } finally {
         vi.useRealTimers();
       }
@@ -639,7 +647,7 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
     it('never displays Payment successful on Stripe status=succeeded until persisted order reaches COMPLETED', async () => {
       vi.useFakeTimers();
       try {
-        stripeMockState.confirmCardPayment.mockResolvedValueOnce({
+        stripeMockState.confirmPayment.mockResolvedValueOnce({
           paymentIntent: { id: 'pi_p002_succ', status: 'succeeded' },
         });
         const getOrderSpy = vi
@@ -717,7 +725,7 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
     it('keeps form locked in awaiting-confirmation if succeeded PI remains PENDING across all 6 polls, and resets when paymentSession.orderNumber changes', async () => {
       vi.useFakeTimers();
       try {
-        stripeMockState.confirmCardPayment.mockResolvedValueOnce({
+        stripeMockState.confirmPayment.mockResolvedValueOnce({
           paymentIntent: { id: 'pi_p002_pend', status: 'succeeded' },
         });
         vi.spyOn(api.orders, 'getByOrderNumber').mockResolvedValue({

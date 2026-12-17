@@ -8,8 +8,9 @@ import { Event, TicketTier, CheckoutSessionResult } from '../src/types';
 
 const stripeMockState = vi.hoisted(() => ({
   elementsMountCount: 0,
-  cardElementMountCount: 0,
-  confirmCardPayment: vi.fn(),
+  paymentElementMountCount: 0,
+  expressElementMountCount: 0,
+  confirmPayment: vi.fn(),
   getStripePromise: vi.fn(() => Promise.resolve(null)),
 }));
 
@@ -18,20 +19,29 @@ vi.mock('@stripe/react-stripe-js', () => ({
     stripeMockState.elementsMountCount += 1;
     return <div data-testid="stripe-elements">{children}</div>;
   },
-  CardElement: ({ onReady }: { onReady?: () => void }) => {
+  ExpressCheckoutElement: ({ onReady }: { onReady?: (event: any) => void }) => {
     const onReadyRef = React.useRef(onReady);
     onReadyRef.current = onReady;
     React.useEffect(() => {
-      stripeMockState.cardElementMountCount += 1;
+      stripeMockState.expressElementMountCount += 1;
+      onReadyRef.current?.({ elementType: 'expressCheckout', availablePaymentMethods: undefined });
+    }, []);
+    return <div data-testid="stripe-express-checkout-element">ExpressCheckoutElement</div>;
+  },
+  PaymentElement: ({ onReady }: { onReady?: () => void }) => {
+    const onReadyRef = React.useRef(onReady);
+    onReadyRef.current = onReady;
+    React.useEffect(() => {
+      stripeMockState.paymentElementMountCount += 1;
       onReadyRef.current?.();
     }, []);
-    return <div data-testid="stripe-card-element">CardElement</div>;
+    return <div data-testid="stripe-payment-element">PaymentElement</div>;
   },
   useStripe: () => ({
-    confirmCardPayment: stripeMockState.confirmCardPayment,
+    confirmPayment: stripeMockState.confirmPayment,
   }),
   useElements: () => ({
-    getElement: () => ({ mockCard: true }),
+    getElement: () => ({ mockPaymentElement: true }),
   }),
 }));
 
@@ -486,8 +496,9 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
       },
     });
     stripeMockState.elementsMountCount = 0;
-    stripeMockState.cardElementMountCount = 0;
-    stripeMockState.confirmCardPayment.mockReset();
+    stripeMockState.paymentElementMountCount = 0;
+    stripeMockState.expressElementMountCount = 0;
+    stripeMockState.confirmPayment.mockReset();
     stripeMockState.getStripePromise.mockClear();
   });
 
@@ -583,8 +594,9 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
     expect(createSessionSpy).toHaveBeenCalledTimes(1);
     expect(createSessionSpy.mock.calls[0][0].idempotencyKey).toMatch(/^chk_/);
     expect(stripeMockState.elementsMountCount).toBe(0);
-    expect(stripeMockState.cardElementMountCount).toBe(0);
-    expect(stripeMockState.confirmCardPayment).not.toHaveBeenCalled();
+    expect(stripeMockState.paymentElementMountCount).toBe(0);
+    expect(stripeMockState.expressElementMountCount).toBe(0);
+    expect(stripeMockState.confirmPayment).not.toHaveBeenCalled();
     expect(currentLocation).toBe('/orders/OUT-2026-44111?token=oat_free_token_xyz');
   });
 
@@ -638,7 +650,8 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
     await flushMicrotasks();
 
     expect(stripeMockState.elementsMountCount).toBe(0);
-    expect(stripeMockState.cardElementMountCount).toBe(0);
+    expect(stripeMockState.paymentElementMountCount).toBe(0);
+    expect(stripeMockState.expressElementMountCount).toBe(0);
     expect(stripeMockState.getStripePromise).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Free Registration Confirmed');
 
@@ -652,11 +665,11 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
     });
     await flushMicrotasks();
 
-    expect(stripeMockState.confirmCardPayment).not.toHaveBeenCalled();
+    expect(stripeMockState.confirmPayment).not.toHaveBeenCalled();
     expect(currentLocation).toBe('/orders/OUT-2026-44222?token=oat_dialog_free');
   });
 
-  it('4: paid checkout continues through the existing Stripe Elements + CardElement + confirmCardPayment flow', async () => {
+  it('4: paid checkout continues through Stripe Elements + PaymentElement + confirmPayment flow', async () => {
     const paidEvent = makeEvent([paidTier]);
     vi.spyOn(api.events, 'bySlug').mockResolvedValueOnce({ event: paidEvent });
     const createSessionSpy = vi.spyOn(api.checkout, 'createSession').mockResolvedValueOnce({
@@ -671,7 +684,7 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
       currency: 'USD',
       expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
     });
-    stripeMockState.confirmCardPayment.mockResolvedValueOnce({
+    stripeMockState.confirmPayment.mockResolvedValueOnce({
       paymentIntent: { id: 'pi_test_paid', status: 'succeeded' },
     });
     vi.spyOn(api.orders, 'getByOrderNumber').mockResolvedValueOnce({
@@ -722,10 +735,10 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
 
     expect(createSessionSpy).toHaveBeenCalledTimes(1);
     expect(stripeMockState.elementsMountCount).toBeGreaterThanOrEqual(1);
-    expect(stripeMockState.cardElementMountCount).toBe(1);
+    expect(stripeMockState.paymentElementMountCount).toBe(1);
 
     const dialogForm = container.findAll(
-      (el) => el.tagName === 'FORM' && el.findAll((c) => c.id === 'card-element-container').length > 0
+      (el) => el.tagName === 'FORM' && el.findAll((c) => c.id === 'payment-element-container').length > 0
     )[0];
     expect(dialogForm).toBeDefined();
 
@@ -734,8 +747,14 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
     });
     await flushMicrotasks(10);
 
-    expect(stripeMockState.confirmCardPayment).toHaveBeenCalledTimes(1);
-    expect(stripeMockState.confirmCardPayment.mock.calls[0][0]).toBe('pi_test_paid_secret_999');
+    expect(stripeMockState.confirmPayment).toHaveBeenCalledTimes(1);
+    expect(stripeMockState.confirmPayment.mock.calls[0][0]).toMatchObject({
+      clientSecret: 'pi_test_paid_secret_999',
+      redirect: 'if_required',
+      confirmParams: {
+        return_url: expect.stringContaining('/orders/OUT-2026-55111?token=oat_paid_token_abc'),
+      },
+    });
     expect(currentLocation).toBe('/orders/OUT-2026-55111?token=oat_paid_token_abc');
   });
 
