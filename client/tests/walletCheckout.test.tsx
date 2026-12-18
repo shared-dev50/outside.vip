@@ -17,6 +17,8 @@ const stripeCapture = vi.hoisted(() => ({
   expressAvailable: { applePay: true, googlePay: true } as
     | { applePay?: boolean; googlePay?: boolean; link?: boolean }
     | undefined,
+  callOrder: [] as string[],
+  elementsSubmit: vi.fn(),
   confirmPayment: vi.fn(),
   getStripePromise: vi.fn(() => Promise.resolve(null)),
 }));
@@ -57,9 +59,16 @@ vi.mock('@stripe/react-stripe-js', () => ({
     return <div data-testid="stripe-payment-element">PaymentElement</div>;
   },
   useStripe: () => ({
-    confirmPayment: stripeCapture.confirmPayment,
+    confirmPayment: (...args: any[]) => {
+      stripeCapture.callOrder.push('stripe.confirmPayment');
+      return stripeCapture.confirmPayment(...args);
+    },
   }),
   useElements: () => ({
+    submit: (...args: any[]) => {
+      stripeCapture.callOrder.push('elements.submit');
+      return stripeCapture.elementsSubmit(...args);
+    },
     getElement: () => ({ mockPaymentElement: true }),
   }),
 }));
@@ -349,6 +358,8 @@ describe('Apple Pay & Google Pay Stripe Elements Checkout', () => {
     stripeCapture.lastExpressProps = null;
     stripeCapture.lastPaymentProps = null;
     stripeCapture.expressAvailable = { applePay: true, googlePay: true };
+    stripeCapture.callOrder = [];
+    stripeCapture.elementsSubmit.mockReset().mockResolvedValue({});
     stripeCapture.confirmPayment.mockReset();
     stripeCapture.getStripePromise.mockClear();
 
@@ -876,5 +887,160 @@ describe('Apple Pay & Google Pay Stripe Elements Checkout', () => {
     expect(resolveClick).not.toHaveBeenCalled();
     expect(stripeCapture.confirmPayment).not.toHaveBeenCalled();
     expect(container.textContent).toMatch(/phone number/i);
+  });
+
+  it('13: calls elements.submit() strictly before stripe.confirmPayment() for standard card payments and stops on submitError', async () => {
+    let navLocation = '';
+    stripeCapture.elementsSubmit
+      .mockResolvedValueOnce({
+        error: { type: 'validation_error', message: 'Your card number is incomplete.' },
+      })
+      .mockResolvedValueOnce({});
+    stripeCapture.confirmPayment.mockResolvedValueOnce({
+      paymentIntent: { id: 'pi_card_after_submit', status: 'succeeded' },
+    });
+    vi.spyOn(api.orders, 'getByOrderNumber').mockResolvedValueOnce({
+      order: {
+        id: 'ord-card-1',
+        orderNumber: 'OUT-2026-77100',
+        status: 'COMPLETED',
+        tickets: [{ id: 'tkt-1' }],
+      } as any,
+    });
+
+    await mountDialog({ onLocationChange: (loc) => { navLocation = loc; } });
+    const dialogForm = container.findAll((el) => el.tagName === 'FORM')[0];
+
+    // First attempt: elements.submit() fails validation -> confirmPayment MUST NOT be called, form unlocks
+    await act(async () => {
+      triggerFormSubmit(dialogForm);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(stripeCapture.callOrder).toEqual(['elements.submit']);
+    expect(stripeCapture.confirmPayment).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Your card number is incomplete.');
+
+    const payBtn = container.findAll((el) => el.tagName === 'BUTTON' && el.type === 'submit')[0];
+    expect(payBtn.disabled).toBe(false);
+
+    // Second attempt: elements.submit() succeeds -> confirmPayment runs strictly after elements.submit()
+    stripeCapture.callOrder = [];
+    await act(async () => {
+      triggerFormSubmit(dialogForm);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(stripeCapture.callOrder).toEqual(['elements.submit', 'stripe.confirmPayment']);
+    expect(stripeCapture.confirmPayment).toHaveBeenCalledTimes(1);
+    expect(navLocation).toBe('/orders/OUT-2026-77100?token=oat_wallet_tok_987');
+  });
+
+  it('14: calls elements.submit() strictly before stripe.confirmPayment() for Express Checkout (Apple Pay / Google Pay) and handles submitError', async () => {
+    let navLocation = '';
+    stripeCapture.elementsSubmit
+      .mockResolvedValueOnce({
+        error: { type: 'validation_error', message: 'Wallet validation failed.' },
+      })
+      .mockResolvedValueOnce({});
+    stripeCapture.confirmPayment.mockResolvedValueOnce({
+      paymentIntent: { id: 'pi_express_after_submit', status: 'succeeded' },
+    });
+    vi.spyOn(api.orders, 'getByOrderNumber').mockResolvedValueOnce({
+      order: {
+        id: 'ord-exp-1',
+        orderNumber: 'OUT-2026-77100',
+        status: 'COMPLETED',
+        tickets: [{ id: 'tkt-1' }],
+      } as any,
+    });
+
+    await mountDialog({ onLocationChange: (loc) => { navLocation = loc; } });
+
+    // First Express Checkout attempt fails during elements.submit() -> calls paymentFailed and skips confirmPayment
+    const firstPaymentFailed = vi.fn();
+    await act(async () => {
+      await stripeCapture.lastExpressProps.onConfirm({
+        expressPaymentType: 'apple_pay',
+        paymentFailed: firstPaymentFailed,
+      });
+    });
+
+    expect(stripeCapture.callOrder).toEqual(['elements.submit']);
+    expect(stripeCapture.confirmPayment).not.toHaveBeenCalled();
+    expect(firstPaymentFailed).toHaveBeenCalledWith({
+      reason: 'invalid_payment_data',
+      message: 'Wallet validation failed.',
+    });
+    expect(container.textContent).toContain('Wallet validation failed.');
+
+    // Retry via Google Pay succeeds with strict ordering ['elements.submit', 'stripe.confirmPayment']
+    stripeCapture.callOrder = [];
+    const secondPaymentFailed = vi.fn();
+    await act(async () => {
+      await stripeCapture.lastExpressProps.onConfirm({
+        expressPaymentType: 'google_pay',
+        paymentFailed: secondPaymentFailed,
+      });
+    });
+
+    expect(stripeCapture.callOrder).toEqual(['elements.submit', 'stripe.confirmPayment']);
+    expect(secondPaymentFailed).not.toHaveBeenCalled();
+    expect(stripeCapture.confirmPayment).toHaveBeenCalledTimes(1);
+    expect(navLocation).toBe('/orders/OUT-2026-77100?token=oat_wallet_tok_987');
+  });
+
+  it('15: blocks concurrent card submission while Express Checkout elements.submit() is still in flight', async () => {
+    let resolveSubmit!: (val: any) => void;
+    stripeCapture.elementsSubmit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        })
+    );
+    stripeCapture.confirmPayment.mockResolvedValueOnce({
+      paymentIntent: { id: 'pi_lock_during_submit', status: 'succeeded' },
+    });
+    vi.spyOn(api.orders, 'getByOrderNumber').mockResolvedValueOnce({
+      order: {
+        id: 'ord-lock-1',
+        orderNumber: 'OUT-2026-77100',
+        status: 'COMPLETED',
+        tickets: [{ id: 'tkt-1' }],
+      } as any,
+    });
+
+    await mountDialog();
+
+    let confirmPromise!: Promise<void>;
+    await act(async () => {
+      confirmPromise = stripeCapture.lastExpressProps.onConfirm({
+        expressPaymentType: 'apple_pay',
+        paymentFailed: vi.fn(),
+      });
+    });
+
+    expect(stripeCapture.callOrder).toEqual(['elements.submit']);
+
+    // Card form submit while elements.submit() is still pending MUST be ignored
+    const dialogForm = container.findAll((el) => el.tagName === 'FORM')[0];
+    await act(async () => {
+      triggerFormSubmit(dialogForm);
+    });
+    expect(stripeCapture.elementsSubmit).toHaveBeenCalledTimes(1);
+    expect(stripeCapture.confirmPayment).not.toHaveBeenCalled();
+
+    // Finish elements.submit() -> single confirmPayment runs
+    await act(async () => {
+      resolveSubmit({});
+      await confirmPromise;
+    });
+    expect(stripeCapture.callOrder).toEqual(['elements.submit', 'stripe.confirmPayment']);
+    expect(stripeCapture.confirmPayment).toHaveBeenCalledTimes(1);
   });
 });

@@ -23,6 +23,7 @@ import { api } from '../src/lib/api';
 import { CheckoutSessionResult, Event, TicketTier } from '../src/types';
 
 const stripeMockState = vi.hoisted(() => ({
+  elementsSubmit: vi.fn().mockResolvedValue({}),
   confirmPayment: vi.fn(),
   getStripePromise: vi.fn(() => Promise.resolve(null)),
 }));
@@ -51,6 +52,7 @@ vi.mock('@stripe/react-stripe-js', () => ({
     confirmPayment: stripeMockState.confirmPayment,
   }),
   useElements: () => ({
+    submit: stripeMockState.elementsSubmit,
     getElement: () => ({ mockPaymentElement: true }),
   }),
 }));
@@ -344,6 +346,7 @@ describe('Stage 4 P0-02 Frontend Checkout Validation & State Alignment', () => {
 
   beforeEach(() => {
     (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+    stripeMockState.elementsSubmit.mockReset().mockResolvedValue({});
     stripeMockState.confirmPayment.mockReset();
 
     doc = new MiniDocument();

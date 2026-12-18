@@ -291,6 +291,28 @@ const PaymentContent: React.FC<PaymentContentProps> = ({
     setProcessingNotice(null);
 
     try {
+      // Stripe Elements requires elements.submit() immediately before stripe.confirmPayment()
+      // for both PaymentElement (card) and ExpressCheckoutElement (Apple Pay / Google Pay).
+      const { error: submitError } = await elements.submit();
+
+      if (isStaleAttempt()) return;
+
+      if (submitError) {
+        const validationMessage =
+          submitError.message ||
+          (options.source === 'express'
+            ? 'Unable to submit wallet payment details. Please try again or pay with a card.'
+            : 'Please complete your card details and try again.');
+        options.onWalletPaymentFailed?.({
+          reason: 'invalid_payment_data',
+          message: validationMessage,
+        });
+        setErrorMessage(validationMessage);
+        submissionInFlightRef.current = false;
+        setPaymentStep('idle');
+        return;
+      }
+
       const result = await stripe.confirmPayment({
         elements,
         clientSecret: paymentSession.clientSecret,
