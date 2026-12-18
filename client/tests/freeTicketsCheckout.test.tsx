@@ -10,6 +10,7 @@ const stripeMockState = vi.hoisted(() => ({
   elementsMountCount: 0,
   paymentElementMountCount: 0,
   expressElementMountCount: 0,
+  elementsSubmit: vi.fn().mockResolvedValue({}),
   confirmPayment: vi.fn(),
   getStripePromise: vi.fn(() => Promise.resolve(null)),
 }));
@@ -41,6 +42,7 @@ vi.mock('@stripe/react-stripe-js', () => ({
     confirmPayment: stripeMockState.confirmPayment,
   }),
   useElements: () => ({
+    submit: stripeMockState.elementsSubmit,
     getElement: () => ({ mockPaymentElement: true }),
   }),
 }));
@@ -498,6 +500,7 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
     stripeMockState.elementsMountCount = 0;
     stripeMockState.paymentElementMountCount = 0;
     stripeMockState.expressElementMountCount = 0;
+    stripeMockState.elementsSubmit.mockReset().mockResolvedValue({});
     stripeMockState.confirmPayment.mockReset();
     stripeMockState.getStripePromise.mockClear();
   });
@@ -747,7 +750,11 @@ describe('Stage 4 P0-01 Frontend Free-Ticket Checkout Behavioral Verification', 
     });
     await flushMicrotasks(10);
 
+    expect(stripeMockState.elementsSubmit).toHaveBeenCalledTimes(1);
     expect(stripeMockState.confirmPayment).toHaveBeenCalledTimes(1);
+    expect(stripeMockState.elementsSubmit.mock.invocationCallOrder[0]).toBeLessThan(
+      stripeMockState.confirmPayment.mock.invocationCallOrder[0]
+    );
     expect(stripeMockState.confirmPayment.mock.calls[0][0]).toMatchObject({
       clientSecret: 'pi_test_paid_secret_999',
       redirect: 'if_required',
