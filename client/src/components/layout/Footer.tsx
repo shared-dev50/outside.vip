@@ -53,6 +53,30 @@ export const Footer: React.FC = () => {
                     Contact
                   </button>
                 </li>
+                <li>
+                  <Link
+                    to="/terms/refund-policy"
+                    className="text-stone-600 hover:text-stone-900 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 rounded-sm"
+                  >
+                    Refund Policy
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    to="/terms/privacy-policy"
+                    className="text-stone-600 hover:text-stone-900 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 rounded-sm"
+                  >
+                    Privacy Policy
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    to="/terms/terms-of-service"
+                    className="text-stone-600 hover:text-stone-900 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 rounded-sm"
+                  >
+                    Terms of Service
+                  </Link>
+                </li>
               </ul>
             </div>
 

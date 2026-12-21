@@ -373,6 +373,9 @@ describe('Stage 3 Implementation 2: Centralized Route Guards', () => {
       expect(appSource).toMatch(/<Route\s+path="\/forgot-password"\s+element=\{<AuthPage \/>\}/);
       expect(appSource).toMatch(/<Route\s+path="\/events"\s+element=\{<DiscoverPage \/>\}/);
       expect(appSource).toMatch(/<Route\s+path="\/events\/:slug"\s+element=\{<EventDetailPage \/>\}/);
+      expect(appSource).toMatch(/<Route\s+path="\/terms\/refund-policy"\s+element=\{<RefundPolicyPage \/>\}/);
+      expect(appSource).toMatch(/<Route\s+path="\/terms\/privacy-policy"\s+element=\{<PrivacyPolicyPage \/>\}/);
+      expect(appSource).toMatch(/<Route\s+path="\/terms\/terms-of-service"\s+element=\{<TermsOfServicePage \/>\}/);
       expect(fs.existsSync(path.resolve(__dirname, '../src/pages/HomePage.tsx'))).toBe(true);
     });
 
