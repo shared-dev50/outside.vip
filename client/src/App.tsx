@@ -14,6 +14,9 @@ import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
 import { FinanceOrganizationPage } from './pages/FinanceOrganizationPage';
 import { AuthPage } from './pages/AuthPage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
+import { RefundPolicyPage } from './pages/RefundPolicyPage';
+import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
+import { TermsOfServicePage } from './pages/TermsOfServicePage';
 import { StaffInvitationPage } from './pages/StaffInvitationPage';
 import { TeamInvitationPage } from './pages/TeamInvitationPage';
 import { HostDashboardPage } from './pages/HostDashboardPage';
@@ -47,6 +50,7 @@ export const App: React.FC = () => {
     location.pathname.startsWith('/forgot-password') ||
     location.pathname.startsWith('/reset-password') ||
     location.pathname.startsWith('/teams') ||
+    location.pathname.startsWith('/terms') ||
     location.pathname.startsWith('/staff/invitations');
 
   return (
@@ -69,6 +73,9 @@ export const App: React.FC = () => {
           <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/events" element={<DiscoverPage />} />
           <Route path="/events/:slug" element={<EventDetailPage />} />
+          <Route path="/terms/refund-policy" element={<RefundPolicyPage />} />
+          <Route path="/terms/privacy-policy" element={<PrivacyPolicyPage />} />
+          <Route path="/terms/terms-of-service" element={<TermsOfServicePage />} />
 
           {/* Authenticated Orders */}
           <Route
