@@ -809,4 +809,61 @@ describe('Organizer Manual Sold-Out Control Per Ticket Tier (Backend)', () => {
     });
     expect(promotedEntry.status).toBe(WaitlistEntryStatus.OFFERED);
   });
+
+  it('11. Event-wide manual sold-out and individual tier manual sold-out remain strictly independent', async () => {
+    // 1. Mark Early Bird tier manually sold out
+    const markTierRes = await request(app)
+      .post(`/api/organizer/events/${mainEvent.id}/tiers/${tierEarlyBird.id}/sold-out`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isManuallySoldOut: true });
+    expect(markTierRes.status).toBe(200);
+    expect(markTierRes.body.data.tier.isManuallySoldOut).toBe(true);
+    expect(markTierRes.body.data.event.isManuallySoldOut).toBe(false);
+
+    // 2. Mark Entire Event manually sold out
+    const markEventRes = await request(app)
+      .post(`/api/organizer/events/${mainEvent.id}/sold-out`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isManuallySoldOut: true });
+    expect(markEventRes.status).toBe(200);
+    expect(markEventRes.body.data.event.isManuallySoldOut).toBe(true);
+    expect(markEventRes.body.data.event.isSoldOut).toBe(true);
+
+    // 3. Individual tier toggle (mark VIP sold out, then reopen VIP) MUST NOT clear event-wide manual sold out
+    const markVipRes = await request(app)
+      .post(`/api/organizer/events/${mainEvent.id}/tiers/${tierVip.id}/sold-out`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isManuallySoldOut: true });
+    expect(markVipRes.status).toBe(200);
+    expect(markVipRes.body.data.event.isManuallySoldOut).toBe(true);
+
+    const reopenVipRes = await request(app)
+      .post(`/api/organizer/events/${mainEvent.id}/tiers/${tierVip.id}/sold-out`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isManuallySoldOut: false });
+    expect(reopenVipRes.status).toBe(200);
+    expect(reopenVipRes.body.data.tier.isManuallySoldOut).toBe(false);
+    expect(reopenVipRes.body.data.event.isManuallySoldOut).toBe(true);
+    expect(reopenVipRes.body.data.event.isSoldOut).toBe(true);
+
+    // 4. Reopen Entire Event MUST NOT clear Early Bird's individual manual sold-out flag
+    const reopenEventRes = await request(app)
+      .post(`/api/organizer/events/${mainEvent.id}/sold-out`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isManuallySoldOut: false });
+    expect(reopenEventRes.status).toBe(200);
+    expect(reopenEventRes.body.data.event.isManuallySoldOut).toBe(false);
+    expect(reopenEventRes.body.data.event.isSoldOut).toBe(false);
+
+    const earlyBirdAfterEventReopen = await prisma.ticketTier.findUniqueOrThrow({
+      where: { id: tierEarlyBird.id },
+    });
+    expect(earlyBirdAfterEventReopen.isManuallySoldOut).toBe(true);
+
+    // Clean up Early Bird flag
+    await request(app)
+      .post(`/api/organizer/events/${mainEvent.id}/tiers/${tierEarlyBird.id}/sold-out`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isManuallySoldOut: false });
+  });
 });

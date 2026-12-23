@@ -471,22 +471,53 @@ describe('Organizer Per-Tier Manual Sold-Out UI & Event Cards', () => {
     ...overrides,
   });
 
-  it('1. Opens Tier Availability modal, requires confirmation before marking a tier sold out, and allows reopening a manually sold-out tier', async () => {
+  it('1. Consolidates dashboard Sold Out button and manages both Entire Event and Individual Ticket Tiers independently', async () => {
     const mockEvent = makeOrganizerEvent();
+    let currentEventState: OrganizerEventItem = {
+      ...mockEvent,
+      ticketTiers: mockEvent.ticketTiers.map((t) => ({ ...t })),
+    };
+
+    const setEventSoldOutSpy = vi
+      .spyOn(api.organizer, 'setManualSoldOut')
+      .mockImplementation(async (_eventId, nextEventManual) => {
+        const allTiersSoldOut = currentEventState.ticketTiers.every(
+          (t) => t.isManuallySoldOut || t.status === 'SOLD_OUT' || t.soldQuantity >= t.totalCapacity
+        );
+        currentEventState = {
+          ...currentEventState,
+          isManuallySoldOut: nextEventManual,
+          isSoldOut: nextEventManual || allTiersSoldOut,
+          // Preserves individual tier flags independently!
+          ticketTiers: currentEventState.ticketTiers.map((t) => ({ ...t })),
+        };
+        return {
+          event: currentEventState,
+          message: nextEventManual
+            ? 'Event manually marked as Sold Out.'
+            : 'Ticket sales reopened successfully.',
+        };
+      });
 
     const setTierSoldOutSpy = vi
       .spyOn(api.organizer, 'setTierManualSoldOut')
       .mockImplementation(async (_eventId, tierId, nextManual) => {
-        const updatedTiers = mockEvent.ticketTiers.map((t) =>
+        const updatedTiers = currentEventState.ticketTiers.map((t) =>
           t.id === tierId ? { ...t, isManuallySoldOut: nextManual } : t
         );
         const updatedTier = updatedTiers.find((t) => t.id === tierId)!;
-        const allSoldOut = updatedTiers.every(
+        const allTiersSoldOut = updatedTiers.every(
           (t) => t.isManuallySoldOut || t.status === 'SOLD_OUT' || t.soldQuantity >= t.totalCapacity
         );
+        currentEventState = {
+          ...currentEventState,
+          // Preserves event-wide manual flag independently!
+          isSoldOut: Boolean(currentEventState.isManuallySoldOut) || allTiersSoldOut,
+          ticketTiers: updatedTiers,
+        };
         return {
           tier: updatedTier,
-          event: { ...mockEvent, ticketTiers: updatedTiers, isSoldOut: allSoldOut },
+          event: currentEventState,
           message: nextManual
             ? `"${updatedTier.name}" marked as Sold Out.`
             : `Sales reopened for "${updatedTier.name}".`,
@@ -527,13 +558,28 @@ describe('Organizer Per-Tier Manual Sold-Out UI & Event Cards', () => {
       );
     });
 
-    // Open Tier Availability modal
-    const openBtn = container!.findByTestId(`manage-tier-availability-${mockEvent.id}`);
+    // Single dashboard entry point labelled "Sold Out" (no separate "Mark as Sold Out" or "Tier Availability")
+    const openBtn = container!.findByTestId(`manage-sold-out-${mockEvent.id}`);
     expect(openBtn).toBeDefined();
+    expect(openBtn!.textContent.trim()).toBe('Sold Out');
+    expect(
+      container!.findAll(
+        (el) =>
+          el.tagName === 'BUTTON' &&
+          (el.textContent.trim() === 'Mark as Sold Out' ||
+            el.textContent.trim() === 'Tier Availability' ||
+            el.textContent.trim() === 'Reopen Ticket Sales')
+      )
+    ).toHaveLength(0);
 
     await act(async () => {
       openBtn!.click();
     });
+
+    // Both Entire Event and Individual Ticket Tiers sections are present
+    expect(container!.findByTestId('entire-event-sold-out-section')).toBeDefined();
+    expect(container!.findByTestId('individual-tiers-sold-out-section')).toBeDefined();
+    expect(container!.findByTestId('entire-event-status-badge')?.textContent.trim()).toBe('Available');
 
     // Verify accurate status badges for all 3 tiers
     expect(container!.findByTestId('tier-status-badge-tier-ga')?.textContent.trim()).toBe('Available');
@@ -544,23 +590,56 @@ describe('Organizer Per-Tier Manual Sold-Out UI & Event Cards', () => {
     expect(container!.findByTestId('tier-mark-sold-out-tier-auto')).toBeUndefined();
     expect(container!.findByTestId('tier-reopen-tier-auto')).toBeUndefined();
 
-    // Clicking Mark as Sold Out on General Admission opens confirmation first (does NOT call API yet)
-    const markGaBtn = container!.findByTestId('tier-mark-sold-out-tier-ga');
-    expect(markGaBtn).toBeDefined();
+    // Mark Entire Event as Sold Out (requires confirmation)
+    const markEventBtn = container!.findByTestId('event-mark-sold-out');
+    expect(markEventBtn?.textContent.trim()).toBe('Mark Entire Event as Sold Out');
     await act(async () => {
-      markGaBtn!.click();
+      markEventBtn!.click();
+    });
+    expect(setEventSoldOutSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      container!.findByTestId('event-confirm-sold-out')!.click();
+    });
+    expect(setEventSoldOutSpy).toHaveBeenCalledWith('evt-tier-1', true);
+    expect(container!.findByTestId('entire-event-status-badge')?.textContent.trim()).toBe(
+      'Manually Sold Out'
+    );
+    expect(container!.findByTestId('event-reopen-sold-out')?.textContent.trim()).toBe(
+      'Reopen Entire Event'
+    );
+
+    // Individual tier change while entire event is sold out preserves Entire Event status
+    await act(async () => {
+      container!.findByTestId('tier-mark-sold-out-tier-ga')!.click();
     });
     expect(setTierSoldOutSpy).not.toHaveBeenCalled();
     expect(container!.findByTestId('tier-confirm-panel-tier-ga')).toBeDefined();
 
-    // Confirming calls setTierManualSoldOut(eventId, 'tier-ga', true) and invalidates caches
-    const confirmGaBtn = container!.findByTestId('tier-confirm-sold-out-tier-ga');
     await act(async () => {
-      confirmGaBtn!.click();
+      container!.findByTestId('tier-confirm-sold-out-tier-ga')!.click();
     });
-
     expect(setTierSoldOutSpy).toHaveBeenCalledWith('evt-tier-1', 'tier-ga', true);
     expect(invalidateSpy).toHaveBeenCalled();
+    expect(container!.findByTestId('tier-status-badge-tier-ga')?.textContent.trim()).toBe(
+      'Manually Sold Out'
+    );
+    // Entire Event remains Manually Sold Out
+    expect(container!.findByTestId('entire-event-status-badge')?.textContent.trim()).toBe(
+      'Manually Sold Out'
+    );
+
+    // Reopen Entire Event preserves individual tiers' manual sold-out flags!
+    await act(async () => {
+      container!.findByTestId('event-reopen-sold-out')!.click();
+    });
+    await act(async () => {
+      container!.findByTestId('event-confirm-reopen')!.click();
+    });
+    expect(setEventSoldOutSpy).toHaveBeenCalledWith('evt-tier-1', false);
+    expect(container!.findByTestId('tier-status-badge-tier-vip')?.textContent.trim()).toBe(
+      'Manually Sold Out'
+    );
     expect(container!.findByTestId('tier-status-badge-tier-ga')?.textContent.trim()).toBe(
       'Manually Sold Out'
     );
@@ -571,8 +650,9 @@ describe('Organizer Per-Tier Manual Sold-Out UI & Event Cards', () => {
     await act(async () => {
       reopenVipBtn!.click();
     });
-
     expect(setTierSoldOutSpy).toHaveBeenCalledWith('evt-tier-1', 'tier-vip', false);
+    expect(container!.findByTestId('tier-status-badge-tier-vip')?.textContent.trim()).toBe('Available');
+    expect(container!.findByTestId('entire-event-status-badge')?.textContent.trim()).toBe('Available');
   });
 
   it('2. EventCard and PosterCard show Sold Out only when event.isSoldOut is true', () => {

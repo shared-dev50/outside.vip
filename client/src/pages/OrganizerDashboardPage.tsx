@@ -78,13 +78,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [eventToCancel, setEventToCancel] = useState<OrganizerEventItem | null>(null);
   const [cancelReason, setCancelReason] = useState('');
-  const [soldOutTarget, setSoldOutTarget] = useState<{
-    event: OrganizerEventItem;
-    nextManuallySoldOut: boolean;
-  } | null>(null);
-  const [tierAvailabilityEvent, setTierAvailabilityEvent] = useState<OrganizerEventItem | null>(
-    null
-  );
+  const [soldOutModalEvent, setSoldOutModalEvent] = useState<OrganizerEventItem | null>(null);
   const [openSalesTarget, setOpenSalesTarget] = useState<OrganizerEventItem | null>(null);
   const [waitlistEvent, setWaitlistEvent] = useState<OrganizerEventItem | null>(null);
   const [preLaunchWaitlistEvent, setPreLaunchWaitlistEvent] = useState<OrganizerEventItem | null>(null);
@@ -224,33 +218,6 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
         return;
       }
       showNotification('error', err?.message || 'Failed to cancel event.');
-    },
-  });
-
-  const manualSoldOutMutation = useMutation({
-    mutationFn: ({ eventId, isManuallySoldOut }: { eventId: string; isManuallySoldOut: boolean }) =>
-      api.organizer.setManualSoldOut(eventId, isManuallySoldOut),
-    onSuccess: (data, variables) => {
-      invalidateEventAvailabilityQueries(queryClient, variables.eventId, data?.event?.slug);
-      setSoldOutTarget(null);
-      showNotification(
-        'success',
-        data.message ||
-          (variables.isManuallySoldOut
-            ? 'Event marked as Sold Out.'
-            : 'Ticket sales reopened successfully.')
-      );
-    },
-    onError: (err: any) => {
-      const status = err?.statusCode || err?.status;
-      if (status === 401) {
-        clearSessionState?.();
-        return;
-      }
-      showNotification(
-        'error',
-        err?.message || 'Failed to update manual sold-out state for this event.'
-      );
     },
   });
 
@@ -946,46 +913,22 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                             )}
 
                             {uiPerms.canManageSoldOut &&
-                              (isPublished || Boolean(evt.isManuallySoldOut)) &&
-                              (evt.ticketTiers?.length ?? 0) > 0 && (
+                              (isPublished || Boolean(evt.isManuallySoldOut)) && (
                                 <button
                                   type="button"
-                                  data-testid={`manage-tier-availability-${evt.id}`}
-                                  onClick={() => setTierAvailabilityEvent(evt)}
-                                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border border-stone-300 dark:border-[#3A4154] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs cursor-pointer"
-                                  title="Mark individual ticket tiers as Sold Out or Reopen Sales"
+                                  data-testid={`manage-sold-out-${evt.id}`}
+                                  onClick={() => setSoldOutModalEvent(evt)}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs cursor-pointer border ${
+                                    evt.isManuallySoldOut ||
+                                    evt.ticketTiers?.some((t) => Boolean(t.isManuallySoldOut))
+                                      ? 'bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-800 hover:text-rose-900 dark:text-rose-300 dark:hover:text-rose-200 border-rose-300/80 dark:border-rose-500/35'
+                                      : 'bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border-stone-300 dark:border-[#3A4154]'
+                                  }`}
+                                  title="Manage manual Sold Out status for the entire event or individual ticket tiers"
                                 >
-                                  Tier Availability
+                                  Sold Out
                                 </button>
                               )}
-
-                            {uiPerms.canManageSoldOut && (isPublished || Boolean(evt.isManuallySoldOut)) && (
-                              evt.isManuallySoldOut ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSoldOutTarget({ event: evt, nextManuallySoldOut: false })
-                                  }
-                                  disabled={manualSoldOutMutation.isPending}
-                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-800 hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-emerald-200 border border-emerald-300/80 dark:border-emerald-500/35 text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
-                                  title="Reopen ticket sales (respecting real remaining inventory)"
-                                >
-                                  Reopen Ticket Sales
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSoldOutTarget({ event: evt, nextManuallySoldOut: true })
-                                  }
-                                  disabled={manualSoldOutMutation.isPending}
-                                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border border-stone-300 dark:border-[#3A4154] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
-                                  title="Manually mark event as Sold Out"
-                                >
-                                  Mark as Sold Out
-                                </button>
-                              )
-                            )}
 
                             {canPublishOrUnpublish && (
                               isPublished ? (
@@ -1182,101 +1125,25 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
         </div>
       )}
 
-      {soldOutTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="manual-sold-out-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/40 backdrop-blur-sm animate-in fade-in"
-        >
-          <div className="max-w-md w-full bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center gap-3">
-              <div
-                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
-                  soldOutTarget.nextManuallySoldOut
-                    ? 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-rose-500/15 dark:border-rose-500/35 dark:text-rose-300'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/35 dark:text-emerald-300'
-                }`}
-              >
-                <Ticket className="w-5 h-5" />
-              </div>
-              <div>
-                <h3
-                  id="manual-sold-out-modal-title"
-                  className="font-display font-bold text-base text-stone-900 dark:text-[#F3F1EC]"
-                >
-                  {soldOutTarget.nextManuallySoldOut
-                    ? 'Mark Event as Sold Out?'
-                    : 'Reopen Ticket Sales?'}
-                </h3>
-                <span className="text-[11px] font-mono text-stone-500 dark:text-[#9B958C]">
-                  {soldOutTarget.nextManuallySoldOut
-                    ? 'New ticket checkouts will be stopped immediately.'
-                    : 'Restores sales if ticket inventory remains.'}
-                </span>
-              </div>
-            </div>
-
-            <p className="text-xs text-stone-600 dark:text-[#CBC6BC] leading-relaxed font-sans">
-              {soldOutTarget.nextManuallySoldOut ? (
-                <>
-                  Marking <strong className="text-stone-900 dark:text-[#F3F1EC]">"{soldOutTarget.event.title}"</strong> as Sold Out will show the public Sold Out state even when tickets remain available. New ticket checkouts will be stopped immediately. Customers with an existing checkout hold can still complete payment before their hold expires, existing confirmed orders remain valid, and ticket capacities are not modified.
-                </>
-              ) : (
-                <>
-                  Reopening ticket sales removes the manual sold-out override for <strong className="text-stone-900 dark:text-[#F3F1EC]">"{soldOutTarget.event.title}"</strong>. Normal ticket purchases will resume only if unpurchased capacity remains; if inventory is exhausted, the event remains Sold Out automatically.
-                </>
-              )}
-            </p>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setSoldOutTarget(null)}
-                disabled={manualSoldOutMutation.isPending}
-                className="px-4 py-2 rounded-xl border border-stone-200 dark:border-[#2E3446] text-xs font-mono text-stone-600 hover:text-stone-900 hover:bg-stone-50 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors shadow-2xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  manualSoldOutMutation.mutate({
-                    eventId: soldOutTarget.event.id,
-                    isManuallySoldOut: soldOutTarget.nextManuallySoldOut,
-                  })
-                }
-                disabled={manualSoldOutMutation.isPending}
-                className={`px-4 py-2 rounded-xl font-semibold text-xs font-mono uppercase tracking-wider transition-colors shadow-xs disabled:opacity-50 ${
-                  soldOutTarget.nextManuallySoldOut
-                    ? 'bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318]'
-                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                }`}
-              >
-                {manualSoldOutMutation.isPending
-                  ? 'Saving...'
-                  : soldOutTarget.nextManuallySoldOut
-                    ? 'Confirm Mark Sold Out'
-                    : 'Confirm Reopen Sales'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <ManageTierAvailabilityModal
-        isOpen={Boolean(tierAvailabilityEvent)}
-        onClose={() => setTierAvailabilityEvent(null)}
-        event={tierAvailabilityEvent}
+        isOpen={Boolean(soldOutModalEvent)}
+        onClose={() => setSoldOutModalEvent(null)}
+        event={soldOutModalEvent}
         onUpdated={({ event: updatedEvent, message }) => {
-          setTierAvailabilityEvent((prev) =>
+          setSoldOutModalEvent((prev) =>
             prev && prev.id === updatedEvent.id
               ? { ...prev, ...updatedEvent }
               : prev
           );
           showNotification('success', message);
         }}
-        onError={(msg) => showNotification('error', msg)}
+        onError={(msg, statusCode) => {
+          if (statusCode === 401) {
+            clearSessionState?.();
+            return;
+          }
+          showNotification('error', msg);
+        }}
       />
 
       <OpenTicketSalesModal
