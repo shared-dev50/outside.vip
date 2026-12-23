@@ -20,6 +20,7 @@ export interface FormTicketTier {
   status: TicketTierStatus;
   isHidden: boolean;
   salesDisabled: boolean;
+  isManuallySoldOut?: boolean;
   soldQuantity?: number;
   waitlistEnabled?: boolean;
   waitlistWaitingCount?: number;
@@ -100,6 +101,7 @@ export function mapExistingTicketTierToForm(
     status: tier.status,
     isHidden,
     salesDisabled,
+    isManuallySoldOut: Boolean(tier.isManuallySoldOut),
     soldQuantity: tier.soldQuantity,
     waitlistEnabled: Boolean(tier.waitlistEnabled),
     waitlistWaitingCount: tier.waitlistWaitingCount || 0,

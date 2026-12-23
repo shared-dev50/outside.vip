@@ -32,6 +32,7 @@ import {
   triggerPostCommitWaitlistAdvancement,
 } from './refundAdmissionState.service.js';
 import { triggerOrderRefundDispatch } from './orderRefundWorker.js';
+import { triggerEmailOutboxDispatch } from '../notifications/emailOutboxWorker.js';
 import { InitiateOrderRefundBody, PreviewOrderRefundBody } from './refund.schema.js';
 
 export interface RefundActorContext {
@@ -676,6 +677,7 @@ export async function initiateOrderTicketRefund(
   }
 
   let wakeRefundWorker = false;
+  let enqueuedCancellationEmails = 0;
   let waitlistTierIdsToAdvance: string[] = [];
 
   const result = await prisma.$transaction(
@@ -761,6 +763,7 @@ export async function initiateOrderTicketRefund(
           }
 
           waitlistTierIdsToAdvance = freeRes.tiersToAdvanceWaitlist;
+          enqueuedCancellationEmails = freeRes.enqueuedEmailCount ?? 0;
 
           return {
             mode: 'FREE_LOCAL_CANCELLED' as const,
@@ -884,6 +887,9 @@ export async function initiateOrderTicketRefund(
   // Strictly post-commit non-blocking wake-ups
   if (wakeRefundWorker) {
     triggerOrderRefundDispatch();
+  }
+  if (enqueuedCancellationEmails > 0) {
+    triggerEmailOutboxDispatch();
   }
   if (waitlistTierIdsToAdvance.length > 0) {
     await triggerPostCommitWaitlistAdvancement(waitlistTierIdsToAdvance);

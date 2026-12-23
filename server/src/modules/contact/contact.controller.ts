@@ -21,7 +21,7 @@ export async function resetContactRateLimits(): Promise<void> {
 /**
  * Public visitor contact form endpoint (`POST /api/contact`).
  * Enforces IP rate limiting, schema validation/header-injection rejection,
- * honeypot spam checks, and fixed-recipient delivery to outsidevip.events@gmail.com.
+ * honeypot spam checks, and fixed-recipient delivery to support@out-side.vip.
  */
 export async function handleSubmitContactForm(
   req: Request,

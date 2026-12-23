@@ -39,7 +39,7 @@ describe('Public Footer Contact Form API (POST /api/contact)', () => {
     }
   });
 
-  it('delivers valid contact submission strictly to outsidevip.events@gmail.com with visitor Reply-To and escaped HTML', async () => {
+  it('delivers valid contact submission strictly to support@out-side.vip with visitor Reply-To and escaped HTML', async () => {
     const res = await request(app)
       .post('/api/contact')
       .set('X-Forwarded-For', '198.51.100.10')
@@ -64,7 +64,7 @@ describe('Public Footer Contact Form API (POST /api/contact)', () => {
     expect(sentContactFormEmails).toHaveLength(1);
     const sent = sentContactFormEmails[0];
     expect(sent.to).toBe(OUTSIDE_CONTACT_RECIPIENT_EMAIL);
-    expect(sent.to).toBe('outsidevip.events@gmail.com');
+    expect(sent.to).toBe('support@out-side.vip');
     expect(sent.replyTo).toBe('amina.visitor@example.com');
     expect(sent.subject).toBe('Outside.vip Contact: Question about VIP tables');
     expect(sent.text).toContain('Amina <Guest>');

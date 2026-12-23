@@ -307,6 +307,7 @@ export async function getAdminOverview(): Promise<AdminOverviewDto> {
 
   const eventsByStatus = {
     draft: 0,
+    preLaunch: 0,
     published: 0,
     archived: 0,
     cancelled: 0,
@@ -316,6 +317,7 @@ export async function getAdminOverview(): Promise<AdminOverviewDto> {
     const count = row._count._all;
     totalEvents += count;
     if (row.status === EventStatus.DRAFT) eventsByStatus.draft += count;
+    else if (row.status === EventStatus.PRE_LAUNCH) eventsByStatus.preLaunch += count;
     else if (row.status === EventStatus.PUBLISHED) eventsByStatus.published += count;
     else if (row.status === EventStatus.ARCHIVED) eventsByStatus.archived += count;
     else if (row.status === EventStatus.CANCELLED) eventsByStatus.cancelled += count;

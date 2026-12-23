@@ -604,7 +604,7 @@ export async function generateTicketsPdf(
            .text('OUTSIDE.VIP', leftMargin, footerY, { width: contentWidth, align: 'center', characterSpacing: 1.5 });
 
         doc.font('Helvetica').fontSize(6.5).fillColor('#6B7280')
-           .text('Delivered by Outside.vip · Verified Secure Event Ticketing · tickets@outside.vip', leftMargin, footerY + 14, { width: contentWidth, align: 'center' });
+           .text('Delivered by Outside.vip · Verified Secure Event Ticketing · support@out-side.vip', leftMargin, footerY + 14, { width: contentWidth, align: 'center' });
       }
 
       doc.end();

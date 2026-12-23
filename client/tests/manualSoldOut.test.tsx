@@ -514,30 +514,46 @@ describe('Organizer-Controlled Manual Sold Out (Frontend)', () => {
       );
     });
 
-    const markBtn = container!.findAll(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Mark as Sold Out'
-    )[0];
-    expect(markBtn).toBeDefined();
+    // Dashboard exposes a single consolidated "Sold Out" entry point (no separate "Mark as Sold Out" or "Tier Availability" button)
+    const soldOutBtn = container!.findByTestId(`manage-sold-out-${mockEvent.id}`);
+    expect(soldOutBtn).toBeDefined();
+    expect(soldOutBtn!.textContent.trim()).toBe('Sold Out');
+    expect(
+      container!.findAll(
+        (el) =>
+          el.tagName === 'BUTTON' &&
+          (el.textContent.trim() === 'Mark as Sold Out' ||
+            el.textContent.trim() === 'Tier Availability')
+      )
+    ).toHaveLength(0);
 
-    // Clicking opens confirmation modal rather than calling mutation immediately
+    // Opening the modal reveals the Entire Event section without mutating yet
     await act(async () => {
-      markBtn.click();
+      soldOutBtn!.click();
     });
     expect(setManualSoldOutSpy).not.toHaveBeenCalled();
 
-    const modalTitle = container!.findAll((el) => el.id === 'manual-sold-out-modal-title')[0];
+    const modalTitle = container!.findAll((el) => el.id === 'sold-out-modal-title')[0];
     expect(modalTitle).toBeDefined();
-    expect(modalTitle.textContent).toContain('Mark Event as Sold Out?');
+    expect(modalTitle.textContent).toContain('Manage Sold Out Status');
+
+    const markEntireEventBtn = container!.findByTestId('event-mark-sold-out');
+    expect(markEntireEventBtn).toBeDefined();
+    expect(markEntireEventBtn!.textContent.trim()).toBe('Mark Entire Event as Sold Out');
+
+    // Clicking opens inline confirmation rather than calling mutation immediately
+    await act(async () => {
+      markEntireEventBtn!.click();
+    });
+    expect(setManualSoldOutSpy).not.toHaveBeenCalled();
     expect(container!.textContent).toContain('New ticket checkouts will be stopped immediately');
     expect(container!.textContent).toContain('existing checkout hold can still complete payment before their hold expires');
 
-    const confirmBtn = container!.findAll(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Confirm Mark Sold Out'
-    )[0];
+    const confirmBtn = container!.findByTestId('event-confirm-sold-out');
     expect(confirmBtn).toBeDefined();
 
     await act(async () => {
-      confirmBtn.click();
+      confirmBtn!.click();
     });
 
     expect(setManualSoldOutSpy).toHaveBeenCalledTimes(1);
@@ -598,26 +614,31 @@ describe('Organizer-Controlled Manual Sold Out (Frontend)', () => {
     });
 
     expect(container!.textContent).toContain('Manually Sold Out');
-    const reopenBtn = container!.findAll(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Reopen Ticket Sales'
-    )[0];
-    expect(reopenBtn).toBeDefined();
+    const soldOutBtn = container!.findByTestId(`manage-sold-out-${soldOutEvent.id}`);
+    expect(soldOutBtn).toBeDefined();
+    expect(soldOutBtn!.textContent.trim()).toBe('Sold Out');
 
     await act(async () => {
-      reopenBtn.click();
+      soldOutBtn!.click();
+    });
+
+    const reopenBtn = container!.findByTestId('event-reopen-sold-out');
+    expect(reopenBtn).toBeDefined();
+    expect(reopenBtn!.textContent.trim()).toBe('Reopen Entire Event');
+
+    await act(async () => {
+      reopenBtn!.click();
     });
     expect(setManualSoldOutSpy).not.toHaveBeenCalled();
 
-    const confirmReopenBtn = container!.findAll(
-      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Confirm Reopen Sales'
-    )[0];
+    const confirmReopenBtn = container!.findByTestId('event-confirm-reopen');
     expect(confirmReopenBtn).toBeDefined();
     await act(async () => {
-      confirmReopenBtn.click();
+      confirmReopenBtn!.click();
     });
     expect(setManualSoldOutSpy).toHaveBeenCalledWith(soldOutEvent.id, false);
 
-    // View-only Event Admin (no canManageTickets) must NOT see Mark as Sold Out / Reopen Ticket Sales
+    // View-only Event Admin (no canManageTickets) must NOT see the Sold Out action
     const restrictedEvent = makeOrganizerEvent({
       isOwner: false,
       accessRole: 'ADMIN',
@@ -665,6 +686,7 @@ describe('Organizer-Controlled Manual Sold Out (Frontend)', () => {
       );
     });
 
+    expect(container!.findByTestId(`manage-sold-out-${restrictedEvent.id}`)).toBeUndefined();
     expect(container!.textContent).not.toContain('Mark as Sold Out');
     expect(container!.textContent).not.toContain('Reopen Ticket Sales');
   });

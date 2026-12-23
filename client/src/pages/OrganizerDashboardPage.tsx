@@ -7,6 +7,9 @@ import { resolveOrganizerEventUiPermissions } from '../lib/eventPermissions';
 import { invalidateEventAvailabilityQueries } from '../lib/queryCache';
 import { OrganizerDashboardStats, OrganizerEventItem, User } from '../types';
 import { OrganizerWaitlistModal } from '../components/organizer/OrganizerWaitlistModal';
+import { OrganizerPreLaunchWaitlistModal } from '../components/organizer/OrganizerPreLaunchWaitlistModal';
+import { OpenTicketSalesModal } from '../components/organizer/OpenTicketSalesModal';
+import { ManageTierAvailabilityModal } from '../components/organizer/ManageTierAvailabilityModal';
 import { IssueComplimentaryTicketModal } from '../components/organizer/IssueComplimentaryTicketModal';
 import { EventTeamModal } from '../components/team/EventTeamModal';
 import { EventPromotionsModal } from '../components/promotions/EventPromotionsModal';
@@ -37,6 +40,7 @@ import {
   Sparkles,
   Building2,
   Ban,
+  Bell,
   Gift,
 } from 'lucide-react';
 
@@ -67,18 +71,17 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
     };
   }, []);
 
-  const [filterStatus, setFilterStatus] = useState<'ALL' | 'PUBLISHED' | 'DRAFT'>('ALL');
+  const [filterStatus, setFilterStatus] = useState<'ALL' | 'PUBLISHED' | 'PRE_LAUNCH' | 'DRAFT'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [eventToDelete, setEventToDelete] = useState<OrganizerEventItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [eventToCancel, setEventToCancel] = useState<OrganizerEventItem | null>(null);
   const [cancelReason, setCancelReason] = useState('');
-  const [soldOutTarget, setSoldOutTarget] = useState<{
-    event: OrganizerEventItem;
-    nextManuallySoldOut: boolean;
-  } | null>(null);
+  const [soldOutModalEvent, setSoldOutModalEvent] = useState<OrganizerEventItem | null>(null);
+  const [openSalesTarget, setOpenSalesTarget] = useState<OrganizerEventItem | null>(null);
   const [waitlistEvent, setWaitlistEvent] = useState<OrganizerEventItem | null>(null);
+  const [preLaunchWaitlistEvent, setPreLaunchWaitlistEvent] = useState<OrganizerEventItem | null>(null);
   const [complimentaryEvent, setComplimentaryEvent] = useState<OrganizerEventItem | null>(null);
   const [teamEvent, setTeamEvent] = useState<OrganizerEventItem | null>(null);
   const [promotionsEvent, setPromotionsEvent] = useState<OrganizerEventItem | null>(null);
@@ -123,10 +126,32 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
     }
   }, [statsErrorStatus, eventsErrorStatus, clearSessionState]);
 
-  const publishMutation = useMutation({
-    mutationFn: (eventId: string) => api.organizer.publishEvent(eventId),
+  const preLaunchMutation = useMutation({
+    mutationFn: (eventId: string) => api.organizer.preLaunchEvent(eventId),
     onSuccess: (data, eventId) => {
       invalidateEventAvailabilityQueries(queryClient, eventId, data?.event?.slug);
+      showNotification(
+        'success',
+        data.message || 'Event announced! Your public preview link is active while ticket sales remain disabled.'
+      );
+    },
+    onError: (err: any) => {
+      const status = err?.statusCode || err?.status;
+      if (status === 401) {
+        clearSessionState?.();
+        return;
+      }
+      showNotification(
+        'error',
+        err?.message || 'Failed to announce event. Ensure venue, city, and at least one visible ticket tier are configured.'
+      );
+    },
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: ({ eventId }: { eventId: string }) => api.organizer.publishEvent(eventId),
+    onSuccess: (data, variables) => {
+      invalidateEventAvailabilityQueries(queryClient, variables.eventId, data?.event?.slug);
       showNotification('success', data.message || 'Event published to Outside.vip discovery!');
     },
     onError: (err: any) => {
@@ -135,7 +160,10 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
         clearSessionState?.();
         return;
       }
-      showNotification('error', err?.message || 'Failed to publish event. Ensure all required fields and ticket tiers are valid.');
+      const msg =
+        err?.message ||
+        'Failed to publish event. Ensure all required fields and ticket tiers are valid.';
+      showNotification('error', msg);
     },
   });
 
@@ -190,33 +218,6 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
         return;
       }
       showNotification('error', err?.message || 'Failed to cancel event.');
-    },
-  });
-
-  const manualSoldOutMutation = useMutation({
-    mutationFn: ({ eventId, isManuallySoldOut }: { eventId: string; isManuallySoldOut: boolean }) =>
-      api.organizer.setManualSoldOut(eventId, isManuallySoldOut),
-    onSuccess: (data, variables) => {
-      invalidateEventAvailabilityQueries(queryClient, variables.eventId, data?.event?.slug);
-      setSoldOutTarget(null);
-      showNotification(
-        'success',
-        data.message ||
-          (variables.isManuallySoldOut
-            ? 'Event marked as Sold Out.'
-            : 'Ticket sales reopened successfully.')
-      );
-    },
-    onError: (err: any) => {
-      const status = err?.statusCode || err?.status;
-      if (status === 401) {
-        clearSessionState?.();
-        return;
-      }
-      showNotification(
-        'error',
-        err?.message || 'Failed to update manual sold-out state for this event.'
-      );
     },
   });
 
@@ -325,6 +326,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
     : 'Completed transactions';
   const filteredEvents = rawEvents.filter((evt) => {
     if (filterStatus === 'PUBLISHED' && evt.status !== 'PUBLISHED') return false;
+    if (filterStatus === 'PRE_LAUNCH' && evt.status !== 'PRE_LAUNCH') return false;
     if (filterStatus === 'DRAFT' && evt.status !== 'DRAFT') return false;
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -565,6 +567,17 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
               Published ({rawEvents.filter((e) => e.status === 'PUBLISHED').length})
             </button>
             <button
+              onClick={() => setFilterStatus('PRE_LAUNCH')}
+              className={`px-3.5 py-1.5 rounded-lg transition-all flex items-center gap-1.5 font-semibold ${
+                filterStatus === 'PRE_LAUNCH'
+                  ? 'bg-white dark:bg-[#2B3140] text-indigo-800 dark:text-indigo-300 shadow-xs border border-indigo-200/80 dark:border-indigo-500/40 font-bold'
+                  : 'text-stone-600 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC] dark:hover:bg-[#222634]'
+              }`}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400" />
+              Pre-launch ({rawEvents.filter((e) => e.status === 'PRE_LAUNCH').length})
+            </button>
+            <button
               onClick={() => setFilterStatus('DRAFT')}
               className={`px-3.5 py-1.5 rounded-lg transition-all flex items-center gap-1.5 font-semibold ${
                 filterStatus === 'DRAFT'
@@ -650,6 +663,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                 <tbody className="divide-y divide-stone-100">
                   {filteredEvents.map((evt) => {
                     const isPublished = evt.status === 'PUBLISHED';
+                    const isPreLaunch = evt.status === 'PRE_LAUNCH';
                     const sold = evt.ticketsSold || 0;
                     const capacity = evt.totalCapacity || 1;
                     const percent = Math.min(100, Math.round((sold / capacity) * 100));
@@ -665,7 +679,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                     const canCancelEvent = uiPerms.canCancelOccurrence;
                     const canPreviewEvent = uiPerms.canPreviewEvent;
                     const canPublishOrUnpublish = uiPerms.canPublishOrUnpublish;
-                    const canDeleteEvent = uiPerms.canDeleteEvent && !isPublished && sold === 0;
+                    const canDeleteEvent = uiPerms.canDeleteEvent && evt.status === 'DRAFT' && sold === 0;
                     const canSeeEventRevenue = uiPerms.canViewOrders;
 
                     return (
@@ -737,6 +751,11 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
                                 Published
                               </span>
+                            ) : isPreLaunch ? (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-indigo-50 text-indigo-800 border border-indigo-300/80 shadow-2xs">
+                                <span className="w-1.5 h-1.5 rounded-full bg-indigo-600" />
+                                Pre-launch
+                              </span>
                             ) : evt.status === 'CANCELLED' ? (
                               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-rose-50 text-rose-800 border border-rose-300/80 shadow-2xs">
                                 <span className="w-1.5 h-1.5 rounded-full bg-rose-600" />
@@ -748,11 +767,11 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                 Draft
                               </span>
                             )}
-                            {evt.isManuallySoldOut ? (
+                            {!isPreLaunch && evt.isManuallySoldOut ? (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-rose-50 text-rose-800 border border-rose-300/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/35">
                                 Manually Sold Out
                               </span>
-                            ) : evt.isSoldOut ? (
+                            ) : !isPreLaunch && evt.isSoldOut ? (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-wider font-bold bg-stone-100 text-stone-700 border border-stone-300/80 dark:bg-[#242834] dark:text-[#CBC6BC] dark:border-[#3A4154]">
                                 Sold Out
                               </span>
@@ -825,6 +844,25 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                               </button>
                             )}
 
+                            {(isEventOwner || isPlatformAdmin) &&
+                              (isPreLaunch ||
+                                (evt.preLaunchWaitlistTotalCount ?? 0) > 0 ||
+                                (evt.preLaunchBroadcastStatus &&
+                                  evt.preLaunchBroadcastStatus !== 'NOT_STARTED')) && (
+                                <button
+                                  type="button"
+                                  data-testid={`open-pre-launch-waitlist-${evt.id}`}
+                                  onClick={() => setPreLaunchWaitlistEvent(evt)}
+                                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-indigo-50/90 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-700 hover:text-indigo-900 dark:text-indigo-300 border border-indigo-200/90 dark:border-indigo-500/35 text-[11px] font-mono font-semibold transition-colors shadow-2xs cursor-pointer"
+                                  title="View Pre-launch Notification List & Broadcast Status"
+                                >
+                                  <Bell className="w-3.5 h-3.5" />
+                                  {(evt.preLaunchWaitlistActiveCount ?? 0) > 0 && (
+                                    <span>{evt.preLaunchWaitlistActiveCount}</span>
+                                  )}
+                                </button>
+                              )}
+
                             {canViewWaitlist && (
                               <button
                                 type="button"
@@ -874,33 +912,23 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                               </button>
                             )}
 
-                            {uiPerms.canManageSoldOut && (isPublished || Boolean(evt.isManuallySoldOut)) && (
-                              evt.isManuallySoldOut ? (
+                            {uiPerms.canManageSoldOut &&
+                              (isPublished || Boolean(evt.isManuallySoldOut)) && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setSoldOutTarget({ event: evt, nextManuallySoldOut: false })
-                                  }
-                                  disabled={manualSoldOutMutation.isPending}
-                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:hover:bg-emerald-500/25 text-emerald-800 hover:text-emerald-900 dark:text-emerald-300 dark:hover:text-emerald-200 border border-emerald-300/80 dark:border-emerald-500/35 text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
-                                  title="Reopen ticket sales (respecting real remaining inventory)"
+                                  data-testid={`manage-sold-out-${evt.id}`}
+                                  onClick={() => setSoldOutModalEvent(evt)}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs cursor-pointer border ${
+                                    evt.isManuallySoldOut ||
+                                    evt.ticketTiers?.some((t) => Boolean(t.isManuallySoldOut))
+                                      ? 'bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-rose-800 hover:text-rose-900 dark:text-rose-300 dark:hover:text-rose-200 border-rose-300/80 dark:border-rose-500/35'
+                                      : 'bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border-stone-300 dark:border-[#3A4154]'
+                                  }`}
+                                  title="Manage manual Sold Out status for the entire event or individual ticket tiers"
                                 >
-                                  Reopen Ticket Sales
+                                  Sold Out
                                 </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setSoldOutTarget({ event: evt, nextManuallySoldOut: true })
-                                  }
-                                  disabled={manualSoldOutMutation.isPending}
-                                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border border-stone-300 dark:border-[#3A4154] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
-                                  title="Manually mark event as Sold Out"
-                                >
-                                  Mark as Sold Out
-                                </button>
-                              )
-                            )}
+                              )}
 
                             {canPublishOrUnpublish && (
                               isPublished ? (
@@ -912,23 +940,54 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                 >
                                   Unpublish
                                 </button>
-                              ) : (
-                                <button
-                                  onClick={() => publishMutation.mutate(evt.id)}
-                                  disabled={publishMutation.isPending}
-                                  className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50"
-                                  title="Publish event to Outside.vip"
-                                >
-                                  Publish
-                                </button>
-                              )
+                              ) : isPreLaunch ? (
+                                <>
+                                  <button
+                                    onClick={() => unpublishMutation.mutate(evt.id)}
+                                    disabled={unpublishMutation.isPending}
+                                    className="px-3 py-1.5 rounded-lg bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border border-stone-300 dark:border-[#3A4154] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50"
+                                    title="Move back to Draft (hide public pre-launch page)"
+                                  >
+                                    Unpublish
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setOpenSalesTarget(evt)}
+                                    disabled={publishMutation.isPending}
+                                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
+                                    title="Configure initial sellable capacities and publish live"
+                                  >
+                                    Open Sales
+                                  </button>
+                                </>
+                              ) : evt.status === 'DRAFT' ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => preLaunchMutation.mutate(evt.id)}
+                                    disabled={preLaunchMutation.isPending}
+                                    className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:hover:bg-indigo-500/25 text-indigo-800 hover:text-indigo-900 dark:text-indigo-300 border border-indigo-300/80 dark:border-indigo-500/35 text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
+                                    title="Announce event publicly with ticket sales disabled"
+                                  >
+                                    Announce
+                                  </button>
+                                  <button
+                                    onClick={() => publishMutation.mutate({ eventId: evt.id })}
+                                    disabled={publishMutation.isPending}
+                                    className="px-3 py-1.5 rounded-lg bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs disabled:opacity-50"
+                                    title="Publish event to Outside.vip"
+                                  >
+                                    Publish
+                                  </button>
+                                </>
+                              ) : null
                             )}
 
-                            {isPublished && (
+                            {(isPublished || isPreLaunch) && (
                               <Link
                                 to={`/events/${evt.slug}`}
                                 className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2E3446] dark:hover:border-[#49526B] transition-colors shadow-2xs"
-                                title="View Live Public Event"
+                                title={isPreLaunch ? 'View Public Pre-launch Page' : 'View Live Public Event'}
                               >
                                 <ExternalLink className="w-3.5 h-3.5" />
                               </Link>
@@ -1066,92 +1125,51 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
         </div>
       )}
 
-      {soldOutTarget && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="manual-sold-out-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-950/40 backdrop-blur-sm animate-in fade-in"
-        >
-          <div className="max-w-md w-full bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center gap-3">
-              <div
-                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
-                  soldOutTarget.nextManuallySoldOut
-                    ? 'bg-rose-50 border-rose-200 text-rose-600 dark:bg-rose-500/15 dark:border-rose-500/35 dark:text-rose-300'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-500/15 dark:border-emerald-500/35 dark:text-emerald-300'
-                }`}
-              >
-                <Ticket className="w-5 h-5" />
-              </div>
-              <div>
-                <h3
-                  id="manual-sold-out-modal-title"
-                  className="font-display font-bold text-base text-stone-900 dark:text-[#F3F1EC]"
-                >
-                  {soldOutTarget.nextManuallySoldOut
-                    ? 'Mark Event as Sold Out?'
-                    : 'Reopen Ticket Sales?'}
-                </h3>
-                <span className="text-[11px] font-mono text-stone-500 dark:text-[#9B958C]">
-                  {soldOutTarget.nextManuallySoldOut
-                    ? 'New ticket checkouts will be stopped immediately.'
-                    : 'Restores sales if ticket inventory remains.'}
-                </span>
-              </div>
-            </div>
+      <ManageTierAvailabilityModal
+        isOpen={Boolean(soldOutModalEvent)}
+        onClose={() => setSoldOutModalEvent(null)}
+        event={soldOutModalEvent}
+        onUpdated={({ event: updatedEvent, message }) => {
+          setSoldOutModalEvent((prev) =>
+            prev && prev.id === updatedEvent.id
+              ? { ...prev, ...updatedEvent }
+              : prev
+          );
+          showNotification('success', message);
+        }}
+        onError={(msg, statusCode) => {
+          if (statusCode === 401) {
+            clearSessionState?.();
+            return;
+          }
+          showNotification('error', msg);
+        }}
+      />
 
-            <p className="text-xs text-stone-600 dark:text-[#CBC6BC] leading-relaxed font-sans">
-              {soldOutTarget.nextManuallySoldOut ? (
-                <>
-                  Marking <strong className="text-stone-900 dark:text-[#F3F1EC]">"{soldOutTarget.event.title}"</strong> as Sold Out will show the public Sold Out state even when tickets remain available. New ticket checkouts will be stopped immediately. Customers with an existing checkout hold can still complete payment before their hold expires, existing confirmed orders remain valid, and ticket capacities are not modified.
-                </>
-              ) : (
-                <>
-                  Reopening ticket sales removes the manual sold-out override for <strong className="text-stone-900 dark:text-[#F3F1EC]">"{soldOutTarget.event.title}"</strong>. Normal ticket purchases will resume only if unpurchased capacity remains; if inventory is exhausted, the event remains Sold Out automatically.
-                </>
-              )}
-            </p>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setSoldOutTarget(null)}
-                disabled={manualSoldOutMutation.isPending}
-                className="px-4 py-2 rounded-xl border border-stone-200 dark:border-[#2E3446] text-xs font-mono text-stone-600 hover:text-stone-900 hover:bg-stone-50 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors shadow-2xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  manualSoldOutMutation.mutate({
-                    eventId: soldOutTarget.event.id,
-                    isManuallySoldOut: soldOutTarget.nextManuallySoldOut,
-                  })
-                }
-                disabled={manualSoldOutMutation.isPending}
-                className={`px-4 py-2 rounded-xl font-semibold text-xs font-mono uppercase tracking-wider transition-colors shadow-xs disabled:opacity-50 ${
-                  soldOutTarget.nextManuallySoldOut
-                    ? 'bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318]'
-                    : 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                }`}
-              >
-                {manualSoldOutMutation.isPending
-                  ? 'Saving...'
-                  : soldOutTarget.nextManuallySoldOut
-                    ? 'Confirm Mark Sold Out'
-                    : 'Confirm Reopen Sales'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <OpenTicketSalesModal
+        isOpen={Boolean(openSalesTarget)}
+        onClose={() => setOpenSalesTarget(null)}
+        event={openSalesTarget}
+        onPublished={({ publishedMessage, notifyMessage, notifyErrorMessage }) => {
+          if (notifyErrorMessage) {
+            showNotification('error', notifyErrorMessage);
+          } else {
+            showNotification('success', notifyMessage || publishedMessage);
+          }
+        }}
+        onPublishError={(msg) => showNotification('error', msg)}
+      />
 
       <OrganizerWaitlistModal
         isOpen={Boolean(waitlistEvent)}
         onClose={() => setWaitlistEvent(null)}
         event={waitlistEvent}
+      />
+
+      <OrganizerPreLaunchWaitlistModal
+        isOpen={Boolean(preLaunchWaitlistEvent)}
+        onClose={() => setPreLaunchWaitlistEvent(null)}
+        event={preLaunchWaitlistEvent}
       />
 
       <IssueComplimentaryTicketModal

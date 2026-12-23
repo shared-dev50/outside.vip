@@ -10,7 +10,7 @@ export type EventCategory =
   | 'SPORTS'
   | 'COMMUNITY';
 
-export type EventStatus = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED' | 'CANCELLED';
+export type EventStatus = 'DRAFT' | 'PRE_LAUNCH' | 'PUBLISHED' | 'ARCHIVED' | 'CANCELLED';
 
 export type RecurrenceFrequency = 'DAILY' | 'WEEKLY' | 'MONTHLY';
 
@@ -118,6 +118,8 @@ export interface TicketTier {
   status: TicketTierStatus;
   isHidden?: boolean;
   salesDisabled?: boolean;
+  isManuallySoldOut?: boolean;
+  manuallySoldOutAt?: string | null;
   isAvailable?: boolean;
   isSalesPending?: boolean;
   isSalesEnded?: boolean;
@@ -205,8 +207,16 @@ export interface Event {
   minPriceInCents?: number | null;
   currency?: string | null;
   isSoldOut?: boolean | null;
+  isPreLaunch?: boolean;
   isManuallySoldOut?: boolean;
   manuallySoldOutAt?: string | null;
+  preLaunchNotifiedAt?: string | null;
+  preLaunchBroadcastStatus?: PreLaunchBroadcastStatus;
+  preLaunchBroadcastEnqueuedAt?: string | null;
+  preLaunchBroadcastRecipientCount?: number | null;
+  preLaunchBroadcastError?: string | null;
+  preLaunchWaitlistActiveCount?: number;
+  preLaunchWaitlistTotalCount?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -828,6 +838,7 @@ export interface WaitlistOfferInfo {
   tierName: string;
   quantity: number;
   unitPriceInCents: number;
+  ticketSubtotalInCents?: number;
   totalInCents: number;
   currency: string;
   status: WaitlistOfferStatus;
@@ -859,8 +870,9 @@ export interface JoinWaitlistResult {
     customerEmail: string;
     quantity: number;
     status: WaitlistEntryStatus;
-    position: number;
+    position: number | null;
   };
+  position?: number | null;
   message: string;
 }
 
@@ -939,9 +951,137 @@ export interface EventListResponse {
   };
 }
 
+export type PreLaunchWaitlistEntryStatus = 'ACTIVE' | 'UNSUBSCRIBED' | 'CANCELLED';
+
+export type PreLaunchBroadcastStatus =
+  | 'NOT_STARTED'
+  | 'ENQUEUEING'
+  | 'ENQUEUED'
+  | 'ENQUEUE_FAILED';
+
+export type PreLaunchLaunchEmailDeliveryStatus =
+  | 'NOT_QUEUED'
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'SENT'
+  | 'FAILED_PERMANENT'
+  | 'CANCELLED';
+
+export interface JoinPreLaunchWaitlistInput {
+  fullName: string;
+  email: string;
+}
+
+export interface JoinPreLaunchWaitlistResult {
+  registered: boolean;
+  alreadyRegistered: boolean;
+  entry: {
+    id: string;
+    status: PreLaunchWaitlistEntryStatus;
+    createdAt: string;
+  };
+  message: string;
+}
+
+export interface InspectPreLaunchUnsubscribeResult {
+  valid: boolean;
+  status?: PreLaunchWaitlistEntryStatus;
+  alreadyUnsubscribed?: boolean;
+  eventTitle?: string;
+  eventSlug?: string;
+}
+
+export interface ConfirmPreLaunchUnsubscribeResult {
+  unsubscribed: boolean;
+  alreadyUnsubscribed: boolean;
+  status: PreLaunchWaitlistEntryStatus;
+  eventTitle: string;
+  eventSlug?: string;
+  message: string;
+}
+
+export interface OrganizerPreLaunchWaitlistEntry {
+  id: string;
+  fullName: string;
+  email: string;
+  status: PreLaunchWaitlistEntryStatus;
+  createdAt: string;
+  unsubscribedAt?: string | null;
+  cancelledAt?: string | null;
+  launchEmailStatus: PreLaunchLaunchEmailDeliveryStatus;
+  launchEmailSentAt?: string | null;
+  launchEmailAttempts: number;
+  launchEmailLastError?: string | null;
+}
+
+export interface OrganizerPreLaunchWaitlistResponse {
+  event: {
+    id: string;
+    title: string;
+    slug: string;
+    status: EventStatus;
+  };
+  summary: {
+    totalEntries: number;
+    activeCount: number;
+    unsubscribedCount: number;
+    cancelledCount: number;
+  };
+  broadcast: {
+    status: PreLaunchBroadcastStatus;
+    initiatedAt?: string | null;
+    initiatedByUserId?: string | null;
+    enqueuedAt?: string | null;
+    leaseExpiresAt?: string | null;
+    isStaleEnqueueing?: boolean;
+    recipientCount?: number | null;
+    error?: string | null;
+    canTrigger: boolean;
+    canRecover?: boolean;
+  };
+  delivery: {
+    totalQueuedRecords: number;
+    queuedCount: number;
+    sentCount: number;
+    failedCount: number;
+    cancelledCount: number;
+  };
+  pagination?: {
+    total: number;
+    limit: number;
+    offset: number;
+    hasMore: boolean;
+  };
+  entries: OrganizerPreLaunchWaitlistEntry[];
+}
+
+export interface TriggerPreLaunchBroadcastResponse {
+  broadcast: {
+    status: PreLaunchBroadcastStatus;
+    initiatedAt: string;
+    enqueuedAt: string;
+    recipientCount: number;
+    enqueuedCount: number;
+    alreadyExistedCount?: number;
+  };
+  message: string;
+}
+
+export interface PublishTierOverrideInput {
+  tierId: string;
+  totalCapacity?: number;
+  salesDisabled?: boolean;
+}
+
+export interface PublishEventOptions {
+  publishSeries?: boolean;
+  tierOverrides?: PublishTierOverrideInput[];
+}
+
 export interface OrganizerDashboardStats {
   totalEvents: number;
   publishedEvents: number;
+  preLaunchEvents?: number;
   draftEvents: number;
   ticketsSold: number;
   grossRevenueInCents: number;
@@ -960,6 +1100,12 @@ export interface OrganizerEventItem extends Event {
   manuallySoldOutAt?: string | null;
   revenueInCents: number;
   revenueFormatted: string;
+  preLaunchBroadcastStatus?: PreLaunchBroadcastStatus;
+  preLaunchBroadcastEnqueuedAt?: string | null;
+  preLaunchBroadcastRecipientCount?: number | null;
+  preLaunchBroadcastError?: string | null;
+  preLaunchWaitlistActiveCount?: number;
+  preLaunchWaitlistTotalCount?: number;
 }
 
 export type EventTeamRole = 'ADMIN' | 'HOST';

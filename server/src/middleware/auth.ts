@@ -326,6 +326,20 @@ export async function authenticateUser(
       fromUserCache: fromCache,
     };
 
+    // Hydrate the session-bound CSRF token on cookie-authenticated safe reads (GET/HEAD)
+    // so logged-in users opening direct links (e.g. /events/:slug or /pre-launch/unsubscribe)
+    // receive X-CSRF-Token immediately without waiting on /api/auth/me.
+    // Mark responses private/no-store + Vary: Cookie so shared caches can never cache a CSRF header.
+    if (
+      cookieToken &&
+      sessionRecord.csrfToken &&
+      (req.method === 'GET' || req.method === 'HEAD')
+    ) {
+      res.setHeader('X-CSRF-Token', sessionRecord.csrfToken);
+      res.vary('Cookie');
+      res.setHeader('Cache-Control', 'private, no-store');
+    }
+
     next();
   } catch (err) {
     next(err);

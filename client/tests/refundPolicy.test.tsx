@@ -340,7 +340,8 @@ describe('RefundPolicyPage & Footer integration', () => {
     expect(html).toContain('checked in for admission are generally not eligible');
 
     // Contact links
-    expect(html).toContain('mailto:outsidevip.events@gmail.com');
+    expect(html).toContain('mailto:support@out-side.vip');
+    expect(html).not.toContain('outsidevip.events@gmail.com');
     expect(html).toContain('https://out-side.vip');
 
     // Style guardrails: zero em dashes, en dashes, double dashes, or unnecessary hyphens

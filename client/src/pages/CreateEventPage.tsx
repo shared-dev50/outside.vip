@@ -8,6 +8,7 @@ import { EmailVerificationGate } from '../components/auth/EmailVerificationGate'
 import { AuthFormCard } from '../components/auth/AuthFormCard';
 import { PasswordInput } from '../components/common/PasswordInput';
 import { EventCoverImage } from '../components/events/EventCoverImage';
+import { OpenTicketSalesModal, OpenTicketSalesModalEvent } from '../components/organizer/OpenTicketSalesModal';
 import {
   EventCategory,
   RecurrenceFrequency,
@@ -199,6 +200,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
   const isSubmittingRef = useRef<boolean>(false);
   const createdDraftIdRef = useRef<string | null>(null);
   const hydratedEventKeyRef = useRef<string | null>(null);
+  const hydratedEventIdRef = useRef<string | null>(null);
   const handledStripeReturnRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
 
@@ -210,6 +212,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
   }, []);
 
   const [isCheckingStripeReadiness, setIsCheckingStripeReadiness] = useState(false);
+  const [isPreparingOpenSales, setIsPreparingOpenSales] = useState(false);
+  const [openSalesModalEvent, setOpenSalesModalEvent] =
+    useState<OpenTicketSalesModalEvent | null>(null);
   const [showStripeGateModal, setShowStripeGateModal] = useState(false);
   const [stripeAccountStatus, setStripeAccountStatus] =
     useState<StripeConnectedAccountStatus | null>(null);
@@ -224,6 +229,8 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
   const isAnyImageUploading = isUploadingImage || isUploadingGallery;
 
   const [youtubeVideoUrl, setYoutubeVideoUrl] = useState('');
+  // New events default Discover visibility to true for announcing/publishing;
+  // saving an ordinary DRAFT still forces showOnExplore=false until announced or published.
   const [showOnExplore, setShowOnExplore] = useState(true);
   const [hideGuestCount, setHideGuestCount] = useState(false);
   const [isPasswordProtected, setIsPasswordProtected] = useState(false);
@@ -265,7 +272,8 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
   const [dressCode, setDressCode] = useState('');
   const [doorPolicy, setDoorPolicy] = useState('');
 
-  const [currentStatus, setCurrentStatus] = useState<'DRAFT' | 'PUBLISHED' | 'CANCELLED'>('DRAFT');
+  const [currentStatus, setCurrentStatus] = useState<'DRAFT' | 'PRE_LAUNCH' | 'PUBLISHED' | 'CANCELLED'>('DRAFT');
+  const [copiedPreLaunchLink, setCopiedPreLaunchLink] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   const [showCancelModal, setShowCancelModal] = useState(false);
@@ -346,7 +354,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       setPlaceId(evt.placeId ?? null);
       setAgeRestriction(evt.ageRestriction || '18+');
       setDressCode(evt.dressCode || '');
-      setCurrentStatus(evt.status as 'DRAFT' | 'PUBLISHED' | 'CANCELLED');
+      setCurrentStatus(evt.status as 'DRAFT' | 'PRE_LAUNCH' | 'PUBLISHED' | 'CANCELLED');
 
       if (evt.seriesId) {
         setIsRecurring(true);
@@ -370,7 +378,16 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
         setFeatures(evt.features);
       }
       setYoutubeVideoUrl(evt.youtubeVideoUrl || '');
-      setShowOnExplore(evt.showOnExplore !== undefined ? evt.showOnExplore : true);
+      const isInitialLoadForDraft =
+        evt.status === 'DRAFT' && hydratedEventIdRef.current !== evt.id;
+      hydratedEventIdRef.current = evt.id;
+      if (evt.status === 'DRAFT') {
+        if (isInitialLoadForDraft) {
+          setShowOnExplore(true);
+        }
+      } else {
+        setShowOnExplore(Boolean(evt.showOnExplore));
+      }
       setHideGuestCount(evt.hideGuestCount !== undefined ? evt.hideGuestCount : false);
       setIsPasswordProtected(evt.isPasswordProtected !== undefined ? evt.isPasswordProtected : false);
       setPassword('');
@@ -1015,7 +1032,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
     }
   };
 
-  const buildPayload = (statusOverride?: 'DRAFT' | 'PUBLISHED') => {
+  const buildPayload = (statusOverride?: 'DRAFT' | 'PRE_LAUNCH' | 'PUBLISHED') => {
     const eventTz = timezone || DEFAULT_US_TIMEZONE;
     const formattedTiers = ticketTiers.map((tier) =>
       buildTicketTierPayload(tier, eventTz, toIsoValueInTimezone)
@@ -1078,7 +1095,8 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
         displayOrder: i,
       })),
       youtubeVideoUrl: youtubeVideoUrl.trim() || null,
-      showOnExplore,
+      showOnExplore:
+        (statusOverride || currentStatus) === 'DRAFT' ? false : showOnExplore,
       hideGuestCount,
       isPasswordProtected,
       ...(password.trim() ? { password: password.trim() } : {}),
@@ -1171,12 +1189,20 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
     void recheckStripeReadiness();
   }, [user, searchParams, setSearchParams, queryClient, auth]);
 
-  const validateBeforeSaveOrPublish = (publish: boolean): string | null => {
+  const validateBeforeSaveOrPublish = (
+    publish: boolean,
+    mode: 'draft' | 'pre_launch' | 'publish' = publish ? 'publish' : 'draft'
+  ): string | null => {
+    const willBePublic =
+      mode === 'publish' ||
+      mode === 'pre_launch' ||
+      currentStatus === 'PUBLISHED' ||
+      currentStatus === 'PRE_LAUNCH';
+
     if (isTicketsOnlyMode) {
-      const willBePublished = currentStatus === 'PUBLISHED';
       const ticketValidation = validateTicketTiers(ticketTiers, {
-        requireAtLeastOne: willBePublished,
-        requireVisibleForPublish: willBePublished,
+        requireAtLeastOne: willBePublic,
+        requireVisibleForPublish: willBePublic,
       });
       setTierValidationErrors(ticketValidation.tierErrors);
       if (!ticketValidation.isValid) {
@@ -1199,9 +1225,12 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
 
     const trimmedTitle = title.trim();
     if (!trimmedTitle || trimmedTitle.length < 2) {
-      const msg = publish
-        ? 'Event title must be at least 2 non-whitespace characters long to publish.'
-        : 'Event title must be at least 2 non-whitespace characters before saving.';
+      const msg =
+        mode === 'publish'
+          ? 'Event title must be at least 2 non-whitespace characters long to publish.'
+          : mode === 'pre_launch'
+          ? 'Event title must be at least 2 non-whitespace characters long to announce this event.'
+          : 'Event title must be at least 2 non-whitespace characters before saving.';
       setTitleValidationError(msg);
       return msg;
     }
@@ -1213,20 +1242,20 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       return 'Event end time must be after the start time.';
     }
 
-    if (publish) {
+    if (willBePublic) {
+      const actionLabel = mode === 'pre_launch' ? 'announcing this event' : 'publishing';
       if (!venueName.trim()) {
-        return 'Venue name is required before publishing.';
+        return `Venue name is required before ${actionLabel}.`;
       }
       if (!city.trim()) {
-        return 'City is required before publishing.';
+        return `City is required before ${actionLabel}.`;
       }
     }
 
     if (!isDetailsOnlyMode) {
-      const willBePublished = publish || currentStatus === 'PUBLISHED';
       const ticketValidation = validateTicketTiers(ticketTiers, {
-        requireAtLeastOne: willBePublished,
-        requireVisibleForPublish: willBePublished,
+        requireAtLeastOne: willBePublic,
+        requireVisibleForPublish: willBePublic,
       });
       setTierValidationErrors(ticketValidation.tierErrors);
       if (!ticketValidation.isValid) {
@@ -1238,19 +1267,21 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
   };
 
   const saveMutation = useMutation({
-    mutationFn: async ({ publish }: { publish: boolean }) => {
+    mutationFn: async ({ publish, preLaunch }: { publish: boolean; preLaunch?: boolean }) => {
       if (isSubmittingRef.current) {
         throw new Error('Save or publication already in progress. Please wait.');
       }
       isSubmittingRef.current = true;
 
       try {
-        const validationError = validateBeforeSaveOrPublish(publish);
+        const mode = publish ? 'publish' : preLaunch ? 'pre_launch' : 'draft';
+        const validationError = validateBeforeSaveOrPublish(publish, mode);
         if (validationError) {
           throw new Error(validationError);
         }
 
-        const payload = buildPayload(publish ? 'PUBLISHED' : undefined);
+        const statusOverride = publish ? 'PUBLISHED' : preLaunch ? 'PRE_LAUNCH' : undefined;
+        const payload = buildPayload(statusOverride);
         const targetEventId = id || createdDraftIdRef.current;
 
         let savedEventId = targetEventId || undefined;
@@ -1259,6 +1290,11 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
           savedEventId = res.event.id;
           if (publish && res.event.status !== 'PUBLISHED') {
             await api.organizer.publishEvent(savedEventId, isEditing ? applyToFuture : isRecurring);
+          } else if (preLaunch && res.event.status !== 'PRE_LAUNCH') {
+            await api.organizer.preLaunchEvent(savedEventId, {
+              preLaunchSeries: isEditing ? applyToFuture : isRecurring,
+              showOnExplore: payload.showOnExplore,
+            });
           }
         } else {
           const res = await api.organizer.createEvent(payload);
@@ -1269,16 +1305,21 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
           }
           if (publish && res.event.status !== 'PUBLISHED') {
             await api.organizer.publishEvent(savedEventId, isRecurring);
+          } else if (preLaunch && res.event.status !== 'PRE_LAUNCH') {
+            await api.organizer.preLaunchEvent(savedEventId, {
+              preLaunchSeries: isRecurring,
+              showOnExplore: payload.showOnExplore,
+            });
           }
         }
 
-        return { eventId: savedEventId, published: publish };
+        return { eventId: savedEventId, published: publish, preLaunched: Boolean(preLaunch) };
       } catch (err) {
         isSubmittingRef.current = false;
         throw err;
       }
     },
-    onSuccess: ({ eventId, published }) => {
+    onSuccess: ({ eventId, published, preLaunched }) => {
       setHasUnsavedChanges(false);
       setShowStripeGateModal(false);
       setStripeGateError(null);
@@ -1298,8 +1339,14 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
           ? isRecurring && !isEditing
             ? 'Recurring event series published live to Outside.vip discovery!'
             : 'Event published live to Outside.vip discovery!'
+          : preLaunched
+          ? isRecurring && !isEditing
+            ? 'Recurring event series announced! Your public preview links are active while ticket sales remain disabled.'
+            : 'Event announced! Your public preview page is live while ticket sales remain disabled.'
           : isRecurring && !isEditing
           ? 'Recurring event series saved as draft in PostgreSQL.'
+          : currentStatus === 'PRE_LAUNCH'
+          ? 'Pre-launch event changes saved.'
           : 'Event draft saved to PostgreSQL database.'
       );
 
@@ -1310,6 +1357,8 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
         isSubmittingRef.current = false;
         if (published) {
           setCurrentStatus('PUBLISHED');
+        } else if (preLaunched) {
+          setCurrentStatus('PRE_LAUNCH');
         }
       }
     },
@@ -1339,11 +1388,88 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
     },
   });
 
+  const handlePreLaunchClick = () => {
+    if (
+      isSubmittingRef.current ||
+      saveMutation.isPending ||
+      isCheckingStripeReadiness ||
+      isAnyImageUploading
+    ) {
+      return;
+    }
+
+    const validationError = validateBeforeSaveOrPublish(true, 'pre_launch');
+    if (validationError) {
+      showNotification('error', validationError);
+      return;
+    }
+
+    saveMutation.mutate({ publish: false, preLaunch: true });
+  };
+
+  const prepareOpenSalesModalForPreLaunch = async () => {
+    const targetEventId = id || createdDraftIdRef.current;
+    if (!targetEventId) return;
+
+    setIsPreparingOpenSales(true);
+    try {
+      let modalSourceEvent = existingData?.event;
+
+      // Save any pending editor changes while keeping PRE_LAUNCH status so the shared
+      // Open Ticket Sales flow uses persisted tier IDs and the latest edited tiers/details.
+      if (hasUnsavedChanges || !modalSourceEvent) {
+        const res = await api.organizer.updateEvent(
+          targetEventId,
+          buildPayload('PRE_LAUNCH')
+        );
+        setHasUnsavedChanges(false);
+        hydratedEventKeyRef.current = null;
+        queryClient.invalidateQueries({ queryKey: ['organizer-dashboard'] });
+        queryClient.invalidateQueries({ queryKey: ['organizer-events'] });
+        queryClient.invalidateQueries({ queryKey: ['organizer-event', res.event.id] });
+        modalSourceEvent = {
+          ...res.event,
+          preLaunchBroadcastStatus:
+            existingData?.event?.preLaunchBroadcastStatus ??
+            res.event.preLaunchBroadcastStatus,
+          preLaunchWaitlistActiveCount:
+            existingData?.event?.preLaunchWaitlistActiveCount ??
+            res.event.preLaunchWaitlistActiveCount,
+          preLaunchWaitlistTotalCount:
+            existingData?.event?.preLaunchWaitlistTotalCount ??
+            res.event.preLaunchWaitlistTotalCount,
+        };
+      }
+
+      setOpenSalesModalEvent({
+        id: modalSourceEvent.id,
+        title: modalSourceEvent.title,
+        slug: modalSourceEvent.slug,
+        seriesId: modalSourceEvent.seriesId,
+        ticketTiers: modalSourceEvent.ticketTiers,
+        preLaunchBroadcastStatus: modalSourceEvent.preLaunchBroadcastStatus,
+        preLaunchWaitlistActiveCount: modalSourceEvent.preLaunchWaitlistActiveCount,
+      });
+    } catch (err: any) {
+      if ((err?.statusCode || err?.status) === 401) {
+        auth?.clearSessionState?.();
+        return;
+      }
+      showNotification(
+        'error',
+        err?.message || 'Failed to save your pre-launch changes before opening ticket sales.'
+      );
+    } finally {
+      setIsPreparingOpenSales(false);
+    }
+  };
+
   const handlePublishClick = async () => {
     if (
       isSubmittingRef.current ||
       saveMutation.isPending ||
       isCheckingStripeReadiness ||
+      isPreparingOpenSales ||
       isAnyImageUploading
     ) {
       return;
@@ -1355,8 +1481,12 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       return;
     }
 
-    // Free events (all visible tiers priced at $0) can publish without Stripe onboarding
+    // Free events (all visible tiers priced at $0) skip Stripe preflight and proceed directly
     if (!hasVisiblePaidTicketTier(ticketTiers)) {
+      if (currentStatus === 'PRE_LAUNCH') {
+        await prepareOpenSalesModalForPreLaunch();
+        return;
+      }
       saveMutation.mutate({ publish: true });
       return;
     }
@@ -1371,6 +1501,10 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
 
       if (isStripeReadyForPaidPublishing(status)) {
         setIsCheckingStripeReadiness(false);
+        if (currentStatus === 'PRE_LAUNCH') {
+          await prepareOpenSalesModalForPreLaunch();
+          return;
+        }
         saveMutation.mutate({ publish: true });
         return;
       }
@@ -1390,6 +1524,10 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
       }
       // Fall back to authoritative backend check on publish if preflight status read fails
       setIsCheckingStripeReadiness(false);
+      if (currentStatus === 'PRE_LAUNCH') {
+        await prepareOpenSalesModalForPreLaunch();
+        return;
+      }
       saveMutation.mutate({ publish: true });
       return;
     } finally {
@@ -1415,8 +1553,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
     let savedDraftId = id || createdDraftIdRef.current;
 
     try {
-      // Preserve current event & ticket information as a draft before redirecting to Stripe
-      const draftPayload = buildPayload('DRAFT');
+      // Preserve current event & ticket information (and PRE_LAUNCH state if active) before redirecting to Stripe
+      const preservedStatus = currentStatus === 'PRE_LAUNCH' ? 'PRE_LAUNCH' : 'DRAFT';
+      const draftPayload = buildPayload(preservedStatus);
       if (savedDraftId) {
         const res = await api.organizer.updateEvent(savedDraftId, draftPayload);
         savedDraftId = res.event.id;
@@ -1641,6 +1780,10 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                   <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-50 text-emerald-700 border border-emerald-300 font-bold shrink-0">
                     Live
                   </span>
+                ) : currentStatus === 'PRE_LAUNCH' ? (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-indigo-50 text-indigo-700 border border-indigo-300 font-bold shrink-0">
+                    Pre-launch
+                  </span>
                 ) : currentStatus === 'CANCELLED' ? (
                   <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-rose-50 text-rose-700 border border-rose-300 font-bold shrink-0">
                     Cancelled
@@ -1703,7 +1846,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                     ? 'Saving...'
                     : isTicketsOnlyMode
                     ? 'Save Tickets'
-                    : currentStatus === 'PUBLISHED' && !canPublishOrUnpublish
+                    : currentStatus === 'PRE_LAUNCH' || (currentStatus === 'PUBLISHED' && !canPublishOrUnpublish)
                     ? 'Save Changes'
                     : 'Save Draft'}
                 </span>
@@ -1730,30 +1873,82 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                     Update Live
                   </button>
                 </div>
+              ) : currentStatus === 'PRE_LAUNCH' ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => unpublishMutation.mutate({})}
+                    disabled={unpublishMutation.isPending || isAnyImageUploading}
+                    className="px-3 py-2 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-300 text-xs font-mono font-semibold transition-colors disabled:opacity-50 shadow-2xs"
+                  >
+                    Unpublish
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="header-publish-btn"
+                    onClick={handlePublishClick}
+                    disabled={
+                      saveMutation.isPending ||
+                      isCheckingStripeReadiness ||
+                      isPreparingOpenSales ||
+                      isAnyImageUploading ||
+                      isSubmittingRef.current
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-stone-900 hover:bg-black text-white font-semibold text-xs font-mono uppercase tracking-wider transition-all duration-200 shadow-2xs disabled:opacity-50"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>
+                      {isCheckingStripeReadiness
+                        ? 'Checking...'
+                        : isPreparingOpenSales
+                        ? 'Saving...'
+                        : saveMutation.isPending
+                        ? 'Publishing...'
+                        : 'Publish & Open Sales'}
+                    </span>
+                  </button>
+                </div>
               ) : (
-                <button
-                  type="button"
-                  data-testid="header-publish-btn"
-                  onClick={handlePublishClick}
-                  disabled={
-                    saveMutation.isPending ||
-                    isCheckingStripeReadiness ||
-                    isAnyImageUploading ||
-                    isSubmittingRef.current
-                  }
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-stone-900 hover:bg-black text-white font-semibold text-xs font-mono uppercase tracking-wider transition-all duration-200 shadow-2xs disabled:opacity-50"
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span>
-                    {isCheckingStripeReadiness
-                      ? 'Checking...'
-                      : saveMutation.isPending
-                      ? 'Publishing...'
-                      : isRecurring && !isEditing
-                      ? 'Publish Series'
-                      : 'Publish Live'}
-                  </span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="header-pre-launch-btn"
+                    onClick={handlePreLaunchClick}
+                    disabled={
+                      saveMutation.isPending ||
+                      isCheckingStripeReadiness ||
+                      isAnyImageUploading ||
+                      isSubmittingRef.current
+                    }
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-300 font-semibold text-xs font-mono uppercase tracking-wider transition-colors shadow-2xs disabled:opacity-50"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Announce Event</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="header-publish-btn"
+                    onClick={handlePublishClick}
+                    disabled={
+                      saveMutation.isPending ||
+                      isCheckingStripeReadiness ||
+                      isAnyImageUploading ||
+                      isSubmittingRef.current
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-stone-900 hover:bg-black text-white font-semibold text-xs font-mono uppercase tracking-wider transition-all duration-200 shadow-2xs disabled:opacity-50"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>
+                      {isCheckingStripeReadiness
+                        ? 'Checking...'
+                        : saveMutation.isPending
+                        ? 'Publishing...'
+                        : isRecurring && !isEditing
+                        ? 'Publish Series'
+                        : 'Publish Live'}
+                    </span>
+                  </button>
+                </div>
               )
             )}
           </div>
@@ -2987,6 +3182,37 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                   </p>
                 </div>
 
+                {currentStatus === 'PRE_LAUNCH' && existingData?.event?.slug && (
+                  <div
+                    data-testid="pre-launch-public-link-banner"
+                    className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-xs font-mono font-bold uppercase text-indigo-900 flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Pre-launch Public Link Active</span>
+                      </div>
+                      <p className="text-[11px] font-mono text-indigo-800 truncate">
+                        {typeof window !== 'undefined' ? window.location.origin : 'https://outside.vip'}/events/{existingData.event.slug}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = `${typeof window !== 'undefined' ? window.location.origin : 'https://outside.vip'}/events/${existingData.event.slug}`;
+                        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                          void navigator.clipboard.writeText(url);
+                        }
+                        setCopiedPreLaunchLink(true);
+                        setTimeout(() => setCopiedPreLaunchLink(false), 2000);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-mono font-semibold shrink-0 transition-colors"
+                    >
+                      {copiedPreLaunchLink ? 'Copied!' : 'Copy Public Link'}
+                    </button>
+                  </div>
+                )}
+
                 <div className="p-5 rounded-xl border border-stone-200 bg-[#FAF8F5] space-y-4">
                   <div className="flex items-center gap-2">
                     <Shield className="w-4 h-4 text-stone-700" />
@@ -3005,6 +3231,8 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                         <label className="relative inline-flex items-center cursor-pointer">
                           <input
                             type="checkbox"
+                            data-testid="show-on-explore-toggle"
+                            aria-label="Show on Explore"
                             checked={showOnExplore}
                             onChange={(e) => {
                               setShowOnExplore(e.target.checked);
@@ -3016,7 +3244,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                         </label>
                       </div>
                       <p className="text-[11px] text-stone-500 font-sans leading-normal">
-                        When enabled, published occurrences appear in Outside.vip search and discovery catalogue. When disabled, the event is accessible only via direct link.
+                        {currentStatus === 'DRAFT'
+                          ? 'Draft events always remain private while saved as Draft. When you announce or publish this event, Show on Explore defaults to ON — turn it off for a direct-link-only page.'
+                          : 'When enabled, Pre-launch and Published occurrences appear in Outside.vip Discover and search. When disabled, the event remains accessible via its direct link.'}
                       </p>
                     </div>
 
@@ -3405,6 +3635,11 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                         <div className="absolute top-2.5 right-2.5 z-10 px-2 py-0.5 rounded bg-black/80 text-white font-mono text-[10px] font-bold uppercase">
                           {category}
                         </div>
+                        {currentStatus === 'PRE_LAUNCH' && (
+                          <div className="absolute top-2.5 left-2.5 z-10 px-2 py-0.5 rounded bg-indigo-600 text-white font-mono text-[10px] font-bold uppercase">
+                            Pre-launch
+                          </div>
+                        )}
                         {isRecurring && (
                           <div className="absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded bg-blue-900/90 text-white font-mono text-[10px] font-bold uppercase flex items-center gap-1">
                             <Repeat className="w-3 h-3" />
@@ -3440,11 +3675,13 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                             {venueName || city || country || 'United States'}
                           </span>
                           <span className="font-bold text-stone-900 font-mono text-xs">
-                            {(() => {
-                              const minDisplay = computeVisibleMinDisplayPrice(ticketTiers);
-                              if (minDisplay === null) return 'Price TBD';
-                              return minDisplay === 0 ? 'Free' : `From $${minDisplay.toFixed(2)}`;
-                            })()}
+                            {currentStatus === 'PRE_LAUNCH'
+                              ? 'Coming Soon'
+                              : (() => {
+                                  const minDisplay = computeVisibleMinDisplayPrice(ticketTiers);
+                                  if (minDisplay === null) return 'Price TBD';
+                                  return minDisplay === 0 ? 'Free' : `From $${minDisplay.toFixed(2)}`;
+                                })()}
                           </span>
                         </div>
                         {features.length > 0 && (
@@ -3531,7 +3768,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                     <span>Back: Tickets & Policies</span>
                   </button>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     {canSaveChanges && (
                       <button
                         type="button"
@@ -3541,9 +3778,31 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                       >
                         {saveMutation.isPending
                           ? 'Saving...'
-                          : currentStatus === 'PUBLISHED' && !canPublishOrUnpublish
+                          : currentStatus === 'PRE_LAUNCH' || (currentStatus === 'PUBLISHED' && !canPublishOrUnpublish)
                           ? 'Save Changes'
                           : 'Save Draft'}
+                      </button>
+                    )}
+
+                    {canPublishOrUnpublish && currentStatus === 'DRAFT' && (
+                      <button
+                        type="button"
+                        data-testid="launch-pre-launch-btn"
+                        onClick={handlePreLaunchClick}
+                        disabled={
+                          saveMutation.isPending ||
+                          isCheckingStripeReadiness ||
+                          isAnyImageUploading ||
+                          isSubmittingRef.current
+                        }
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-mono text-xs font-semibold uppercase tracking-wider transition-colors shadow-2xs disabled:opacity-50"
+                      >
+                        <Clock className="w-4 h-4" />
+                        <span>
+                          {isRecurring && !isEditing
+                            ? `Announce All ${occurrenceSchedulePreview.length}`
+                            : 'Announce Event'}
+                        </span>
                       </button>
                     )}
 
@@ -3561,6 +3820,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                         disabled={
                           saveMutation.isPending ||
                           isCheckingStripeReadiness ||
+                          isPreparingOpenSales ||
                           isAnyImageUploading ||
                           isSubmittingRef.current
                         }
@@ -3570,12 +3830,16 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
                         <span>
                           {isCheckingStripeReadiness
                             ? 'Checking...'
+                            : isPreparingOpenSales
+                            ? 'Saving...'
                             : saveMutation.isPending
                             ? 'Publishing...'
                             : isRecurring && !isEditing
                             ? `Publish All ${occurrenceSchedulePreview.length} Occurrences`
                             : currentStatus === 'PUBLISHED'
                             ? 'Update Live'
+                            : currentStatus === 'PRE_LAUNCH'
+                            ? 'Publish & Open Sales'
                             : 'Publish Live'}
                         </span>
                       </button>
@@ -3634,6 +3898,45 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
           </div>
         </div>
       )}
+
+      <OpenTicketSalesModal
+        isOpen={Boolean(openSalesModalEvent)}
+        onClose={() => setOpenSalesModalEvent(null)}
+        event={openSalesModalEvent}
+        onPublished={({ event: publishedEv, publishedMessage, notifyMessage, notifyErrorMessage }) => {
+          setCurrentStatus('PUBLISHED');
+          setHasUnsavedChanges(false);
+          hydratedEventKeyRef.current = null;
+          if (publishedEv?.ticketTiers) {
+            const tierTz = publishedEv.timezone || timezone || DEFAULT_US_TIMEZONE;
+            setTicketTiers(
+              publishedEv.ticketTiers.map((tier) =>
+                mapExistingTicketTierToForm(tier, tierTz, toInputValueInTimezone)
+              )
+            );
+          }
+          if (notifyErrorMessage) {
+            showNotification('error', notifyErrorMessage);
+          } else {
+            showNotification('success', notifyMessage || publishedMessage);
+          }
+        }}
+        onStripeOnboardingRequired={() => {
+          setStripeGateError(null);
+          setStripeGateNotice(null);
+          setShowStripeGateModal(true);
+          void loadSupportedCountriesIfNeeded();
+          void api.finance
+            .getStatus()
+            .then((status) => {
+              setStripeAccountStatus(status);
+              if (status.country) {
+                setStripeSelectedCountry(status.country);
+              }
+            })
+            .catch(() => {});
+        }}
+      />
 
       <StripeOnboardingGateModal
         isOpen={showStripeGateModal}

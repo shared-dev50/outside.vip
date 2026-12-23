@@ -24,6 +24,8 @@ import {
 import { resolveOrderFeeBreakdown } from '../checkout/checkout.financials.js';
 import { recordTicketRefundLedgerInTx } from '../finance/ledger.service.js';
 import { processWaitlistForTier } from '../waitlist/waitlist.service.js';
+import { enqueueTicketCancelledEmail } from '../notifications/emailOutbox.service.js';
+import { normalizeEmail } from '../../config/env.js';
 import { isTicketTierHidden, isTicketTierSalesDisabled } from '../../utils/ticketTierState.js';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors.js';
 
@@ -96,12 +98,15 @@ export interface ExecuteLocalFreeCancellationResult {
   plan: LocalFreeTicketCancellationPlan;
   inventoryRestoredCount: number;
   tiersToAdvanceWaitlist: string[];
+  enqueuedEmailCount?: number;
 }
 
 interface LockedTicketRow {
   id: string;
   orderId: string;
   ticketTierId: string;
+  attendeeName?: string | null;
+  attendeeEmail?: string | null;
   status: TicketStatus;
   checkedInAt: Date | null;
   allocatedGrossInCents: number | null;
@@ -506,7 +511,7 @@ export async function initiateTicketRefundInTx(
  * canonical TicketTier lock order (`id ASC`).
  * Returns tier IDs eligible for post-commit waitlist advancement.
  */
-async function restoreTierInventoryForTicketsInTx(
+export async function restoreTierInventoryForTicketsInTx(
   tx: Prisma.TransactionClient,
   params: {
     eventId: string;
@@ -540,6 +545,8 @@ async function restoreTierInventoryForTicketsInTx(
       status: TicketTierStatus;
       isHidden: boolean;
       salesDisabled: boolean;
+      isManuallySoldOut: boolean;
+      salesStartAt: Date | null;
       salesEndAt: Date | null;
       waitlistEnabled: boolean;
       totalCapacity: number;
@@ -552,6 +559,8 @@ async function restoreTierInventoryForTicketsInTx(
       status,
       "isHidden",
       "salesDisabled",
+      "isManuallySoldOut",
+      "salesStartAt",
       "salesEndAt",
       "waitlistEnabled",
       "totalCapacity",
@@ -573,6 +582,7 @@ async function restoreTierInventoryForTicketsInTx(
 
     const tierHidden = isTicketTierHidden(tier);
     const tierSalesDisabled = isTicketTierSalesDisabled(tier);
+    const tierSalesPending = Boolean(tier.salesStartAt && tier.salesStartAt > now);
     const tierSalesEnded = Boolean(tier.salesEndAt && tier.salesEndAt < now);
 
     // Do not restore capacity automatically when tier sales are disabled/closed,
@@ -587,7 +597,12 @@ async function restoreTierInventoryForTicketsInTx(
     const actualDecrement = Math.min(requestedRestore, Math.max(0, tier.soldQuantity));
     const newSold = Math.max(0, tier.soldQuantity - actualDecrement);
     const availableAfter = tier.totalCapacity - newSold - tier.reservedQuantity;
-    const tierOpenForPublicWaitlist = !tierHidden && !tierSalesDisabled && !tierSalesEnded;
+    const tierOpenForPublicWaitlist =
+      !tier.isManuallySoldOut &&
+      !tierHidden &&
+      !tierSalesDisabled &&
+      !tierSalesPending &&
+      !tierSalesEnded;
 
     await tx.ticketTier.update({
       where: { id: tier.id },
@@ -970,9 +985,17 @@ export async function executeLocalFreeTicketCancellationInTx(
   const uniqueTicketIds = Array.from(new Set(params.ticketIds)).sort();
 
   const orderRows = await tx.$queryRaw<
-    Array<{ id: string; eventId: string; totalInCents: number; isComplimentary?: boolean }>
+    Array<{
+      id: string;
+      eventId: string;
+      orderNumber?: string;
+      customerName?: string | null;
+      customerEmail?: string | null;
+      totalInCents: number;
+      isComplimentary?: boolean;
+    }>
   >`
-    SELECT id, "eventId", "totalInCents", "isComplimentary"
+    SELECT id, "eventId", "orderNumber", "customerName", "customerEmail", "totalInCents", "isComplimentary"
     FROM "Order"
     WHERE id = ${params.orderId}
     FOR UPDATE
@@ -989,6 +1012,8 @@ export async function executeLocalFreeTicketCancellationInTx(
             id,
             "orderId",
             "ticketTierId",
+            "attendeeName",
+            "attendeeEmail",
             status,
             "checkedInAt",
             "allocatedGrossInCents",
@@ -1011,9 +1036,10 @@ export async function executeLocalFreeTicketCancellationInTx(
   const tierIds = Array.from(new Set(lockedTickets.map((t) => t.ticketTierId)));
   const tiers = await tx.ticketTier.findMany({
     where: { id: { in: tierIds } },
-    select: { id: true, priceInCents: true },
+    select: { id: true, name: true, priceInCents: true },
   });
   const tierPriceMap = new Map(tiers.map((t) => [t.id, t.priceInCents]));
+  const tierNameMap = new Map(tiers.map((t) => [t.id, t.name || 'Event Ticket']));
 
   const existingLocks = await tx.orderRefundTicket.findMany({
     where: {
@@ -1052,8 +1078,12 @@ export async function executeLocalFreeTicketCancellationInTx(
   });
 
   const now = new Date();
-  await tx.ticket.updateMany({
-    where: { id: { in: plan.ticketIds }, orderId: lockedOrder.id },
+  const updateRes = await tx.ticket.updateMany({
+    where: {
+      id: { in: plan.ticketIds },
+      orderId: lockedOrder.id,
+      status: { notIn: [TicketStatus.CANCELLED, TicketStatus.REFUNDED] },
+    },
     data: {
       status: TicketStatus.CANCELLED,
       cancelledAt: now,
@@ -1075,10 +1105,127 @@ export async function executeLocalFreeTicketCancellationInTx(
     tiersToAdvanceWaitlist = invRes.tiersToAdvanceWaitlist;
   }
 
+  // Enqueue durable TICKET_CANCELLED EmailOutbox notification(s) inside the same transaction,
+  // strictly for tickets that were actually transitioned to CANCELLED, grouped by normalized recipient email.
+  let enqueuedEmailCount = 0;
+  const actuallyCancelledCount = updateRes?.count ?? 0;
+  if (
+    actuallyCancelledCount > 0 &&
+    typeof (tx as any)?.emailOutbox?.createMany === 'function'
+  ) {
+    const [eventRecord, remainingActiveTickets] = await Promise.all([
+      tx.event.findUnique({
+        where: { id: lockedOrder.eventId },
+        select: {
+          id: true,
+          title: true,
+          startAt: true,
+          timezone: true,
+          venueName: true,
+        },
+      }),
+      tx.ticket.findMany({
+        where: {
+          orderId: lockedOrder.id,
+          status: { notIn: [TicketStatus.CANCELLED, TicketStatus.REFUNDED] },
+        },
+        select: {
+          id: true,
+          attendeeEmail: true,
+        },
+      }),
+    ]);
+
+    const orderFallbackEmail = lockedOrder.customerEmail?.trim() || '';
+    const orderFallbackName = lockedOrder.customerName?.trim() || 'Guest';
+
+    const remainingActiveByRecipient = new Map<string, number>();
+    for (const activeTicket of remainingActiveTickets) {
+      const rawEmail = activeTicket.attendeeEmail?.trim() || orderFallbackEmail;
+      if (!rawEmail) continue;
+      const normalized = normalizeEmail(rawEmail);
+      remainingActiveByRecipient.set(
+        normalized,
+        (remainingActiveByRecipient.get(normalized) ?? 0) + 1
+      );
+    }
+
+    const cancelledTicketMap = new Map(lockedTickets.map((t) => [t.id, t]));
+    const recipientGroups = new Map<
+      string,
+      {
+        recipientName: string;
+        ticketIds: string[];
+        tierCounts: Map<string, number>;
+      }
+    >();
+
+    for (const ticketId of plan.ticketIds) {
+      const ticket = cancelledTicketMap.get(ticketId);
+      if (!ticket) continue;
+      const rawEmail = ticket.attendeeEmail?.trim() || orderFallbackEmail;
+      if (!rawEmail) continue;
+      const normalized = normalizeEmail(rawEmail);
+      const tierName = tierNameMap.get(ticket.ticketTierId) || 'Event Ticket';
+
+      let group = recipientGroups.get(normalized);
+      if (!group) {
+        group = {
+          recipientName: ticket.attendeeName?.trim() || orderFallbackName,
+          ticketIds: [],
+          tierCounts: new Map<string, number>(),
+        };
+        recipientGroups.set(normalized, group);
+      }
+      group.ticketIds.push(ticket.id);
+      group.tierCounts.set(tierName, (group.tierCounts.get(tierName) ?? 0) + 1);
+    }
+
+    const orderRemainingActiveCount = remainingActiveTickets.length;
+    const sortedRecipients = Array.from(recipientGroups.keys()).sort();
+
+    for (const recipientEmail of sortedRecipients) {
+      const group = recipientGroups.get(recipientEmail)!;
+      const recipientRemainingActiveCount =
+        remainingActiveByRecipient.get(recipientEmail) ?? 0;
+      const items = Array.from(group.tierCounts.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([tierName, quantity]) => ({ tierName, quantity }));
+
+      const outboxRes = await enqueueTicketCancelledEmail(tx, {
+        eventId: lockedOrder.eventId,
+        orderId: lockedOrder.id,
+        recipientEmail,
+        cancelledTicketIds: group.ticketIds,
+        snapshot: {
+          orderNumber: lockedOrder.orderNumber || lockedOrder.id,
+          recipientName: group.recipientName,
+          eventTitle: eventRecord?.title || 'Outside.vip Event',
+          eventStartAtIso: eventRecord?.startAt ? eventRecord.startAt.toISOString() : null,
+          eventTimezone: eventRecord?.timezone || null,
+          venueName: eventRecord?.venueName || null,
+          cancelledQuantity: group.ticketIds.length,
+          isPartialCancellation: orderRemainingActiveCount > 0,
+          recipientRemainingActiveCount,
+          orderRemainingActiveCount,
+          isComplimentary: isComplimentaryOrder,
+          cancellationReason: plan.reason?.trim() || null,
+          cancelledAtIso: now.toISOString(),
+          items,
+        },
+      });
+
+      if (outboxRes.enqueued) {
+        enqueuedEmailCount += 1;
+      }
+    }
+  }
+
   return {
     plan,
     inventoryRestoredCount,
     tiersToAdvanceWaitlist,
+    enqueuedEmailCount,
   };
 }
 

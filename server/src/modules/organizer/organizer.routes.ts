@@ -12,9 +12,11 @@ import {
   getOrganizerEventById,
   createOrganizerEvent,
   updateOrganizerEvent,
+  preLaunchEvent,
   publishEvent,
   unpublishEvent,
   setEventManualSoldOut,
+  setTicketTierManualSoldOut,
   deleteOrganizerEvent,
   cancelOrganizerEvent,
   cancelOrganizerSeries,
@@ -42,6 +44,11 @@ import {
 } from '../refunds/refund.controller.js';
 import { handleIssueComplimentaryTickets } from './complimentaryTickets.controller.js';
 import { handleGetOrganizerWaitlist } from '../waitlist/waitlist.controller.js';
+import {
+  handleGetOrganizerPreLaunchWaitlist,
+  handleNotifyPreLaunchWaitlist,
+  handleRecoverPreLaunchWaitlistBroadcast,
+} from '../preLaunchWaitlist/preLaunchWaitlist.controller.js';
 import { uploadCoverMiddleware } from '../../middleware/upload.js';
 import { financeRouter } from '../finance/finance.routes.js';
 import {
@@ -115,13 +122,22 @@ organizerRouter.get('/events', listOrganizerEvents);
 organizerRouter.post('/events', createOrganizerEvent);
 organizerRouter.get('/events/:id', getOrganizerEventById);
 organizerRouter.get('/events/:id/waitlist', handleGetOrganizerWaitlist);
+organizerRouter.get('/events/:id/pre-launch-waitlist', handleGetOrganizerPreLaunchWaitlist);
+organizerRouter.post('/events/:id/pre-launch-waitlist/notify', handleNotifyPreLaunchWaitlist);
+organizerRouter.post(
+  '/events/:id/pre-launch-waitlist/notify/recover',
+  handleRecoverPreLaunchWaitlistBroadcast
+);
 organizerRouter.post('/events/:eventId/complimentary-tickets', handleIssueComplimentaryTickets);
 organizerRouter.put('/events/:id', updateOrganizerEvent);
 organizerRouter.patch('/events/:id', updateOrganizerEvent);
+organizerRouter.post('/events/:id/pre-launch', preLaunchEvent);
 organizerRouter.post('/events/:id/publish', publishEvent);
 organizerRouter.post('/events/:id/unpublish', unpublishEvent);
 organizerRouter.post('/events/:id/sold-out', setEventManualSoldOut);
 organizerRouter.patch('/events/:id/sold-out', setEventManualSoldOut);
+organizerRouter.post('/events/:id/tiers/:tierId/sold-out', setTicketTierManualSoldOut);
+organizerRouter.patch('/events/:id/tiers/:tierId/sold-out', setTicketTierManualSoldOut);
 organizerRouter.post('/events/:id/cancel', cancelOrganizerEvent);
 organizerRouter.delete('/events/:id', deleteOrganizerEvent);
 organizerRouter.get('/series/:id', getOrganizerSeries);

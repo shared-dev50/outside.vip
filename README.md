@@ -26,4 +26,4 @@ Outside.vip brings event discovery, checkout, digital pass delivery, and event m
 
 ## Contact
 
-For general inquiries or support, contact [outsidevip.events@gmail.com](mailto:outsidevip.events@gmail.com).
+For general inquiries or support, contact [support@out-side.vip](mailto:support@out-side.vip).

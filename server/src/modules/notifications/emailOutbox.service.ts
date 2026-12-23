@@ -4,17 +4,27 @@ import {
   EmailOutbox,
   EmailOutboxStatus,
   EmailOutboxType,
+  EventStatus,
   OrderRefundStatus,
   OrderStatus,
+  PreLaunchWaitlistEntryStatus,
   Prisma,
+  TicketTierStatus,
+  WaitlistOfferStatus,
 } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import { env, normalizeEmail } from '../../config/env.js';
 import { getRedisClient } from '../../lib/redis.js';
+import { isTicketTierHidden, isTicketTierSalesDisabled } from '../../utils/ticketTierState.js';
+import { recordCapturedWaitlistEmailForTest } from '../waitlist/waitlistEmail.service.js';
 import {
   buildOrderTicketAccessUrl,
   buildPasswordResetUrl,
+  buildPreLaunchUnsubscribeUrl,
+  buildPublicEventUrl,
   buildSingleTicketAccessUrl,
+  buildWaitlistOfferClaimUrl,
+  buildWaitlistOfferDeclineUrl,
   BUYER_REFUND_TEMPLATE_VERSION,
   BuyerRefundContentSnapshot,
   BuyerRefundNotificationKind,
@@ -34,6 +44,10 @@ import {
   OrderConfirmationSnapshotItem,
   PASSWORD_RESET_TEMPLATE_VERSION,
   PasswordResetContentSnapshot,
+  PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION,
+  PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION,
+  PreLaunchConfirmationContentSnapshot,
+  PreLaunchTicketsLiveContentSnapshot,
   resolveEmailFrom,
   sanitizeEmailLogMessage,
   sendBuyerRefundEmail,
@@ -42,7 +56,16 @@ import {
   sendLatePaymentRefundEmail,
   sendOrderConfirmationEmail,
   sendPasswordResetEmail,
+  sendPreLaunchConfirmationEmail,
+  sendPreLaunchTicketsLiveEmail,
+  sendTicketCancelledEmail,
+  sendWaitlistOfferResendEmail,
+  TICKET_CANCELLED_TEMPLATE_VERSION,
+  TicketCancelledContentSnapshot,
+  WAITLIST_OFFER_TEMPLATE_VERSION,
+  WaitlistOfferContentSnapshot,
 } from '../../lib/email.service.js';
+import { signPreLaunchUnsubscribeToken } from '../preLaunchWaitlist/preLaunchWaitlist.tokens.js';
 import {
   filterEligiblePdfTickets,
   generateTicketsPdf,
@@ -186,6 +209,175 @@ export function buildPasswordResetDedupeKey(passwordResetTokenId: string): strin
 
 export function buildPasswordResetIdempotencyKey(passwordResetTokenId: string): string {
   return `password-reset:${passwordResetTokenId}`;
+}
+
+export const WAITLIST_OFFER_DELIVERY_SECRET_PREFIX = 'wlot_delivery:';
+
+function deriveWaitlistOfferDeliveryKey(): Buffer {
+  const secret =
+    process.env.SESSION_SECRET?.trim() ||
+    env.SESSION_SECRET.trim() ||
+    env.JWT_SECRET.trim();
+  return crypto
+    .createHash('sha256')
+    .update(`outside_waitlist_offer_delivery_v1:${secret}`, 'utf8')
+    .digest();
+}
+
+export function encryptWaitlistOfferDeliveryToken(rawToken: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deriveWaitlistOfferDeliveryKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(rawToken, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptWaitlistOfferDeliveryToken(cipherPayload: string): string | null {
+  try {
+    const parts = cipherPayload.split(':');
+    if (parts.length !== 3) return null;
+    const [ivHex, authTagHex, encryptedHex] = parts;
+    const iv = Buffer.from(ivHex, 'hex');
+    const authTag = Buffer.from(authTagHex, 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', deriveWaitlistOfferDeliveryKey(), iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(encryptedHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function buildWaitlistOfferDedupeKey(offerId: string): string {
+  return `waitlist_offer:${offerId}`;
+}
+
+export function buildWaitlistOfferIdempotencyKey(offerId: string): string {
+  return `waitlist-offer:${offerId}`;
+}
+
+/**
+ * Enqueues a durable WAITLIST_OFFER EmailOutbox record inside the caller's PostgreSQL
+ * transaction. Intentionally excludes raw offer tokens and token-bearing URLs from the snapshot.
+ */
+export async function enqueueWaitlistOfferEmail(
+  tx: Prisma.TransactionClient,
+  params: {
+    outboxId?: string;
+    offerId: string;
+    eventId: string;
+    eventTitle: string;
+    eventSlug: string;
+    tierName: string;
+    quantity: number;
+    recipientEmail: string;
+    customerName: string;
+    expiresInMinutes: number;
+    expiresAt: Date;
+    clientOrigin?: string | null;
+    fromEmail?: string | null;
+  }
+): Promise<{ outboxId: string; dedupeKey: string; idempotencyKey: string }> {
+  const dedupeKey = buildWaitlistOfferDedupeKey(params.offerId);
+  const idempotencyKey = buildWaitlistOfferIdempotencyKey(params.offerId);
+  const resolvedFromEmail =
+    (typeof params.fromEmail === 'string'
+      ? params.fromEmail.replace(/[\r\n]+/g, ' ').trim().replace(/^["']+|["']+$/g, '').trim()
+      : '') || resolveEmailFrom();
+
+  const snapshot: WaitlistOfferContentSnapshot = {
+    templateVersion: WAITLIST_OFFER_TEMPLATE_VERSION,
+    waitlistOfferId: params.offerId,
+    eventId: params.eventId,
+    clientOrigin: normalizeClientOrigin(params.clientOrigin),
+    fromEmail: resolvedFromEmail,
+    customerName: params.customerName,
+    eventTitle: params.eventTitle,
+    eventSlug: params.eventSlug,
+    tierName: params.tierName,
+    quantity: params.quantity,
+    expiresInMinutes: params.expiresInMinutes,
+    expiresAtIso: params.expiresAt.toISOString(),
+  };
+
+  const created = await tx.emailOutbox.create({
+    data: {
+      ...(params.outboxId ? { id: params.outboxId } : {}),
+      dedupeKey,
+      type: EmailOutboxType.WAITLIST_OFFER,
+      status: EmailOutboxStatus.PENDING,
+      orderId: null,
+      eventId: params.eventId,
+      recipientEmail: normalizeEmail(params.recipientEmail),
+      idempotencyKey,
+      templateVersion: snapshot.templateVersion,
+      contentSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+      attempts: 0,
+      maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+      nextAttemptAt: new Date(),
+    },
+    select: { id: true },
+  });
+
+  return {
+    outboxId: created.id,
+    dedupeKey,
+    idempotencyKey,
+  };
+}
+
+/**
+ * Cancels pending WAITLIST_OFFER outbox items for inactive/expired/declined/cancelled offers
+ * and best-effort deletes their staged Redis delivery secrets.
+ */
+export async function cancelPendingWaitlistOfferEmails(
+  offerIds: string[],
+  reasonCode: string,
+  reasonMessage: string,
+  tx?: Prisma.TransactionClient
+): Promise<string[]> {
+  if (offerIds.length === 0) return [];
+  const dedupeKeys = Array.from(new Set(offerIds)).map(buildWaitlistOfferDedupeKey);
+  const db = tx ?? prisma;
+
+  const pendingItems = await db.emailOutbox.findMany({
+    where: {
+      type: EmailOutboxType.WAITLIST_OFFER,
+      dedupeKey: { in: dedupeKeys },
+      status: EmailOutboxStatus.PENDING,
+    },
+    select: { id: true },
+  });
+
+  if (pendingItems.length === 0) {
+    return [];
+  }
+
+  const outboxIds = pendingItems.map((p) => p.id);
+  await db.emailOutbox.updateMany({
+    where: {
+      id: { in: outboxIds },
+      status: EmailOutboxStatus.PENDING,
+    },
+    data: {
+      status: EmailOutboxStatus.CANCELLED,
+      lastErrorCode: reasonCode,
+      lastErrorMessage: reasonMessage,
+    },
+  });
+
+  const deliveryKeys = outboxIds.map((id) => `${WAITLIST_OFFER_DELIVERY_SECRET_PREFIX}${id}`);
+  if (!tx) {
+    try {
+      await getRedisClient().del(...deliveryKeys);
+    } catch {
+      // Best-effort cleanup; Redis TTL bounds lifetime cleanly
+    }
+  }
+  return deliveryKeys;
 }
 
 /**
@@ -687,6 +879,116 @@ export function buildEventCancelledOrganizerIdempotencyKey(eventId: string): str
   return `event-cancelled-organizer:${eventId}`;
 }
 
+function buildTicketCancelledBatchDigest(
+  orderId: string,
+  recipientEmail: string,
+  cancelledTicketIds: string[]
+): string {
+  const normalizedRecipient = normalizeEmail(recipientEmail);
+  const sortedIds = Array.from(new Set(cancelledTicketIds)).sort();
+  return crypto
+    .createHash('sha256')
+    .update(`ticket_cancelled_v1:${orderId}:${normalizedRecipient}:${sortedIds.join(',')}`, 'utf8')
+    .digest('hex')
+    .slice(0, 24);
+}
+
+export function buildTicketCancelledDedupeKey(
+  orderId: string,
+  recipientEmail: string,
+  cancelledTicketIds: string[]
+): string {
+  return `ticket_cancelled:${orderId}:${buildTicketCancelledBatchDigest(orderId, recipientEmail, cancelledTicketIds)}`;
+}
+
+export function buildTicketCancelledIdempotencyKey(
+  orderId: string,
+  recipientEmail: string,
+  cancelledTicketIds: string[]
+): string {
+  return `ticket-cancelled:${orderId}:${buildTicketCancelledBatchDigest(orderId, recipientEmail, cancelledTicketIds)}`;
+}
+
+/**
+ * Enqueues a durable TICKET_CANCELLED EmailOutbox notification inside the caller's
+ * PostgreSQL transaction for locally cancelled free/complimentary tickets.
+ * Uses deterministic per-(orderId, recipient, cancelledTicketIds) deduplication.
+ */
+export async function enqueueTicketCancelledEmail(
+  tx: Prisma.TransactionClient,
+  params: {
+    eventId: string;
+    orderId: string;
+    recipientEmail: string;
+    cancelledTicketIds: string[];
+    snapshot: Omit<
+      TicketCancelledContentSnapshot,
+      'templateVersion' | 'fromEmail' | 'eventId' | 'orderId'
+    > & {
+      fromEmail?: string;
+    };
+  }
+): Promise<{ enqueued: boolean; dedupeKey: string; idempotencyKey: string }> {
+  const normalizedRecipient = normalizeEmail(params.recipientEmail);
+  const dedupeKey = buildTicketCancelledDedupeKey(
+    params.orderId,
+    normalizedRecipient,
+    params.cancelledTicketIds
+  );
+  const idempotencyKey = buildTicketCancelledIdempotencyKey(
+    params.orderId,
+    normalizedRecipient,
+    params.cancelledTicketIds
+  );
+
+  const fullSnapshot: TicketCancelledContentSnapshot = {
+    templateVersion: TICKET_CANCELLED_TEMPLATE_VERSION,
+    eventId: params.eventId,
+    orderId: params.orderId,
+    fromEmail: params.snapshot.fromEmail || resolveEmailFrom(),
+    orderNumber: params.snapshot.orderNumber,
+    recipientName: params.snapshot.recipientName,
+    eventTitle: params.snapshot.eventTitle,
+    eventStartAtIso: params.snapshot.eventStartAtIso ?? null,
+    eventTimezone: params.snapshot.eventTimezone ?? null,
+    venueName: params.snapshot.venueName ?? null,
+    cancelledQuantity: Math.max(1, params.snapshot.cancelledQuantity),
+    isPartialCancellation: Boolean(params.snapshot.isPartialCancellation),
+    recipientRemainingActiveCount: Math.max(0, params.snapshot.recipientRemainingActiveCount),
+    orderRemainingActiveCount: Math.max(0, params.snapshot.orderRemainingActiveCount),
+    isComplimentary: Boolean(params.snapshot.isComplimentary),
+    cancellationReason: params.snapshot.cancellationReason ?? null,
+    cancelledAtIso: params.snapshot.cancelledAtIso,
+    items: params.snapshot.items,
+  };
+
+  const result = await tx.emailOutbox.createMany({
+    data: [
+      {
+        dedupeKey,
+        type: EmailOutboxType.TICKET_CANCELLED,
+        status: EmailOutboxStatus.PENDING,
+        orderId: params.orderId,
+        eventId: params.eventId,
+        recipientEmail: normalizedRecipient,
+        idempotencyKey,
+        templateVersion: fullSnapshot.templateVersion,
+        contentSnapshot: fullSnapshot as unknown as Prisma.InputJsonValue,
+        attempts: 0,
+        maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+        nextAttemptAt: new Date(),
+      },
+    ],
+    skipDuplicates: true,
+  });
+
+  return {
+    enqueued: result.count > 0,
+    dedupeKey,
+    idempotencyKey,
+  };
+}
+
 export async function enqueueEventCancelledBuyerEmail(
   tx: Prisma.TransactionClient,
   params: {
@@ -914,6 +1216,295 @@ function isValidBuyerRefundSnapshot(
   );
 }
 
+export function buildPreLaunchConfirmationDedupeKey(entryId: string): string {
+  return `pre_launch_confirmation:${entryId}`;
+}
+
+export function buildPreLaunchConfirmationIdempotencyKey(entryId: string): string {
+  return `pre-launch-confirmation:${entryId}`;
+}
+
+export function buildPreLaunchTicketsLiveDedupeKey(eventId: string, entryId: string): string {
+  return `pre_launch_tickets_live:${eventId}:${entryId}`;
+}
+
+export function buildPreLaunchTicketsLiveIdempotencyKey(
+  eventId: string,
+  entryId: string
+): string {
+  return `pre-launch-tickets-live:${eventId}:${entryId}`;
+}
+
+export async function enqueuePreLaunchConfirmationEmail(
+  tx: Prisma.TransactionClient,
+  params: {
+    eventId: string;
+    entryId: string;
+    recipientEmail: string;
+    recipientName: string;
+    eventTitle: string;
+    eventSlug: string;
+    eventStartAtIso: string | null;
+    eventTimezone: string;
+    venueName: string;
+    city: string;
+    organizerName: string;
+    fromEmail?: string | null;
+  }
+): Promise<{ enqueued: boolean; dedupeKey: string; idempotencyKey: string }> {
+  const dedupeKey = buildPreLaunchConfirmationDedupeKey(params.entryId);
+  const idempotencyKey = buildPreLaunchConfirmationIdempotencyKey(params.entryId);
+  const resolvedFromEmail =
+    (typeof params.fromEmail === 'string'
+      ? params.fromEmail.replace(/[\r\n]+/g, ' ').trim().replace(/^["']+|["']+$/g, '').trim()
+      : '') || resolveEmailFrom();
+
+  // S-1: Always anchor outbound email URLs to server-configured canonical env.CLIENT_URL.
+  const snapshot: PreLaunchConfirmationContentSnapshot = {
+    templateVersion: PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION,
+    eventId: params.eventId,
+    entryId: params.entryId,
+    clientOrigin: normalizeClientOrigin(),
+    fromEmail: resolvedFromEmail,
+    recipientName: params.recipientName,
+    eventTitle: params.eventTitle,
+    eventSlug: params.eventSlug,
+    eventStartAtIso: params.eventStartAtIso,
+    eventTimezone: params.eventTimezone || 'UTC',
+    venueName: params.venueName,
+    city: params.city,
+    organizerName: params.organizerName,
+  };
+
+  const result = await tx.emailOutbox.createMany({
+    data: [
+      {
+        dedupeKey,
+        type: EmailOutboxType.PRE_LAUNCH_CONFIRMATION,
+        status: EmailOutboxStatus.PENDING,
+        orderId: null,
+        eventId: params.eventId,
+        preLaunchEntryId: params.entryId,
+        recipientEmail: normalizeEmail(params.recipientEmail),
+        idempotencyKey,
+        templateVersion: snapshot.templateVersion,
+        contentSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+        attempts: 0,
+        maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+        nextAttemptAt: new Date(),
+      },
+    ],
+    skipDuplicates: true,
+  });
+
+  return {
+    enqueued: result.count > 0,
+    dedupeKey,
+    idempotencyKey,
+  };
+}
+
+export async function enqueuePreLaunchTicketsLiveEmails(
+  db: Pick<Prisma.TransactionClient, 'emailOutbox'>,
+  params: {
+    eventId: string;
+    eventTitle: string;
+    eventSlug: string;
+    eventStartAtIso: string | null;
+    eventTimezone: string;
+    venueName: string;
+    city: string;
+    organizerName: string;
+    fromEmail?: string | null;
+    entries: Array<{
+      id: string;
+      fullName: string;
+      email: string;
+    }>;
+  }
+): Promise<{ enqueuedCount: number }> {
+  if (params.entries.length === 0) {
+    return { enqueuedCount: 0 };
+  }
+
+  // S-1: Always anchor outbound email URLs to server-configured canonical env.CLIENT_URL.
+  const normalizedOrigin = normalizeClientOrigin();
+  const resolvedFromEmail =
+    (typeof params.fromEmail === 'string'
+      ? params.fromEmail.replace(/[\r\n]+/g, ' ').trim().replace(/^["']+|["']+$/g, '').trim()
+      : '') || resolveEmailFrom();
+  const now = new Date();
+
+  const rows = params.entries.map((entry) => {
+    const snapshot: PreLaunchTicketsLiveContentSnapshot = {
+      templateVersion: PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION,
+      eventId: params.eventId,
+      entryId: entry.id,
+      clientOrigin: normalizedOrigin,
+      fromEmail: resolvedFromEmail,
+      recipientName: entry.fullName,
+      eventTitle: params.eventTitle,
+      eventSlug: params.eventSlug,
+      eventStartAtIso: params.eventStartAtIso,
+      eventTimezone: params.eventTimezone || 'UTC',
+      venueName: params.venueName,
+      city: params.city,
+      organizerName: params.organizerName,
+    };
+
+    return {
+      dedupeKey: buildPreLaunchTicketsLiveDedupeKey(params.eventId, entry.id),
+      type: EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
+      status: EmailOutboxStatus.PENDING,
+      orderId: null,
+      eventId: params.eventId,
+      preLaunchEntryId: entry.id,
+      recipientEmail: normalizeEmail(entry.email),
+      idempotencyKey: buildPreLaunchTicketsLiveIdempotencyKey(params.eventId, entry.id),
+      templateVersion: snapshot.templateVersion,
+      contentSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+      attempts: 0,
+      maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+      nextAttemptAt: now,
+    };
+  });
+
+  const result = await db.emailOutbox.createMany({
+    data: rows,
+    skipDuplicates: true,
+  });
+
+  return { enqueuedCount: result.count };
+}
+
+/**
+ * Cancels PENDING pre-launch outbox emails for the specified event IDs.
+ * Never alters SENT records so previously delivered emails remain recorded as SENT.
+ */
+export async function cancelPendingPreLaunchEmailsForEventIds(
+  tx: Prisma.TransactionClient,
+  eventIds: string[],
+  options?: {
+    types?: EmailOutboxType[];
+    code?: string;
+    message?: string;
+  }
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(eventIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const types = options?.types ?? [EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE];
+  const result = await tx.emailOutbox.updateMany({
+    where: {
+      eventId: { in: uniqueIds },
+      type: { in: types },
+      status: EmailOutboxStatus.PENDING,
+    },
+    data: {
+      status: EmailOutboxStatus.CANCELLED,
+      lockedBy: null,
+      lockedUntil: null,
+      lastErrorCode: options?.code ?? 'EVENT_STATE_CHANGED',
+      lastErrorMessage:
+        options?.message ??
+        'Cancelled pending pre-launch notification because event state changed.',
+    },
+  });
+
+  return result.count;
+}
+
+/**
+ * Cancels PENDING pre-launch outbox emails for a specific registration entry (e.g. on unsubscribe).
+ * Preserves previously SENT records untouched.
+ */
+export async function cancelPendingPreLaunchEmailsForEntryId(
+  tx: Prisma.TransactionClient,
+  entryId: string,
+  reason = 'Registration was unsubscribed before email dispatch.'
+): Promise<number> {
+  const result = await tx.emailOutbox.updateMany({
+    where: {
+      preLaunchEntryId: entryId,
+      type: {
+        in: [
+          EmailOutboxType.PRE_LAUNCH_CONFIRMATION,
+          EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
+        ],
+      },
+      status: EmailOutboxStatus.PENDING,
+    },
+    data: {
+      status: EmailOutboxStatus.CANCELLED,
+      lockedBy: null,
+      lockedUntil: null,
+      lastErrorCode: 'ENTRY_UNSUBSCRIBED',
+      lastErrorMessage: reason,
+    },
+  });
+
+  return result.count;
+}
+
+function isValidPreLaunchContentSnapshot(
+  raw: unknown,
+  expectedTemplateVersion: number = PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION
+): raw is PreLaunchConfirmationContentSnapshot {
+  if (!raw || typeof raw !== 'object') return false;
+  const c = raw as Record<string, unknown>;
+  if (
+    c.templateVersion !== expectedTemplateVersion ||
+    typeof c.eventId !== 'string' ||
+    c.eventId.length === 0 ||
+    typeof c.entryId !== 'string' ||
+    c.entryId.length === 0 ||
+    typeof c.clientOrigin !== 'string' ||
+    c.clientOrigin.trim().length === 0 ||
+    typeof c.fromEmail !== 'string' ||
+    c.fromEmail.trim().length === 0 ||
+    typeof c.recipientName !== 'string' ||
+    typeof c.eventTitle !== 'string' ||
+    c.eventTitle.length === 0 ||
+    typeof c.eventSlug !== 'string' ||
+    c.eventSlug.length === 0
+  ) {
+    return false;
+  }
+
+  try {
+    normalizeClientOrigin(c.clientOrigin);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidTicketCancelledSnapshot(
+  raw: unknown
+): raw is TicketCancelledContentSnapshot {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Record<string, unknown>;
+  return (
+    candidate.templateVersion === TICKET_CANCELLED_TEMPLATE_VERSION &&
+    typeof candidate.eventId === 'string' &&
+    candidate.eventId.length > 0 &&
+    typeof candidate.orderId === 'string' &&
+    candidate.orderId.length > 0 &&
+    typeof candidate.fromEmail === 'string' &&
+    candidate.fromEmail.trim().length > 0 &&
+    typeof candidate.orderNumber === 'string' &&
+    typeof candidate.recipientName === 'string' &&
+    typeof candidate.eventTitle === 'string' &&
+    typeof candidate.cancelledQuantity === 'number' &&
+    candidate.cancelledQuantity >= 1 &&
+    typeof candidate.isPartialCancellation === 'boolean' &&
+    typeof candidate.recipientRemainingActiveCount === 'number' &&
+    typeof candidate.orderRemainingActiveCount === 'number' &&
+    typeof candidate.cancelledAtIso === 'string' &&
+    Array.isArray(candidate.items)
+  );
+}
+
 function isValidPasswordResetSnapshot(
   raw: unknown
 ): raw is PasswordResetContentSnapshot {
@@ -928,6 +1519,41 @@ function isValidPasswordResetSnapshot(
     typeof candidate.recipientName !== 'string' ||
     typeof candidate.passwordResetTokenId !== 'string' ||
     candidate.passwordResetTokenId.length === 0 ||
+    typeof candidate.expiresInMinutes !== 'number' ||
+    typeof candidate.expiresAtIso !== 'string'
+  ) {
+    return false;
+  }
+  try {
+    normalizeClientOrigin(candidate.clientOrigin);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidWaitlistOfferSnapshot(
+  raw: unknown
+): raw is WaitlistOfferContentSnapshot {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Record<string, unknown>;
+  if (
+    candidate.templateVersion !== WAITLIST_OFFER_TEMPLATE_VERSION ||
+    typeof candidate.waitlistOfferId !== 'string' ||
+    candidate.waitlistOfferId.length === 0 ||
+    typeof candidate.eventId !== 'string' ||
+    candidate.eventId.length === 0 ||
+    typeof candidate.clientOrigin !== 'string' ||
+    candidate.clientOrigin.trim().length === 0 ||
+    typeof candidate.fromEmail !== 'string' ||
+    candidate.fromEmail.trim().length === 0 ||
+    typeof candidate.customerName !== 'string' ||
+    typeof candidate.eventTitle !== 'string' ||
+    typeof candidate.eventSlug !== 'string' ||
+    candidate.eventSlug.trim().length === 0 ||
+    typeof candidate.tierName !== 'string' ||
+    typeof candidate.quantity !== 'number' ||
+    candidate.quantity < 1 ||
     typeof candidate.expiresInMinutes !== 'number' ||
     typeof candidate.expiresAtIso !== 'string'
   ) {
@@ -1000,13 +1626,18 @@ export async function reapExpiredExhaustedLeases(): Promise<number> {
     RETURNING id, type, "orderId", "recipientEmail", attempts, "maxAttempts", "lastErrorCode"
   `;
 
-  const passwordResetDeliveryKeys = reaped
-    .filter((row) => row.type === EmailOutboxType.PASSWORD_RESET)
-    .map((row) => `${PASSWORD_RESET_DELIVERY_SECRET_PREFIX}${row.id}`);
+  const deliveryKeysToClean = [
+    ...reaped
+      .filter((row) => row.type === EmailOutboxType.PASSWORD_RESET)
+      .map((row) => `${PASSWORD_RESET_DELIVERY_SECRET_PREFIX}${row.id}`),
+    ...reaped
+      .filter((row) => row.type === EmailOutboxType.WAITLIST_OFFER)
+      .map((row) => `${WAITLIST_OFFER_DELIVERY_SECRET_PREFIX}${row.id}`),
+  ];
 
-  if (passwordResetDeliveryKeys.length > 0) {
+  if (deliveryKeysToClean.length > 0) {
     try {
-      await getRedisClient().del(...passwordResetDeliveryKeys);
+      await getRedisClient().del(...deliveryKeysToClean);
     } catch {
       // Best-effort cleanup; Redis TTL bounds lifetime cleanly
     }
@@ -1056,7 +1687,13 @@ export async function claimPendingEmailOutboxBatch(options?: {
         AND "lockedUntil" < NOW()
         AND attempts < "maxAttempts"
       )
-      ORDER BY "nextAttemptAt" ASC, "createdAt" ASC
+      ORDER BY
+        CASE
+          WHEN type = 'PRE_LAUNCH_TICKETS_LIVE'::"EmailOutboxType" THEN 1
+          ELSE 0
+        END ASC,
+        "nextAttemptAt" ASC,
+        "createdAt" ASC
       LIMIT ${batchSize}
       FOR UPDATE SKIP LOCKED
     )
@@ -1632,6 +2269,88 @@ export async function processClaimedEmailOutboxItem(
     }
   }
 
+  if (item.type === EmailOutboxType.TICKET_CANCELLED) {
+    if (!isValidTicketCancelledSnapshot(item.contentSnapshot)) {
+      return markPermanentGuarded(
+        'INVALID_CONTENT_SNAPSHOT',
+        'Stored ticket cancellation email snapshot is invalid.',
+        'CRITICAL',
+        'SNAPSHOT_CORRUPT'
+      );
+    }
+
+    try {
+      const result = await sendTicketCancelledEmail({
+        to: item.recipientEmail,
+        snapshot: item.contentSnapshot,
+        idempotencyKey: item.idempotencyKey,
+      });
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.SENT,
+          provider: result.provider,
+          providerMessageId: result.messageId,
+          sentAt: result.sentAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        },
+      });
+
+      return updated.count === 0 ? 'leaseLost' : 'accepted';
+    } catch (err) {
+      const classification = classifyOutboxFailure(err);
+      if (
+        classification.disposition === 'CONFIG_FAILURE' ||
+        classification.disposition === 'PAYLOAD_CONFLICT' ||
+        classification.disposition === 'PERMANENT' ||
+        item.attempts >= item.maxAttempts
+      ) {
+        return markPermanentGuarded(
+          classification.code,
+          classification.message,
+          classification.disposition === 'CONFIG_FAILURE' ||
+            classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'CRITICAL'
+            : 'ERROR',
+          classification.disposition === 'CONFIG_FAILURE'
+            ? 'EMAIL_CONFIG_FAILURE'
+            : classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'RESEND_IDEMPOTENCY_PAYLOAD_CONFLICT'
+            : item.attempts >= item.maxAttempts
+            ? 'RETRIES_EXHAUSTED'
+            : 'PERMANENT_DELIVERY_FAILURE'
+        );
+      }
+
+      const delayMs = computeNextRetryDelayMs(item.attempts, options?.randomFn);
+      const nextAttemptAt = new Date(Date.now() + delayMs);
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.PENDING,
+          nextAttemptAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: classification.code,
+          lastErrorMessage: classification.message,
+        },
+      });
+      return updated.count === 0 ? 'leaseLost' : 'retried';
+    }
+  }
+
   if (item.type === EmailOutboxType.PASSWORD_RESET) {
     const deliveryKey = `${PASSWORD_RESET_DELIVERY_SECRET_PREFIX}${item.id}`;
     const clearDeliverySecretBestEffort = async () => {
@@ -1722,6 +2441,7 @@ export async function processClaimedEmailOutboxItem(
       );
 
       if (item.attempts >= item.maxAttempts) {
+        await clearDeliverySecretBestEffort();
         return markPermanentGuarded(
           'REDIS_DELIVERY_READ_FAILED',
           safeErr,
@@ -1810,6 +2530,579 @@ export async function processClaimedEmailOutboxItem(
       }
 
       return scheduleRetryGuarded(classification.code, classification.message);
+    }
+  }
+
+  if (item.type === EmailOutboxType.WAITLIST_OFFER) {
+    const deliveryKey = `${WAITLIST_OFFER_DELIVERY_SECRET_PREFIX}${item.id}`;
+    const clearDeliverySecretBestEffort = async () => {
+      try {
+        await getRedisClient().del(deliveryKey);
+      } catch {
+        // Best-effort cleanup; Redis TTL is bounded by offer expiry
+      }
+    };
+
+    if (!isValidWaitlistOfferSnapshot(item.contentSnapshot)) {
+      await clearDeliverySecretBestEffort();
+      return markPermanentGuarded(
+        'INVALID_CONTENT_SNAPSHOT',
+        'Stored waitlist offer email content snapshot is invalid.',
+        'CRITICAL',
+        'SNAPSHOT_CORRUPT'
+      );
+    }
+
+    const snapshot = item.contentSnapshot;
+    const now = new Date();
+
+    const offer = await prisma.ticketWaitlistOffer.findUnique({
+      where: { id: snapshot.waitlistOfferId },
+      select: {
+        id: true,
+        status: true,
+        expiresAt: true,
+        event: {
+          select: {
+            id: true,
+            status: true,
+            endAt: true,
+            isManuallySoldOut: true,
+          },
+        },
+        ticketTier: {
+          select: {
+            id: true,
+            status: true,
+            isHidden: true,
+            salesDisabled: true,
+            waitlistEnabled: true,
+            salesStartAt: true,
+            salesEndAt: true,
+          },
+        },
+      },
+    });
+
+    const isTerminalIneligible =
+      !offer ||
+      offer.status !== WaitlistOfferStatus.PENDING ||
+      offer.expiresAt.getTime() <= now.getTime() ||
+      offer.event.status !== EventStatus.PUBLISHED ||
+      offer.event.endAt.getTime() < now.getTime() ||
+      !offer.ticketTier.waitlistEnabled ||
+      (offer.ticketTier.salesEndAt !== null &&
+        offer.ticketTier.salesEndAt.getTime() < now.getTime());
+
+    if (isTerminalIneligible) {
+      await clearDeliverySecretBestEffort();
+      return markCancelledGuarded(
+        'WAITLIST_OFFER_INACTIVE',
+        'Superseded waitlist offer notification because the offer, event, or tier is no longer eligible.'
+      );
+    }
+
+    const scheduleWaitlistRetryGuarded = async (
+      code: string,
+      message: string
+    ): Promise<'retried' | 'cancelled' | 'leaseLost'> => {
+      const delayMs = computeNextRetryDelayMs(item.attempts, options?.randomFn);
+      const nextAttemptAt = new Date(Date.now() + delayMs);
+
+      // Never retry past the offer's expiry timestamp
+      if (nextAttemptAt.getTime() >= offer.expiresAt.getTime()) {
+        await clearDeliverySecretBestEffort();
+        return markCancelledGuarded(
+          'WAITLIST_OFFER_RETRY_PAST_EXPIRY',
+          'Cancelled waitlist offer retry because the next retry window exceeds offer expiry.'
+        );
+      }
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.PENDING,
+          nextAttemptAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: code,
+          lastErrorMessage: message,
+        },
+      });
+
+      if (updated.count === 0) {
+        console.warn(
+          `[EmailOutbox] Lease lost before scheduling retry for waitlist-offer outbox=${item.id} (worker=${workerId})`
+        );
+        return 'leaseLost';
+      }
+
+      return 'retried';
+    };
+
+    // Temporary/reversible holds preserve the active offer, reservation, and Redis delivery secret
+    // while deferring dispatch within the offer's remaining expiry window and attempt cap.
+    const reversibleHold = offer.event.isManuallySoldOut
+      ? {
+          code: 'WAITLIST_OFFER_DEFERRED_MANUAL_SOLD_OUT',
+          message:
+            'Deferred waitlist offer notification while event is temporarily manually marked sold out.',
+        }
+      : offer.ticketTier.salesStartAt !== null &&
+          offer.ticketTier.salesStartAt.getTime() > now.getTime()
+        ? {
+            code: 'WAITLIST_OFFER_DEFERRED_SALES_NOT_STARTED',
+            message:
+              'Deferred waitlist offer notification because tier salesStartAt is temporarily in the future.',
+          }
+        : isTicketTierHidden(offer.ticketTier)
+          ? {
+              code: 'WAITLIST_OFFER_DEFERRED_TIER_HIDDEN',
+              message:
+                'Deferred waitlist offer notification while ticket tier is temporarily hidden.',
+            }
+          : isTicketTierSalesDisabled(offer.ticketTier)
+            ? {
+                code: 'WAITLIST_OFFER_DEFERRED_SALES_DISABLED',
+                message:
+                  'Deferred waitlist offer notification while ticket tier sales are temporarily disabled.',
+              }
+            : offer.ticketTier.status !== TicketTierStatus.ACTIVE &&
+                offer.ticketTier.status !== TicketTierStatus.SOLD_OUT
+              ? {
+                  code: 'WAITLIST_OFFER_DEFERRED_TIER_UNAVAILABLE',
+                  message:
+                    'Deferred waitlist offer notification while ticket tier is temporarily unavailable.',
+                }
+              : null;
+
+    if (reversibleHold) {
+      if (item.attempts >= item.maxAttempts) {
+        await clearDeliverySecretBestEffort();
+        return markCancelledGuarded(
+          'WAITLIST_OFFER_HOLD_EXHAUSTED',
+          'Cancelled waitlist offer notification after maximum deferral attempts during a temporary hold.'
+        );
+      }
+      return scheduleWaitlistRetryGuarded(reversibleHold.code, reversibleHold.message);
+    }
+
+    let encryptedToken: string | null = null;
+    try {
+      encryptedToken = await getRedisClient().get(deliveryKey);
+    } catch (redisErr) {
+      const safeErr = sanitizeEmailLogMessage(
+        redisErr instanceof Error ? redisErr.message : String(redisErr ?? 'Redis read failure')
+      );
+
+      await prisma.ticketWaitlistOffer
+        .update({
+          where: { id: offer.id },
+          data: {
+            notificationAttempts: { increment: 1 },
+            notificationError: safeErr,
+          },
+        })
+        .catch(() => {});
+
+      if (item.attempts >= item.maxAttempts) {
+        await clearDeliverySecretBestEffort();
+        return markPermanentGuarded(
+          'REDIS_DELIVERY_READ_FAILED',
+          safeErr,
+          'ERROR',
+          'RETRIES_EXHAUSTED'
+        );
+      }
+
+      return scheduleWaitlistRetryGuarded('REDIS_DELIVERY_READ_FAILED', safeErr);
+    }
+
+    const rawToken = encryptedToken ? decryptWaitlistOfferDeliveryToken(encryptedToken) : null;
+    if (!rawToken) {
+      await clearDeliverySecretBestEffort();
+      await prisma.ticketWaitlistOffer
+        .update({
+          where: { id: offer.id },
+          data: {
+            notificationAttempts: { increment: 1 },
+            notificationError: 'Ephemeral waitlist offer delivery secret expired or is unavailable.',
+          },
+        })
+        .catch(() => {});
+      return markPermanentGuarded(
+        'WAITLIST_OFFER_DELIVERY_SECRET_UNAVAILABLE',
+        'Ephemeral waitlist offer delivery secret expired or is unavailable for dispatch.',
+        'ERROR',
+        'WAITLIST_OFFER_DELIVERY_UNAVAILABLE'
+      );
+    }
+
+    const claimUrl = buildWaitlistOfferClaimUrl(
+      snapshot.eventSlug,
+      rawToken,
+      snapshot.clientOrigin
+    );
+    const declineUrl = buildWaitlistOfferDeclineUrl(
+      snapshot.eventSlug,
+      rawToken,
+      snapshot.clientOrigin
+    );
+
+    try {
+      const result = await sendWaitlistOfferResendEmail({
+        to: item.recipientEmail,
+        snapshot,
+        claimUrl,
+        declineUrl,
+        offerToken: rawToken,
+        idempotencyKey: item.idempotencyKey,
+      });
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.SENT,
+          provider: result.provider,
+          providerMessageId: result.messageId,
+          sentAt: result.sentAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        },
+      });
+
+      if (updated.count === 0) {
+        console.warn(
+          `[EmailOutbox] Lease lost before marking SENT for waitlist-offer outbox=${item.id} (worker=${workerId})`
+        );
+        return 'leaseLost';
+      }
+
+      if (result.provider === 'test-recorder') {
+        recordCapturedWaitlistEmailForTest({
+          id: result.messageId,
+          to: item.recipientEmail,
+          customerName: snapshot.customerName,
+          eventTitle: snapshot.eventTitle,
+          tierName: snapshot.tierName,
+          quantity: snapshot.quantity,
+          claimUrl,
+          declineUrl,
+          expiresAt: new Date(snapshot.expiresAtIso),
+          sentAt: result.sentAt,
+        });
+      }
+
+      await prisma.ticketWaitlistOffer
+        .update({
+          where: { id: offer.id },
+          data: {
+            notificationSentAt: result.sentAt,
+            notificationAttempts: { increment: 1 },
+            notificationError: null,
+          },
+        })
+        .catch(() => {});
+
+      await clearDeliverySecretBestEffort();
+      return 'accepted';
+    } catch (err) {
+      const classification = classifyOutboxFailure(err, [rawToken, claimUrl, declineUrl]);
+
+      await prisma.ticketWaitlistOffer
+        .update({
+          where: { id: offer.id },
+          data: {
+            notificationAttempts: { increment: 1 },
+            notificationError: classification.message,
+          },
+        })
+        .catch(() => {});
+
+      if (
+        classification.disposition === 'CONFIG_FAILURE' ||
+        classification.disposition === 'PAYLOAD_CONFLICT' ||
+        classification.disposition === 'PERMANENT' ||
+        item.attempts >= item.maxAttempts
+      ) {
+        await clearDeliverySecretBestEffort();
+        return markPermanentGuarded(
+          classification.code,
+          classification.message,
+          classification.disposition === 'CONFIG_FAILURE' ||
+            classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'CRITICAL'
+            : 'ERROR',
+          classification.disposition === 'CONFIG_FAILURE'
+            ? 'EMAIL_CONFIG_FAILURE'
+            : classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'RESEND_IDEMPOTENCY_PAYLOAD_CONFLICT'
+            : item.attempts >= item.maxAttempts
+            ? 'RETRIES_EXHAUSTED'
+            : 'PERMANENT_DELIVERY_FAILURE'
+        );
+      }
+
+      return scheduleWaitlistRetryGuarded(classification.code, classification.message);
+    }
+  }
+
+  if (item.type === EmailOutboxType.PRE_LAUNCH_CONFIRMATION) {
+    if (!isValidPreLaunchContentSnapshot(item.contentSnapshot)) {
+      return markPermanentGuarded(
+        'INVALID_CONTENT_SNAPSHOT',
+        'Stored pre-launch confirmation email content snapshot is invalid.',
+        'CRITICAL',
+        'SNAPSHOT_CORRUPT'
+      );
+    }
+
+    const snapshot = item.contentSnapshot;
+    const entry = await prisma.preLaunchWaitlistEntry.findUnique({
+      where: { id: snapshot.entryId },
+      select: {
+        id: true,
+        status: true,
+        event: {
+          select: {
+            id: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    // Valid ACTIVE registrations remain valid even if an event is temporarily unpublished
+    // back to DRAFT; only cancel confirmation emails if the registration itself is inactive
+    // (UNSUBSCRIBED / CANCELLED) or the event has been CANCELLED.
+    if (
+      !entry ||
+      entry.status !== PreLaunchWaitlistEntryStatus.ACTIVE ||
+      entry.event.status === EventStatus.CANCELLED
+    ) {
+      return markCancelledGuarded(
+        'PRE_LAUNCH_CONFIRMATION_SUPERSEDED',
+        'Superseded pre-launch confirmation email because registration is inactive or event was cancelled.'
+      );
+    }
+
+    const unsubscribeToken = signPreLaunchUnsubscribeToken(entry.id);
+    const unsubscribeUrl = buildPreLaunchUnsubscribeUrl(
+      unsubscribeToken,
+      snapshot.clientOrigin
+    );
+
+    try {
+      const result = await sendPreLaunchConfirmationEmail({
+        to: item.recipientEmail,
+        snapshot,
+        unsubscribeUrl,
+        unsubscribeToken,
+        idempotencyKey: item.idempotencyKey,
+      });
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.SENT,
+          provider: result.provider,
+          providerMessageId: result.messageId,
+          sentAt: result.sentAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        },
+      });
+
+      return updated.count === 0 ? 'leaseLost' : 'accepted';
+    } catch (err) {
+      const classification = classifyOutboxFailure(err, [unsubscribeToken, unsubscribeUrl]);
+      if (
+        classification.disposition === 'CONFIG_FAILURE' ||
+        classification.disposition === 'PAYLOAD_CONFLICT' ||
+        classification.disposition === 'PERMANENT' ||
+        item.attempts >= item.maxAttempts
+      ) {
+        return markPermanentGuarded(
+          classification.code,
+          classification.message,
+          classification.disposition === 'CONFIG_FAILURE' ||
+            classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'CRITICAL'
+            : 'ERROR',
+          classification.disposition === 'CONFIG_FAILURE'
+            ? 'EMAIL_CONFIG_FAILURE'
+            : classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'RESEND_IDEMPOTENCY_PAYLOAD_CONFLICT'
+            : item.attempts >= item.maxAttempts
+            ? 'RETRIES_EXHAUSTED'
+            : 'PERMANENT_DELIVERY_FAILURE'
+        );
+      }
+
+      const delayMs = computeNextRetryDelayMs(item.attempts, options?.randomFn);
+      const nextAttemptAt = new Date(Date.now() + delayMs);
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.PENDING,
+          nextAttemptAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: classification.code,
+          lastErrorMessage: classification.message,
+        },
+      });
+      return updated.count === 0 ? 'leaseLost' : 'retried';
+    }
+  }
+
+  if (item.type === EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE) {
+    if (
+      !isValidPreLaunchContentSnapshot(
+        item.contentSnapshot,
+        PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION
+      )
+    ) {
+      return markPermanentGuarded(
+        'INVALID_CONTENT_SNAPSHOT',
+        'Stored pre-launch tickets-live email content snapshot is invalid.',
+        'CRITICAL',
+        'SNAPSHOT_CORRUPT'
+      );
+    }
+
+    const snapshot = item.contentSnapshot;
+    const entry = await prisma.preLaunchWaitlistEntry.findUnique({
+      where: { id: snapshot.entryId },
+      select: {
+        id: true,
+        status: true,
+        event: {
+          select: {
+            id: true,
+            slug: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    if (!entry || entry.status !== PreLaunchWaitlistEntryStatus.ACTIVE) {
+      return markCancelledGuarded(
+        'ENTRY_INACTIVE',
+        'Cancelled pre-launch tickets-live email because the registration is no longer active.'
+      );
+    }
+
+    if (entry.event.status !== EventStatus.PUBLISHED) {
+      return markCancelledGuarded(
+        'EVENT_NOT_PUBLISHED',
+        `Cancelled pre-launch tickets-live email because event status is ${entry.event.status}.`
+      );
+    }
+
+    const unsubscribeToken = signPreLaunchUnsubscribeToken(entry.id);
+    const unsubscribeUrl = buildPreLaunchUnsubscribeUrl(
+      unsubscribeToken,
+      snapshot.clientOrigin
+    );
+    const eventUrl = buildPublicEventUrl(
+      entry.event.slug || snapshot.eventSlug,
+      snapshot.clientOrigin
+    );
+
+    try {
+      const result = await sendPreLaunchTicketsLiveEmail({
+        to: item.recipientEmail,
+        snapshot,
+        eventUrl,
+        unsubscribeUrl,
+        unsubscribeToken,
+        idempotencyKey: item.idempotencyKey,
+      });
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.SENT,
+          provider: result.provider,
+          providerMessageId: result.messageId,
+          sentAt: result.sentAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        },
+      });
+
+      return updated.count === 0 ? 'leaseLost' : 'accepted';
+    } catch (err) {
+      const classification = classifyOutboxFailure(err, [unsubscribeToken, unsubscribeUrl]);
+      if (
+        classification.disposition === 'CONFIG_FAILURE' ||
+        classification.disposition === 'PAYLOAD_CONFLICT' ||
+        classification.disposition === 'PERMANENT' ||
+        item.attempts >= item.maxAttempts
+      ) {
+        return markPermanentGuarded(
+          classification.code,
+          classification.message,
+          classification.disposition === 'CONFIG_FAILURE' ||
+            classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'CRITICAL'
+            : 'ERROR',
+          classification.disposition === 'CONFIG_FAILURE'
+            ? 'EMAIL_CONFIG_FAILURE'
+            : classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'RESEND_IDEMPOTENCY_PAYLOAD_CONFLICT'
+            : item.attempts >= item.maxAttempts
+            ? 'RETRIES_EXHAUSTED'
+            : 'PERMANENT_DELIVERY_FAILURE'
+        );
+      }
+
+      const delayMs = computeNextRetryDelayMs(item.attempts, options?.randomFn);
+      const nextAttemptAt = new Date(Date.now() + delayMs);
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.PENDING,
+          nextAttemptAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: classification.code,
+          lastErrorMessage: classification.message,
+        },
+      });
+      return updated.count === 0 ? 'leaseLost' : 'retried';
     }
   }
 

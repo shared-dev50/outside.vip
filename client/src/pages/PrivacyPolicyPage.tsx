@@ -409,10 +409,10 @@ export const PrivacyPolicyPage: React.FC = () => {
               change your password, and sign out or revoke active sessions within your account. To
               request account deletion or deletion of personal information, please email{' '}
               <a
-                href="mailto:outsidevip.events@gmail.com"
+                href="mailto:support@out-side.vip"
                 className="font-medium text-stone-900 dark:text-[#F3F1EC] underline decoration-stone-300 dark:decoration-[#3A4052] underline-offset-4 hover:decoration-stone-900 dark:hover:decoration-[#F3F1EC] transition-colors"
               >
-                outsidevip.events@gmail.com
+                support@out-side.vip
               </a>
               . Deletion requests are reviewed and processed manually, and certain transaction,
               financial, or audit records may be retained where required for accounting, fraud
@@ -445,10 +445,10 @@ export const PrivacyPolicyPage: React.FC = () => {
             <p>
               To submit a privacy request or ask about your personal information, contact us at{' '}
               <a
-                href="mailto:outsidevip.events@gmail.com"
+                href="mailto:support@out-side.vip"
                 className="font-medium text-stone-900 dark:text-[#F3F1EC] underline decoration-stone-300 dark:decoration-[#3A4052] underline-offset-4 hover:decoration-stone-900 dark:hover:decoration-[#F3F1EC] transition-colors"
               >
-                outsidevip.events@gmail.com
+                support@out-side.vip
               </a>{' '}
               and include enough details (such as your account email or order number) to help us
               verify your identity and locate your records. If you previously opted in to receive
@@ -470,10 +470,10 @@ export const PrivacyPolicyPage: React.FC = () => {
               If you believe a child has provided personal information through Outside.vip, please
               contact us at{' '}
               <a
-                href="mailto:outsidevip.events@gmail.com"
+                href="mailto:support@out-side.vip"
                 className="font-medium text-stone-900 dark:text-[#F3F1EC] underline decoration-stone-300 dark:decoration-[#3A4052] underline-offset-4 hover:decoration-stone-900 dark:hover:decoration-[#F3F1EC] transition-colors"
               >
-                outsidevip.events@gmail.com
+                support@out-side.vip
               </a>{' '}
               so we can review the request and take appropriate steps.
             </p>
@@ -547,10 +547,10 @@ export const PrivacyPolicyPage: React.FC = () => {
                 <span>
                   Email:{' '}
                   <a
-                    href="mailto:outsidevip.events@gmail.com"
+                    href="mailto:support@out-side.vip"
                     className="font-medium text-stone-900 dark:text-[#F3F1EC] underline decoration-stone-300 dark:decoration-[#3A4052] underline-offset-4 hover:decoration-stone-900 dark:hover:decoration-[#F3F1EC] transition-colors"
                   >
-                    outsidevip.events@gmail.com
+                    support@out-side.vip
                   </a>
                 </span>
               </p>

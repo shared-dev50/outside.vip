@@ -522,10 +522,10 @@ export const TermsOfServicePage: React.FC = () => {
               If you have a dispute regarding an event or ticket purchase, please contact the event
               organizer first. For platform related concerns, contact Outside.vip Support at{' '}
               <a
-                href="mailto:outsidevip.events@gmail.com"
+                href="mailto:support@out-side.vip"
                 className="font-medium text-stone-900 dark:text-[#F3F1EC] underline decoration-stone-300 dark:decoration-[#3A4052] underline-offset-4 hover:decoration-stone-900 dark:hover:decoration-[#F3F1EC] transition-colors"
               >
-                outsidevip.events@gmail.com
+                support@out-side.vip
               </a>{' '}
               so we can try to resolve the issue informally.
             </p>
@@ -562,10 +562,10 @@ export const TermsOfServicePage: React.FC = () => {
                 <span>
                   Email:{' '}
                   <a
-                    href="mailto:outsidevip.events@gmail.com"
+                    href="mailto:support@out-side.vip"
                     className="font-medium text-stone-900 dark:text-[#F3F1EC] underline decoration-stone-300 dark:decoration-[#3A4052] underline-offset-4 hover:decoration-stone-900 dark:hover:decoration-[#F3F1EC] transition-colors"
                   >
-                    outsidevip.events@gmail.com
+                    support@out-side.vip
                   </a>
                 </span>
               </p>

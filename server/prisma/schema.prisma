@@ -48,6 +48,7 @@ enum EventCategory {
 
 enum EventStatus {
   DRAFT
+  PRE_LAUNCH
   PUBLISHED
   ARCHIVED
   CANCELLED
@@ -359,18 +360,26 @@ model Event {
   cancelledAt             DateTime?
   cancelledByUserId       String?
   cancellationReason      String?   @db.Text
-  isManuallySoldOut       Boolean   @default(false)
-  manuallySoldOutAt       DateTime?
-  manuallySoldOutByUserId String?
+  isManuallySoldOut         Boolean   @default(false)
+  manuallySoldOutAt         DateTime?
+  manuallySoldOutByUserId   String?
+  preLaunchNotifiedAt              DateTime?
+  preLaunchNotifiedByUserId        String?
+  preLaunchBroadcastStatus         PreLaunchBroadcastStatus @default(NOT_STARTED)
+  preLaunchBroadcastEnqueuedAt     DateTime?
+  preLaunchBroadcastLeaseUntil     DateTime?
+  preLaunchBroadcastRecipientCount Int?
+  preLaunchBroadcastError          String?                  @db.Text
 
-  ticketTiers     TicketTier[]
-  orders          Order[]
-  tickets         Ticket[]
-  checkInLogs     CheckInLog[]
-  galleryImages   EventGalleryImage[]
-  features        EventFeature[]
-  waitlistEntries TicketWaitlistEntry[]
-  waitlistOffers  TicketWaitlistOffer[]
+  ticketTiers              TicketTier[]
+  orders                   Order[]
+  tickets                  Ticket[]
+  checkInLogs              CheckInLog[]
+  galleryImages            EventGalleryImage[]
+  features                 EventFeature[]
+  waitlistEntries          TicketWaitlistEntry[]
+  waitlistOffers           TicketWaitlistOffer[]
+  preLaunchWaitlistEntries PreLaunchWaitlistEntry[]
   payoutDetailsId String?
   payoutDetails   OrganizerPayoutDetails? @relation(fields: [payoutDetailsId], references: [id], onDelete: SetNull)
   ledgerEntries   FinancialLedgerEntry[]
@@ -473,10 +482,13 @@ model TicketTier {
   salesEndAt       DateTime?
   validityStartAt  DateTime?
   validityEndAt    DateTime?
-  status           TicketTierStatus @default(ACTIVE)
-  isHidden         Boolean          @default(false)
-  salesDisabled    Boolean          @default(false)
-  waitlistEnabled  Boolean          @default(false)
+  status                  TicketTierStatus @default(ACTIVE)
+  isHidden                Boolean          @default(false)
+  salesDisabled           Boolean          @default(false)
+  waitlistEnabled         Boolean          @default(false)
+  isManuallySoldOut       Boolean          @default(false)
+  manuallySoldOutAt       DateTime?
+  manuallySoldOutByUserId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -715,6 +727,10 @@ model OrganizerPayoutDetails {
   @@index([userId])
 }
 
+/// Note: PostgreSQL-only partial unique index
+/// `TicketWaitlistEntry_ticketTierId_customerEmail_active_key` enforces at most one active
+/// (`WAITING` or `OFFERED`) registration per `(ticketTierId, LOWER(BTRIM(customerEmail)))`
+/// while preserving re-registration after `PURCHASED`, `EXPIRED`, `DECLINED`, or `CANCELLED`.
 model TicketWaitlistEntry {
   id            String              @id @default(uuid())
   eventId       String
@@ -1152,6 +1168,23 @@ enum EmailOutboxType {
   EVENT_CANCELLED_BUYER
   EVENT_CANCELLED_ORGANIZER
   PASSWORD_RESET
+  PRE_LAUNCH_CONFIRMATION
+  PRE_LAUNCH_TICKETS_LIVE
+  WAITLIST_OFFER
+  TICKET_CANCELLED
+}
+
+enum PreLaunchWaitlistEntryStatus {
+  ACTIVE
+  UNSUBSCRIBED
+  CANCELLED
+}
+
+enum PreLaunchBroadcastStatus {
+  NOT_STARTED
+  ENQUEUEING
+  ENQUEUED
+  ENQUEUE_FAILED
 }
 
 enum OrderRefundStatus {
@@ -1217,6 +1250,11 @@ model EmailOutbox {
   orderId           String?
   order             Order?            @relation(fields: [orderId], references: [id], onDelete: SetNull)
 
+  // Event-scoped lookup & cancellation fields for pre-launch notifications (no cascade delete
+  // so historical SENT records are preserved even if parent records change).
+  eventId           String?
+  preLaunchEntryId  String?
+
   recipientEmail    String
   idempotencyKey    String            @unique // Deterministic provider key, e.g. "order-confirmation:<orderId>"
   templateVersion   Int               @default(1)
@@ -1244,6 +1282,29 @@ model EmailOutbox {
   @@index([status, nextAttemptAt])
   @@index([status, lockedUntil])
   @@index([orderId])
+  @@index([eventId, type, status])
+  @@index([preLaunchEntryId, type])
+}
+
+/// Note: PostgreSQL-only partial unique index
+/// `PreLaunchWaitlistEntry_eventId_normalizedEmail_active_key` enforces at most one ACTIVE
+/// registration per (eventId, normalizedEmail) while allowing re-registration after
+/// UNSUBSCRIBED or CANCELLED.
+model PreLaunchWaitlistEntry {
+  id              String                       @id @default(uuid())
+  eventId         String
+  event           Event                        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  fullName        String
+  email           String
+  normalizedEmail String
+  status          PreLaunchWaitlistEntryStatus @default(ACTIVE)
+  unsubscribedAt  DateTime?
+  cancelledAt     DateTime?
+  createdAt       DateTime                     @default(now())
+  updatedAt       DateTime                     @updatedAt
+
+  @@index([eventId, status, createdAt])
+  @@index([eventId, normalizedEmail])
 }
 
 // ==========================================

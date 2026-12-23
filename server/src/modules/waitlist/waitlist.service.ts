@@ -10,19 +10,90 @@ import {
   OrderStatus,
 } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
-import { env } from '../../config/env.js';
+import { getRedisClient } from '../../lib/redis.js';
+import { normalizeClientOrigin } from '../../lib/email.service.js';
 import {
   BadRequestError,
   ConflictError,
   NotFoundError,
   ForbiddenError,
 } from '../../utils/errors.js';
-import { sendWaitlistOfferEmail } from './waitlistEmail.service.js';
+import { calculateCheckoutFeeBreakdown } from '../checkout/checkout.financials.js';
+import {
+  WAITLIST_OFFER_DELIVERY_SECRET_PREFIX,
+  cancelPendingWaitlistOfferEmails,
+  dispatchEmailOutboxItemById,
+  encryptWaitlistOfferDeliveryToken,
+  enqueueWaitlistOfferEmail,
+} from '../notifications/emailOutbox.service.js';
+import {
+  isEmailOutboxWorkerRunning,
+  triggerEmailOutboxDispatch,
+} from '../notifications/emailOutboxWorker.js';
 import { isTicketTierHidden, isTicketTierSalesDisabled } from '../../utils/ticketTierState.js';
 import { isEventPubliclyPublished } from '../events/eventMetadata.service.js';
 import { summarizeSafeErrorForLog } from '../../utils/logRedaction.js';
 
 export const OFFER_EXPIRY_MINUTES = 30;
+export const OFFER_EXPIRY_MS = OFFER_EXPIRY_MINUTES * 60 * 1000;
+
+function isActiveWaitlistDuplicateError(error: unknown): boolean {
+  const err = error as { code?: string; meta?: { target?: unknown }; message?: string } | null;
+  if (!err || err.code !== 'P2002') return false;
+  const target = err.meta?.target;
+  if (typeof target === 'string') {
+    return (
+      target.includes('TicketWaitlistEntry_ticketTierId_customerEmail_active_key') ||
+      (target.includes('ticketTierId') && target.includes('customerEmail'))
+    );
+  }
+  if (Array.isArray(target)) {
+    return target.includes('ticketTierId') && target.includes('customerEmail');
+  }
+  const msg = String(err.message || '');
+  return (
+    msg.includes('TicketWaitlistEntry_ticketTierId_customerEmail_active_key') ||
+    (msg.includes('ticketTierId') && msg.includes('customerEmail'))
+  );
+}
+
+function shouldRestoreSoldOutTierToActive(
+  tier: {
+    status: TicketTierStatus;
+    isHidden: boolean;
+    salesDisabled: boolean;
+    isManuallySoldOut?: boolean | null;
+    totalCapacity: number;
+    soldQuantity: number;
+    salesStartAt: Date | null;
+    salesEndAt: Date | null;
+  },
+  nextReserved: number,
+  now: Date
+): boolean {
+  return (
+    tier.status === TicketTierStatus.SOLD_OUT &&
+    !tier.isManuallySoldOut &&
+    !isTicketTierHidden(tier) &&
+    !isTicketTierSalesDisabled(tier) &&
+    !(tier.salesStartAt && tier.salesStartAt > now) &&
+    !(tier.salesEndAt && tier.salesEndAt < now) &&
+    tier.totalCapacity - tier.soldQuantity - nextReserved > 0
+  );
+}
+
+export async function clearWaitlistDeliveryKeysBestEffort(keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  try {
+    await getRedisClient().del(...keys);
+  } catch {
+    // Best-effort cleanup; Redis TTL bounds lifetime cleanly
+  }
+}
+
+async function clearRedisDeliveryKeysBestEffort(keys: string[]): Promise<void> {
+  await clearWaitlistDeliveryKeysBestEffort(keys);
+}
 
 function computeSafeReservedRelease(params: {
   context: string;
@@ -80,6 +151,7 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
           status: true,
           endAt: true,
           isPasswordProtected: true,
+          isManuallySoldOut: true,
         },
       },
     },
@@ -101,16 +173,55 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
     throw new NotFoundError('Event not found');
   }
 
-  if (new Date(tier.event.endAt) < new Date()) {
+  const now = new Date();
+  if (new Date(tier.event.endAt) < now) {
     throw new BadRequestError('This event has already ended');
+  }
+
+  if (tier.event.isManuallySoldOut) {
+    throw new ConflictError(
+      'Tickets for this event are currently sold out.',
+      'EVENT_SOLD_OUT'
+    );
+  }
+
+  if (tier.isManuallySoldOut) {
+    throw new ConflictError(
+      `Ticket tier '${tier.name}' is currently sold out.`,
+      'TIER_SOLD_OUT'
+    );
   }
 
   if (!tier.waitlistEnabled) {
     throw new BadRequestError('Waitlist is not enabled for this ticket tier');
   }
 
+  if (tier.status !== TicketTierStatus.ACTIVE && tier.status !== TicketTierStatus.SOLD_OUT) {
+    throw new BadRequestError('This ticket tier is currently unavailable');
+  }
+
+  if (tier.salesStartAt && tier.salesStartAt > now) {
+    throw new BadRequestError('Ticket sales for this tier have not started yet');
+  }
+
+  if (tier.salesEndAt && tier.salesEndAt < now) {
+    throw new BadRequestError('Ticket sales for this tier have ended');
+  }
+
+  const available = tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity;
+  const isTierSoldOut = tier.status === TicketTierStatus.SOLD_OUT || available <= 0;
+  if (!isTierSoldOut) {
+    throw new BadRequestError('Tickets are still available for purchase for this tier');
+  }
+
   if (input.quantity < 1) {
     throw new BadRequestError('Requested quantity must be at least 1');
+  }
+
+  if (input.quantity < tier.minPerOrder) {
+    throw new BadRequestError(
+      `Requested quantity must be at least ${tier.minPerOrder} ticket(s) for this tier`
+    );
   }
 
   if (input.quantity > tier.maxPerOrder) {
@@ -122,7 +233,7 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
   const existingActiveEntry = await prisma.ticketWaitlistEntry.findFirst({
     where: {
       ticketTierId: input.ticketTierId,
-      customerEmail: normalizedEmail,
+      customerEmail: { equals: normalizedEmail, mode: 'insensitive' },
       status: {
         in: [WaitlistEntryStatus.WAITING, WaitlistEntryStatus.OFFERED],
       },
@@ -135,30 +246,69 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
     );
   }
 
-  const entry = await prisma.ticketWaitlistEntry.create({
-    data: {
-      eventId: tier.eventId,
-      ticketTierId: tier.id,
-      customerName: trimmedName,
-      customerEmail: normalizedEmail,
-      customerPhone: input.customerPhone?.trim() || null,
-      quantity: input.quantity,
-      status: WaitlistEntryStatus.WAITING,
-    },
-  });
+  let entry;
+  try {
+    entry = await prisma.ticketWaitlistEntry.create({
+      data: {
+        eventId: tier.eventId,
+        ticketTierId: tier.id,
+        customerName: trimmedName,
+        customerEmail: normalizedEmail,
+        customerPhone: input.customerPhone?.trim() || null,
+        quantity: input.quantity,
+        status: WaitlistEntryStatus.WAITING,
+      },
+    });
+  } catch (createError) {
+    if (isActiveWaitlistDuplicateError(createError)) {
+      throw new ConflictError(
+        'You already have an active waitlist entry for this ticket tier'
+      );
+    }
+    throw createError;
+  }
 
   // Check if available inventory can satisfy the queue immediately
   await processWaitlistForTier(tier.id).catch((err) => {
     console.error(`Error processing waitlist immediately after join for tier ${tier.id}:`, summarizeSafeErrorForLog(err));
   });
 
-  const position = await prisma.ticketWaitlistEntry.count({
+  // Re-read authoritative status after processWaitlistForTier completes
+  const refreshedEntry = await prisma.ticketWaitlistEntry.findUnique({
+    where: { id: entry.id },
+    select: { status: true },
+  });
+  const currentStatus = refreshedEntry?.status ?? entry.status;
+
+  if (currentStatus === WaitlistEntryStatus.OFFERED) {
+    return {
+      entry: {
+        id: entry.id,
+        ticketTierId: entry.ticketTierId,
+        customerName: entry.customerName,
+        customerEmail: entry.customerEmail,
+        quantity: entry.quantity,
+        status: WaitlistEntryStatus.OFFERED,
+        position: null,
+        createdAt: entry.createdAt,
+      },
+      position: null,
+      message:
+        'A ticket offer is available for you now! Please check your email to claim your tickets.',
+    };
+  }
+
+  const rawPosition = await prisma.ticketWaitlistEntry.count({
     where: {
       ticketTierId: tier.id,
       status: WaitlistEntryStatus.WAITING,
-      createdAt: { lte: entry.createdAt },
+      OR: [
+        { createdAt: { lt: entry.createdAt } },
+        { createdAt: entry.createdAt, id: { lte: entry.id } },
+      ],
     },
   });
+  const position = Math.max(1, rawPosition);
 
   return {
     entry: {
@@ -167,7 +317,7 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
       customerName: entry.customerName,
       customerEmail: entry.customerEmail,
       quantity: entry.quantity,
-      status: entry.status,
+      status: currentStatus,
       position,
       createdAt: entry.createdAt,
     },
@@ -206,225 +356,250 @@ export async function processWaitlistForTier(
     return { ticketTierId, offersCreated: 0, availableRemaining: 0 };
   }
 
-  const txResult = await prisma.$transaction(
-    async (tx) => {
-      // Canonical Lock Step 1: Lock parent Event with FOR SHARE before TicketTier FOR UPDATE.
-      // Serializes cleanly against setEventManualSoldOut and executeEventCancellationInTx
-      // (both acquire Event FOR UPDATE) and matches checkout.service.ts lock ordering.
-      const lockedEvents = await tx.$queryRaw<
-        Array<{
-          id: string;
-          title: string;
-          slug: string;
-          status: EventStatus;
-          endAt: Date;
-          isManuallySoldOut: boolean;
-        }>
-      >`
-        SELECT id, title, slug, status, "endAt", "isManuallySoldOut"
-        FROM "Event"
-        WHERE id = ${tierRef.eventId}
-        FOR SHARE
-      `;
+  const stagedDeliveryKeys: string[] = [];
+  let txResult: {
+    ticketTierId: string;
+    offersCreated: number;
+    availableRemaining: number;
+    enqueuedOutboxIds: string[];
+  };
 
-      const event = lockedEvents[0];
-      const txNow = new Date();
-      if (
-        !event ||
-        event.status !== EventStatus.PUBLISHED ||
-        event.endAt < txNow ||
-        event.isManuallySoldOut
-      ) {
-        return { ticketTierId, offersCreated: 0, availableRemaining: 0, createdOffersList: [] };
-      }
+  try {
+    txResult = await prisma.$transaction(
+      async (tx) => {
+        // Canonical Lock Step 1: Lock parent Event with FOR SHARE before TicketTier FOR UPDATE.
+        // Serializes cleanly against setEventManualSoldOut and executeEventCancellationInTx
+        // (both acquire Event FOR UPDATE) and matches checkout.service.ts lock ordering.
+        const lockedEvents = await tx.$queryRaw<
+          Array<{
+            id: string;
+            title: string;
+            slug: string;
+            status: EventStatus;
+            endAt: Date;
+            isManuallySoldOut: boolean;
+          }>
+        >`
+          SELECT id, title, slug, status, "endAt", "isManuallySoldOut"
+          FROM "Event"
+          WHERE id = ${tierRef.eventId}
+          FOR SHARE
+        `;
 
-      // Canonical Lock Step 2: Lock TicketTier row before computing available capacity or creating offers
-      const lockedTiers = await tx.$queryRaw<
-        Array<{
-          id: string;
-          eventId: string;
-          name: string;
-          totalCapacity: number;
-          soldQuantity: number;
-          reservedQuantity: number;
-          status: TicketTierStatus;
-          isHidden: boolean;
-          salesDisabled: boolean;
-          waitlistEnabled: boolean;
-          salesEndAt: Date | null;
-        }>
-      >`
-        SELECT
-          id,
-          "eventId",
-          name,
-          "totalCapacity",
-          "soldQuantity",
-          "reservedQuantity",
-          status,
-          "isHidden",
-          "salesDisabled",
-          "waitlistEnabled",
-          "salesEndAt"
-        FROM "TicketTier"
-        WHERE id = ${ticketTierId}
-        FOR UPDATE
-      `;
-
-      const tier = lockedTiers[0];
-      if (
-        !tier ||
-        tier.eventId !== event.id ||
-        !tier.waitlistEnabled ||
-        isTicketTierHidden(tier) ||
-        isTicketTierSalesDisabled(tier) ||
-        (tier.status !== TicketTierStatus.ACTIVE && tier.status !== TicketTierStatus.SOLD_OUT) ||
-        (tier.salesEndAt && tier.salesEndAt < txNow)
-      ) {
-        return { ticketTierId, offersCreated: 0, availableRemaining: 0, createdOffersList: [] };
-      }
-
-      const available = tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity;
-      if (available <= 0) {
-        return { ticketTierId, offersCreated: 0, availableRemaining: 0, createdOffersList: [] };
-      }
-
-      const waitingEntries = await tx.ticketWaitlistEntry.findMany({
-        where: {
-          ticketTierId,
-          status: WaitlistEntryStatus.WAITING,
-        },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      });
-
-      if (waitingEntries.length === 0) {
-        return { ticketTierId, offersCreated: 0, availableRemaining: available, createdOffersList: [] };
-      }
-
-      let currentAvailable = available;
-      let reservedIncrementTotal = 0;
-      const createdOffersList: Array<{
-        offerId: string;
-        rawToken: string;
-        expiresAt: Date;
-        quantity: number;
-        entry: (typeof waitingEntries)[0];
-        tier: typeof tier;
-        event: typeof event;
-      }> = [];
-
-      for (const entry of waitingEntries) {
-        if (currentAvailable <= 0) break;
-
-        // Do not jump the line if the next customer requested more tickets than available
-        if (entry.quantity > currentAvailable) {
-          break;
+        const event = lockedEvents[0];
+        const txNow = new Date();
+        if (
+          !event ||
+          event.status !== EventStatus.PUBLISHED ||
+          event.endAt < txNow ||
+          event.isManuallySoldOut
+        ) {
+          return {
+            ticketTierId,
+            offersCreated: 0,
+            availableRemaining: 0,
+            enqueuedOutboxIds: [] as string[],
+          };
         }
 
-        const claimedEntry = await tx.ticketWaitlistEntry.updateMany({
+        // Canonical Lock Step 2: Lock TicketTier row before computing available capacity or creating offers
+        const lockedTiers = await tx.$queryRaw<
+          Array<{
+            id: string;
+            eventId: string;
+            name: string;
+            totalCapacity: number;
+            soldQuantity: number;
+            reservedQuantity: number;
+            status: TicketTierStatus;
+            isHidden: boolean;
+            salesDisabled: boolean;
+            isManuallySoldOut: boolean;
+            waitlistEnabled: boolean;
+            salesStartAt: Date | null;
+            salesEndAt: Date | null;
+          }>
+        >`
+          SELECT
+            id,
+            "eventId",
+            name,
+            "totalCapacity",
+            "soldQuantity",
+            "reservedQuantity",
+            status,
+            "isHidden",
+            "salesDisabled",
+            "isManuallySoldOut",
+            "waitlistEnabled",
+            "salesStartAt",
+            "salesEndAt"
+          FROM "TicketTier"
+          WHERE id = ${ticketTierId}
+          FOR UPDATE
+        `;
+
+        const tier = lockedTiers[0];
+        if (
+          !tier ||
+          tier.eventId !== event.id ||
+          !tier.waitlistEnabled ||
+          tier.isManuallySoldOut ||
+          isTicketTierHidden(tier) ||
+          isTicketTierSalesDisabled(tier) ||
+          (tier.status !== TicketTierStatus.ACTIVE && tier.status !== TicketTierStatus.SOLD_OUT) ||
+          (tier.salesStartAt && tier.salesStartAt > txNow) ||
+          (tier.salesEndAt && tier.salesEndAt < txNow)
+        ) {
+          return {
+            ticketTierId,
+            offersCreated: 0,
+            availableRemaining: 0,
+            enqueuedOutboxIds: [] as string[],
+          };
+        }
+
+        const available = tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity;
+        if (available <= 0) {
+          return {
+            ticketTierId,
+            offersCreated: 0,
+            availableRemaining: 0,
+            enqueuedOutboxIds: [] as string[],
+          };
+        }
+
+        const waitingEntries = await tx.ticketWaitlistEntry.findMany({
           where: {
-            id: entry.id,
+            ticketTierId,
             status: WaitlistEntryStatus.WAITING,
           },
-          data: {
-            status: WaitlistEntryStatus.OFFERED,
-          },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         });
 
-        if (claimedEntry.count !== 1) {
-          continue;
+        if (waitingEntries.length === 0) {
+          return {
+            ticketTierId,
+            offersCreated: 0,
+            availableRemaining: available,
+            enqueuedOutboxIds: [] as string[],
+          };
         }
 
-        const rawToken = generateOfferToken();
-        const tokenHash = hashOfferToken(rawToken);
-        const expiresAt = new Date(txNow.getTime() + OFFER_EXPIRY_MINUTES * 60 * 1000);
+        const clientOrigin = normalizeClientOrigin();
+        let currentAvailable = available;
+        let reservedIncrementTotal = 0;
+        const enqueuedOutboxIds: string[] = [];
 
-        const offer = await tx.ticketWaitlistOffer.create({
-          data: {
-            entryId: entry.id,
-            eventId: tier.eventId,
-            ticketTierId,
+        for (const entry of waitingEntries) {
+          if (currentAvailable <= 0) break;
+
+          // Do not jump the line if the next customer requested more tickets than available
+          if (entry.quantity > currentAvailable) {
+            break;
+          }
+
+          const claimedEntry = await tx.ticketWaitlistEntry.updateMany({
+            where: {
+              id: entry.id,
+              status: WaitlistEntryStatus.WAITING,
+            },
+            data: {
+              status: WaitlistEntryStatus.OFFERED,
+            },
+          });
+
+          if (claimedEntry.count !== 1) {
+            continue;
+          }
+
+          const rawToken = generateOfferToken();
+          const tokenHash = hashOfferToken(rawToken);
+          const expiresAt = new Date(txNow.getTime() + OFFER_EXPIRY_MS);
+          const outboxId = crypto.randomUUID();
+          const deliveryKey = `${WAITLIST_OFFER_DELIVERY_SECRET_PREFIX}${outboxId}`;
+          const encryptedDeliverySecret = encryptWaitlistOfferDeliveryToken(rawToken);
+
+          const offer = await tx.ticketWaitlistOffer.create({
+            data: {
+              entryId: entry.id,
+              eventId: tier.eventId,
+              ticketTierId,
+              quantity: entry.quantity,
+              status: WaitlistOfferStatus.PENDING,
+              tokenHash,
+              expiresAt,
+            },
+          });
+
+          // Stage encrypted token in Redis bounded by offer expiry before committing the offer/outbox.
+          // Push key BEFORE setPx so a remote write that times out locally is still cleaned up on rollback.
+          // If staging fails, throw so the transaction rolls back and no undeliverable offer commits.
+          stagedDeliveryKeys.push(deliveryKey);
+          await getRedisClient().setPx(deliveryKey, encryptedDeliverySecret, OFFER_EXPIRY_MS);
+
+          await enqueueWaitlistOfferEmail(tx, {
+            outboxId,
+            offerId: offer.id,
+            eventId: event.id,
+            eventTitle: event.title,
+            eventSlug: event.slug,
+            tierName: tier.name,
             quantity: entry.quantity,
-            status: WaitlistOfferStatus.PENDING,
-            tokenHash,
+            recipientEmail: entry.customerEmail,
+            customerName: entry.customerName,
+            expiresInMinutes: OFFER_EXPIRY_MINUTES,
             expiresAt,
-          },
-        });
+            clientOrigin,
+          });
 
-        currentAvailable -= entry.quantity;
-        reservedIncrementTotal += entry.quantity;
+          currentAvailable -= entry.quantity;
+          reservedIncrementTotal += entry.quantity;
+          enqueuedOutboxIds.push(outboxId);
+        }
 
-        createdOffersList.push({
-          offerId: offer.id,
-          rawToken,
-          expiresAt,
-          quantity: entry.quantity,
-          entry,
-          tier,
-          event,
-        });
+        if (reservedIncrementTotal > 0) {
+          await tx.ticketTier.update({
+            where: { id: ticketTierId },
+            data: {
+              reservedQuantity: tier.reservedQuantity + reservedIncrementTotal,
+            },
+          });
+        }
+
+        return {
+          ticketTierId,
+          offersCreated: enqueuedOutboxIds.length,
+          availableRemaining: currentAvailable,
+          enqueuedOutboxIds,
+        };
+      },
+      {
+        isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+        timeout: 10000,
       }
+    );
+  } catch (txErr) {
+    // Clean up any Redis delivery secrets staged during the rolled-back transaction
+    await clearRedisDeliveryKeysBestEffort(stagedDeliveryKeys);
+    throw txErr;
+  }
 
-      if (reservedIncrementTotal > 0) {
-        await tx.ticketTier.update({
-          where: { id: ticketTierId },
-          data: {
-            reservedQuantity: tier.reservedQuantity + reservedIncrementTotal,
-          },
-        });
+  // Trigger durable EmailOutbox delivery strictly after transaction commits
+  if (txResult.enqueuedOutboxIds.length > 0) {
+    if (isEmailOutboxWorkerRunning()) {
+      triggerEmailOutboxDispatch();
+    } else {
+      for (const outboxId of txResult.enqueuedOutboxIds) {
+        try {
+          await dispatchEmailOutboxItemById(outboxId);
+        } catch (err) {
+          console.error(
+            `Error dispatching waitlist offer email outbox=${outboxId}:`,
+            summarizeSafeErrorForLog(err)
+          );
+        }
       }
-
-      return {
-        ticketTierId,
-        offersCreated: createdOffersList.length,
-        availableRemaining: currentAvailable,
-        createdOffersList,
-      };
-    },
-    {
-      isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
-      timeout: 10000,
-    }
-  );
-
-  // Send notification emails after transaction commits
-  for (const item of txResult.createdOffersList) {
-    const claimUrl = `${env.CLIENT_URL}/events/${item.event.slug}?offerToken=${item.rawToken}`;
-    const declineUrl = `${env.CLIENT_URL}/events/${item.event.slug}?declineOffer=${item.rawToken}`;
-
-    try {
-      const emailRes = await sendWaitlistOfferEmail({
-        to: item.entry.customerEmail,
-        customerName: item.entry.customerName,
-        eventTitle: item.event.title,
-        eventSlug: item.event.slug,
-        tierName: item.tier.name,
-        quantity: item.quantity,
-        claimUrl,
-        declineUrl,
-        expiresAt: item.expiresAt,
-      });
-
-      if (emailRes.success) {
-        await prisma.ticketWaitlistOffer.update({
-          where: { id: item.offerId },
-          data: {
-            notificationSentAt: new Date(),
-            notificationAttempts: { increment: 1 },
-            notificationError: null,
-          },
-        }).catch(() => { });
-      } else {
-        await prisma.ticketWaitlistOffer.update({
-          where: { id: item.offerId },
-          data: {
-            notificationAttempts: { increment: 1 },
-            notificationError: emailRes.error || 'Failed to dispatch email',
-          },
-        }).catch(() => { });
-      }
-    } catch (err: any) {
-      console.error(`Error sending waitlist offer email for offer ${item.offerId}:`, summarizeSafeErrorForLog(err));
     }
   }
 
@@ -461,6 +636,8 @@ export async function lookupWaitlistOffer(rawToken: string) {
           status: true,
           isHidden: true,
           salesDisabled: true,
+          salesStartAt: true,
+          salesEndAt: true,
         },
       },
       event: {
@@ -539,8 +716,31 @@ export async function lookupWaitlistOffer(rawToken: string) {
         return { expiredUnlinked: false, linkedActiveCheckout: Boolean(lockedOffer?.orderId) };
       }
 
-      const lockedTiers = await tx.$queryRaw<Array<{ id: string; reservedQuantity: number }>>`
-        SELECT id, "reservedQuantity"
+      const lockedTiers = await tx.$queryRaw<
+        Array<{
+          id: string;
+          totalCapacity: number;
+          soldQuantity: number;
+          reservedQuantity: number;
+          status: TicketTierStatus;
+          isHidden: boolean;
+          salesDisabled: boolean;
+          isManuallySoldOut: boolean;
+          salesStartAt: Date | null;
+          salesEndAt: Date | null;
+        }>
+      >`
+        SELECT
+          id,
+          "totalCapacity",
+          "soldQuantity",
+          "reservedQuantity",
+          status,
+          "isHidden",
+          "salesDisabled",
+          "isManuallySoldOut",
+          "salesStartAt",
+          "salesEndAt"
         FROM "TicketTier"
         WHERE id = ${lockedOffer.ticketTierId}
         FOR UPDATE
@@ -553,10 +753,16 @@ export async function lookupWaitlistOffer(rawToken: string) {
           observedReserved: lockedTier.reservedQuantity,
           releaseQty: lockedOffer.quantity,
         });
+        const restoreActive = shouldRestoreSoldOutTierToActive(
+          lockedTier,
+          nextReserved,
+          txNow
+        );
         await tx.ticketTier.update({
           where: { id: lockedTier.id },
           data: {
             reservedQuantity: nextReserved,
+            ...(restoreActive ? { status: TicketTierStatus.ACTIVE } : {}),
           },
         });
       }
@@ -570,6 +776,7 @@ export async function lookupWaitlistOffer(rawToken: string) {
         data: { status: WaitlistOfferStatus.EXPIRED },
       });
 
+      let cancelledDeliveryKeys: string[] = [];
       if (updatedOffer.count > 0) {
         await tx.ticketWaitlistEntry.updateMany({
           where: {
@@ -578,10 +785,24 @@ export async function lookupWaitlistOffer(rawToken: string) {
           },
           data: { status: WaitlistEntryStatus.EXPIRED },
         });
+        cancelledDeliveryKeys = await cancelPendingWaitlistOfferEmails(
+          [lockedOffer.id],
+          'WAITLIST_OFFER_EXPIRED',
+          'Cancelled pending waitlist offer email because the offer expired.',
+          tx
+        );
       }
 
-      return { expiredUnlinked: updatedOffer.count > 0, linkedActiveCheckout: false };
+      return {
+        expiredUnlinked: updatedOffer.count > 0,
+        linkedActiveCheckout: false,
+        cancelledDeliveryKeys,
+      };
     });
+
+    if (expiredResult.cancelledDeliveryKeys && expiredResult.cancelledDeliveryKeys.length > 0) {
+      await clearRedisDeliveryKeysBestEffort(expiredResult.cancelledDeliveryKeys);
+    }
 
     if (expiredResult.expiredUnlinked) {
       await processWaitlistForTier(offer.ticketTierId).catch(() => {});
@@ -647,11 +868,34 @@ export async function lookupWaitlistOffer(rawToken: string) {
     };
   }
 
+  // Non-destructively mark offer invalid if the tier's sales window is no longer active
+  if (offer.ticketTier.salesStartAt && offer.ticketTier.salesStartAt > now) {
+    return {
+      valid: false,
+      expired: false,
+      status: offer.status,
+      message: 'Ticket sales for this tier have not started yet.',
+      event: publicEvent,
+    };
+  }
+
+  if (offer.ticketTier.salesEndAt && offer.ticketTier.salesEndAt < now) {
+    return {
+      valid: false,
+      expired: false,
+      status: offer.status,
+      message: 'Ticket sales for this tier have ended.',
+      event: publicEvent,
+    };
+  }
+
   const effectiveExpiry = isActivelyCheckingOut ? offer.order!.expiresAt : offer.expiresAt;
   const timeRemainingSeconds = Math.max(
     0,
     Math.floor((effectiveExpiry.getTime() - now.getTime()) / 1000)
   );
+  const ticketSubtotalInCents = offer.ticketTier.priceInCents * offer.quantity;
+  const feeBreakdown = calculateCheckoutFeeBreakdown(ticketSubtotalInCents, offer.quantity);
 
   return {
     valid: true,
@@ -664,7 +908,9 @@ export async function lookupWaitlistOffer(rawToken: string) {
       tierName: offer.ticketTier.name,
       quantity: offer.quantity,
       unitPriceInCents: offer.ticketTier.priceInCents,
-      totalInCents: offer.ticketTier.priceInCents * offer.quantity,
+      ticketSubtotalInCents: feeBreakdown.ticketSubtotalInCents,
+      totalInCents: feeBreakdown.buyerTotalInCents,
+      feeBreakdown,
       currency: offer.ticketTier.currency,
       expiresAt: offer.expiresAt,
       timeRemainingSeconds,
@@ -695,7 +941,7 @@ export async function declineWaitlistOffer(rawToken: string) {
     throw new NotFoundError('Waitlist offer not found');
   }
 
-  await prisma.$transaction(async (tx) => {
+  const declinedCancelledKeys = await prisma.$transaction(async (tx) => {
     // Canonical lock order: TicketWaitlistOffer -> TicketTier
     const lockedOffers = await tx.$queryRaw<
       Array<{
@@ -726,13 +972,37 @@ export async function declineWaitlistOffer(rawToken: string) {
       throw new ConflictError('Offer cannot be declined while a checkout session is associated with it');
     }
 
-    const lockedTiers = await tx.$queryRaw<Array<{ id: string; reservedQuantity: number }>>`
-      SELECT id, "reservedQuantity"
+    const lockedTiers = await tx.$queryRaw<
+      Array<{
+        id: string;
+        totalCapacity: number;
+        soldQuantity: number;
+        reservedQuantity: number;
+        status: TicketTierStatus;
+        isHidden: boolean;
+        salesDisabled: boolean;
+        isManuallySoldOut: boolean;
+        salesStartAt: Date | null;
+        salesEndAt: Date | null;
+      }>
+    >`
+      SELECT
+        id,
+        "totalCapacity",
+        "soldQuantity",
+        "reservedQuantity",
+        status,
+        "isHidden",
+        "salesDisabled",
+        "isManuallySoldOut",
+        "salesStartAt",
+        "salesEndAt"
       FROM "TicketTier"
       WHERE id = ${lockedOffer.ticketTierId}
       FOR UPDATE
     `;
     const lockedTier = lockedTiers[0];
+    const txNow = new Date();
     if (lockedTier) {
       const nextReserved = computeSafeReservedRelease({
         context: 'declineWaitlistOffer',
@@ -740,10 +1010,16 @@ export async function declineWaitlistOffer(rawToken: string) {
         observedReserved: lockedTier.reservedQuantity,
         releaseQty: lockedOffer.quantity,
       });
+      const restoreActive = shouldRestoreSoldOutTierToActive(
+        lockedTier,
+        nextReserved,
+        txNow
+      );
       await tx.ticketTier.update({
         where: { id: lockedTier.id },
         data: {
           reservedQuantity: nextReserved,
+          ...(restoreActive ? { status: TicketTierStatus.ACTIVE } : {}),
         },
       });
     }
@@ -764,7 +1040,17 @@ export async function declineWaitlistOffer(rawToken: string) {
       },
       data: { status: WaitlistEntryStatus.DECLINED },
     });
+
+    const cancelledKeys = await cancelPendingWaitlistOfferEmails(
+      [lockedOffer.id],
+      'WAITLIST_OFFER_DECLINED',
+      'Cancelled pending waitlist offer email because the offer was declined.',
+      tx
+    );
+    return cancelledKeys;
   });
+
+  await clearRedisDeliveryKeysBestEffort(declinedCancelledKeys);
 
   await processWaitlistForTier(offer.ticketTierId).catch(() => {});
 
@@ -817,7 +1103,12 @@ export async function sweepExpiredOffers(options?: {
         `;
 
         if (lockedOffers.length === 0) {
-          return { claimedCount: 0, expiredCount: 0, tierIds: [] as string[] };
+          return {
+            claimedCount: 0,
+            expiredCount: 0,
+            tierIds: [] as string[],
+            cancelledDeliveryKeys: [] as string[],
+          };
         }
 
         const tierQtyMap = new Map<string, number>();
@@ -828,9 +1119,30 @@ export async function sweepExpiredOffers(options?: {
         const sortedTierIds = Array.from(tierQtyMap.keys()).sort();
         if (sortedTierIds.length > 0) {
           const lockedTiers = await tx.$queryRaw<
-            Array<{ id: string; reservedQuantity: number }>
+            Array<{
+              id: string;
+              totalCapacity: number;
+              soldQuantity: number;
+              reservedQuantity: number;
+              status: TicketTierStatus;
+              isHidden: boolean;
+              salesDisabled: boolean;
+              isManuallySoldOut: boolean;
+              salesStartAt: Date | null;
+              salesEndAt: Date | null;
+            }>
           >`
-            SELECT id, "reservedQuantity"
+            SELECT
+              id,
+              "totalCapacity",
+              "soldQuantity",
+              "reservedQuantity",
+              status,
+              "isHidden",
+              "salesDisabled",
+              "isManuallySoldOut",
+              "salesStartAt",
+              "salesEndAt"
             FROM "TicketTier"
             WHERE id = ANY(${sortedTierIds})
             ORDER BY id ASC
@@ -849,9 +1161,17 @@ export async function sweepExpiredOffers(options?: {
               observedReserved: lockedTier.reservedQuantity,
               releaseQty,
             });
+            const restoreActive = shouldRestoreSoldOutTierToActive(
+              lockedTier,
+              nextReserved,
+              now
+            );
             await tx.ticketTier.update({
               where: { id: tierId },
-              data: { reservedQuantity: nextReserved },
+              data: {
+                reservedQuantity: nextReserved,
+                ...(restoreActive ? { status: TicketTierStatus.ACTIVE } : {}),
+              },
             });
           }
         }
@@ -876,10 +1196,18 @@ export async function sweepExpiredOffers(options?: {
           data: { status: WaitlistEntryStatus.EXPIRED },
         });
 
+        const cancelledDeliveryKeys = await cancelPendingWaitlistOfferEmails(
+          offerIds,
+          'WAITLIST_OFFER_EXPIRED',
+          'Cancelled pending waitlist offer email because the offer expired.',
+          tx
+        );
+
         return {
           claimedCount: lockedOffers.length,
           expiredCount: updatedOffers.count,
           tierIds: sortedTierIds,
+          cancelledDeliveryKeys,
         };
       },
       {
@@ -887,6 +1215,10 @@ export async function sweepExpiredOffers(options?: {
         timeout: 10000,
       }
     );
+
+    if (batchResult.cancelledDeliveryKeys && batchResult.cancelledDeliveryKeys.length > 0) {
+      await clearRedisDeliveryKeysBestEffort(batchResult.cancelledDeliveryKeys);
+    }
 
     batchClaimedCount = batchResult.claimedCount;
     totalExpiredOffers += batchResult.expiredCount;
@@ -1000,23 +1332,26 @@ export async function getOrganizerWaitlist(
 }
 
 // Cancels active waitlist entries and pending offers when an event/occurrence is cancelled.
+// Returns cancelled WAITLIST_OFFER Redis delivery keys. When an external `tx` is supplied,
+// Redis keys are NOT deleted inside the uncommitted transaction — the caller must delete them
+// strictly post-commit via `clearWaitlistDeliveryKeysBestEffort`.
 export async function cancelWaitlistForEventIds(
   eventIds: string[],
   tx?: Prisma.TransactionClient
-): Promise<void> {
-  if (eventIds.length === 0) return;
+): Promise<string[]> {
+  if (eventIds.length === 0) return [];
 
-  const runCancel = async (db: Prisma.TransactionClient) => {
+  const runCancel = async (db: Prisma.TransactionClient): Promise<string[]> => {
     const tiers = await db.ticketTier.findMany({
       where: { eventId: { in: eventIds } },
       select: { id: true },
       orderBy: { id: 'asc' },
     });
-    if (tiers.length === 0) return;
+    if (tiers.length === 0) return [];
     const sortedTierIds = tiers.map((t) => t.id).sort();
 
     // Canonical lock order: TicketWaitlistOffer -> TicketTier (sorted id ASC)
-    await db.$queryRaw`
+    const lockedPendingOffers = await db.$queryRaw<Array<{ id: string }>>`
       SELECT id
       FROM "TicketWaitlistOffer"
       WHERE "ticketTierId" = ANY(${sortedTierIds})
@@ -1042,6 +1377,16 @@ export async function cancelWaitlistForEventIds(
         status: WaitlistOfferStatus.CANCELLED,
       },
     });
+
+    const cancelledKeys =
+      lockedPendingOffers.length > 0
+        ? await cancelPendingWaitlistOfferEmails(
+            lockedPendingOffers.map((o) => o.id),
+            'EVENT_CANCELLED',
+            'Cancelled pending waitlist offer email because the event was cancelled.',
+            db
+          )
+        : [];
 
     await db.ticketWaitlistEntry.updateMany({
       where: {
@@ -1081,14 +1426,19 @@ export async function cancelWaitlistForEventIds(
         data: { reservedQuantity: reconciledReserved },
       });
     }
+
+    return cancelledKeys;
   };
 
   if (tx) {
-    await runCancel(tx);
+    // External transaction: return keys so the caller deletes them strictly after commit.
+    return runCancel(tx);
   } else {
-    await prisma.$transaction(async (innerTx) => runCancel(innerTx), {
+    const keys = await prisma.$transaction(async (innerTx) => runCancel(innerTx), {
       isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
       timeout: 10000,
     });
+    await clearRedisDeliveryKeysBestEffort(keys);
+    return keys;
   }
 }

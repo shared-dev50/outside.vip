@@ -18,7 +18,7 @@ import { calculateDisplayPriceFromGross } from '../checkout/checkout.financials.
 import { env } from '../../config/env.js';
 import {
   buildEventSocialMetadata,
-  isEventPubliclyPublished,
+  isEventPubliclyVisible,
   renderCrawlerHtml,
 } from './eventMetadata.service.js';
 import { sanitizePersistedHttpUrl } from '../../utils/safeUrl.js';
@@ -79,8 +79,16 @@ function sanitizePublicDiscoveryEvent<
     isManuallySoldOut?: boolean;
     manuallySoldOutAt?: Date | null;
     manuallySoldOutByUserId?: string | null;
+    preLaunchNotifiedAt?: Date | null;
+    preLaunchNotifiedByUserId?: string | null;
+    preLaunchBroadcastStatus?: string | null;
+    preLaunchBroadcastEnqueuedAt?: Date | null;
+    preLaunchBroadcastLeaseUntil?: Date | null;
+    preLaunchBroadcastRecipientCount?: number | null;
+    preLaunchBroadcastError?: string | null;
     payoutDetailsId?: string | null;
     cancelledByUserId?: string | null;
+    status?: EventStatus | string;
     hideGuestCount?: boolean;
     coverImageUrl?: string | null;
     thumbnailUrl?: string | null;
@@ -102,6 +110,9 @@ function sanitizePublicDiscoveryEvent<
       status: TicketTierStatus | string;
       isHidden: boolean;
       salesDisabled: boolean;
+      isManuallySoldOut?: boolean;
+      manuallySoldOutAt?: Date | null;
+      manuallySoldOutByUserId?: string | null;
     }>;
   },
 >(event: T, options?: { includeTierCount?: boolean }) {
@@ -111,14 +122,24 @@ function sanitizePublicDiscoveryEvent<
     isManuallySoldOut: rawManualSoldOut,
     manuallySoldOutAt: _manuallySoldOutAt,
     manuallySoldOutByUserId: _manuallySoldOutByUserId,
+    preLaunchNotifiedAt: _preLaunchNotifiedAt,
+    preLaunchNotifiedByUserId: _preLaunchNotifiedByUserId,
+    preLaunchBroadcastStatus: _preLaunchBroadcastStatus,
+    preLaunchBroadcastEnqueuedAt: _preLaunchBroadcastEnqueuedAt,
+    preLaunchBroadcastLeaseUntil: _preLaunchBroadcastLeaseUntil,
+    preLaunchBroadcastRecipientCount: _preLaunchBroadcastRecipientCount,
+    preLaunchBroadcastError: _preLaunchBroadcastError,
     payoutDetailsId: _payoutDetailsId,
     cancelledByUserId: _cancelledByUserId,
     ...clean
   } = event;
 
+  const isPreLaunch = clean.status === EventStatus.PRE_LAUNCH;
+
   if (clean.isPasswordProtected) {
     return {
       ...clean,
+      isPreLaunch,
       coverImageUrl: sanitizePersistedHttpUrl(clean.coverImageUrl) ?? '',
       thumbnailUrl: sanitizePersistedHttpUrl(clean.thumbnailUrl),
       organizer: sanitizeOrganizerContactUrls(clean.organizer),
@@ -138,22 +159,35 @@ function sanitizePublicDiscoveryEvent<
 
   const hideCounts = Boolean(clean.hideGuestCount);
 
-  const isSoldOut = computeEffectiveSoldOut({
-    isManuallySoldOut: rawManualSoldOut,
-    ticketTiers: clean.ticketTiers.map((t) => ({
-      ...t,
-      isHidden: false,
-      salesDisabled: isTicketTierSalesDisabled(t),
-    })),
-  });
+  const isSoldOut = isPreLaunch
+    ? false
+    : computeEffectiveSoldOut({
+        status: clean.status,
+        isManuallySoldOut: rawManualSoldOut,
+        ticketTiers: clean.ticketTiers.map((t) => ({
+          ...t,
+          isHidden: false,
+          salesDisabled: isTicketTierSalesDisabled(t),
+        })),
+      });
 
   const tiersWithDisplay = clean.ticketTiers.map((t) => {
+    const {
+      isManuallySoldOut: rawTierManualSoldOut,
+      manuallySoldOutAt: _tierManuallySoldOutAt,
+      manuallySoldOutByUserId: _tierManuallySoldOutByUserId,
+      ...publicTierBase
+    } = t;
     const salesDisabled = isTicketTierSalesDisabled(t);
     const grossPriceInCents = t.priceInCents;
     const displayPriceInCents = calculateDisplayPriceFromGross(t.priceInCents);
     const tierRemaining = Math.max(0, t.totalCapacity - t.soldQuantity - (t.reservedQuantity ?? 0));
-    const tierSoldOut =
-      Boolean(rawManualSoldOut) || t.status === TicketTierStatus.SOLD_OUT || tierRemaining <= 0;
+    const tierSoldOut = isPreLaunch
+      ? false
+      : Boolean(rawManualSoldOut) ||
+        Boolean(rawTierManualSoldOut) ||
+        t.status === TicketTierStatus.SOLD_OUT ||
+        tierRemaining <= 0;
 
     if (hideCounts) {
       const {
@@ -161,7 +195,7 @@ function sanitizePublicDiscoveryEvent<
         soldQuantity: _soldQuantity,
         reservedQuantity: _reservedQuantity,
         ...tierWithoutCounts
-      } = t;
+      } = publicTierBase;
       return {
         ...tierWithoutCounts,
         isHidden: false,
@@ -173,7 +207,7 @@ function sanitizePublicDiscoveryEvent<
     }
 
     return {
-      ...t,
+      ...publicTierBase,
       isHidden: false,
       salesDisabled,
       isSoldOut: tierSoldOut,
@@ -189,12 +223,15 @@ function sanitizePublicDiscoveryEvent<
   const minPriceInCents =
     priceSourceTiers.length > 0
       ? Math.min(...priceSourceTiers.map((t) => t.displayPriceInCents))
-      : 0;
+      : isPreLaunch
+        ? null
+        : 0;
 
   const currency = clean.ticketTiers[0]?.currency || 'USD';
 
   return {
     ...clean,
+    isPreLaunch,
     coverImageUrl: sanitizePersistedHttpUrl(clean.coverImageUrl) ?? '',
     thumbnailUrl: sanitizePersistedHttpUrl(clean.thumbnailUrl),
     organizer: sanitizeOrganizerContactUrls(clean.organizer),
@@ -212,7 +249,7 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
     const { search, category, city, featuredOnly, timeFilter, sortBy = 'date_asc', page, limit } = query;
 
     const where: Prisma.EventWhereInput = {
-      status: EventStatus.PUBLISHED,
+      status: { in: [EventStatus.PUBLISHED, EventStatus.PRE_LAUNCH] },
       showOnExplore: true,
     };
 
@@ -269,7 +306,7 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
             ("startAt" AT TIME ZONE 'UTC') AS start_utc,
             ("endAt" AT TIME ZONE 'UTC') AS end_utc
           FROM "Event"
-          WHERE status = 'PUBLISHED'
+          WHERE status IN ('PUBLISHED', 'PRE_LAUNCH')
             AND "showOnExplore" = true
         )
         SELECT id
@@ -354,6 +391,7 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
               status: true,
               isHidden: true,
               salesDisabled: true,
+              isManuallySoldOut: true,
             },
           },
         },
@@ -450,6 +488,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
             isHidden: true,
             salesDisabled: true,
             waitlistEnabled: true,
+            isManuallySoldOut: true,
           },
         },
         galleryImages: {
@@ -480,7 +519,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
             byWeekday: true,
             events: {
               where: {
-                status: EventStatus.PUBLISHED,
+                status: { in: [EventStatus.PUBLISHED, EventStatus.PRE_LAUNCH] },
                 endAt: { gte: new Date() },
               },
               orderBy: { startAt: 'asc' },
@@ -498,9 +537,11 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       },
     });
 
-    if (!event || !isEventPubliclyPublished(event)) {
+    if (!event || !isEventPubliclyVisible(event)) {
       throw new NotFoundError(`Event with slug '${slug}' was not found`);
     }
+
+    const isPreLaunch = event.status === EventStatus.PRE_LAUNCH;
 
     const accessToken =
       (req.headers['x-event-access-token'] as string) ||
@@ -533,6 +574,8 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
             isPasswordProtected: true,
             isLocked: true,
             hasAccess: false,
+            status: event.status,
+            isPreLaunch,
             organizer: sanitizeOrganizerContactUrls(event.organizer),
             ticketTiers: [],
             galleryImages: [],
@@ -551,19 +594,30 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
 
     // Calculate available remaining tickets per tier and all-in display prices
     const now = new Date();
-    const isManuallySoldOut = Boolean(event.isManuallySoldOut);
+    const isManuallySoldOut = isPreLaunch ? false : Boolean(event.isManuallySoldOut);
     const shouldHideGuestCounts = Boolean(event.hideGuestCount) && !isOwner;
     const tiersWithAvailability = event.ticketTiers.map((tier) => {
+      const {
+        isManuallySoldOut: rawTierManuallySoldOut,
+        ...publicTierFields
+      } = tier;
+      const isTierManuallySoldOut = isPreLaunch ? false : Boolean(rawTierManuallySoldOut);
       const rawRemaining = Math.max(0, tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity);
-      const remaining = isManuallySoldOut ? 0 : rawRemaining;
+      const remaining = isManuallySoldOut || isTierManuallySoldOut ? 0 : rawRemaining;
       const displayPriceInCents = calculateDisplayPriceFromGross(tier.priceInCents);
       const isSalesPending = Boolean(tier.salesStartAt && new Date(tier.salesStartAt) > now);
       const isSalesEnded = Boolean(tier.salesEndAt && new Date(tier.salesEndAt) < now);
       const salesDisabled = isTicketTierSalesDisabled(tier);
-      const isTierSoldOut =
-        isManuallySoldOut || tier.status === TicketTierStatus.SOLD_OUT || remaining <= 0;
+      const isTierSoldOut = isPreLaunch
+        ? false
+        : isManuallySoldOut ||
+          isTierManuallySoldOut ||
+          tier.status === TicketTierStatus.SOLD_OUT ||
+          remaining <= 0;
       const isAvailable =
+        !isPreLaunch &&
         !isManuallySoldOut &&
+        !isTierManuallySoldOut &&
         !salesDisabled &&
         tier.status === 'ACTIVE' &&
         remaining > 0 &&
@@ -576,7 +630,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
           soldQuantity: _soldQuantity,
           reservedQuantity: _reservedQuantity,
           ...safeTier
-        } = tier;
+        } = publicTierFields;
         return {
           ...safeTier,
           isHidden: false,
@@ -591,7 +645,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       }
 
       return {
-        ...tier,
+        ...publicTierFields,
         isHidden: false,
         salesDisabled,
         isSoldOut: isTierSoldOut,
@@ -604,10 +658,13 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       };
     });
 
-    const isSoldOut = computeEffectiveSoldOut({
-      isManuallySoldOut,
-      ticketTiers: event.ticketTiers,
-    });
+    const isSoldOut = isPreLaunch
+      ? false
+      : computeEffectiveSoldOut({
+          status: event.status,
+          isManuallySoldOut,
+          ticketTiers: event.ticketTiers,
+        });
 
     const activePriceTiers = tiersWithAvailability.filter((t) => !t.salesDisabled);
     const priceSourceTiers =
@@ -615,7 +672,9 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
     const minPriceInCents =
       priceSourceTiers.length > 0
         ? Math.min(...priceSourceTiers.map((t) => t.displayPriceInCents))
-        : 0;
+        : isPreLaunch
+          ? null
+          : 0;
 
     // Compute verified attendee count if guest count is not hidden
     let guestCount: number | null = null;
@@ -637,6 +696,13 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       isManuallySoldOut: _manualSoldOut,
       manuallySoldOutAt: _manualSoldOutAt,
       manuallySoldOutByUserId: _manualSoldOutByUserId,
+      preLaunchNotifiedAt: _preLaunchNotifiedAt,
+      preLaunchNotifiedByUserId: _preLaunchNotifiedByUserId,
+      preLaunchBroadcastStatus: _preLaunchBroadcastStatus,
+      preLaunchBroadcastEnqueuedAt: _preLaunchBroadcastEnqueuedAt,
+      preLaunchBroadcastLeaseUntil: _preLaunchBroadcastLeaseUntil,
+      preLaunchBroadcastRecipientCount: _preLaunchBroadcastRecipientCount,
+      preLaunchBroadcastError: _preLaunchBroadcastError,
       payoutDetailsId: _payoutDetailsId,
       cancelledByUserId: _cancelledByUserId,
       ...eventWithoutHash
@@ -647,6 +713,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       data: {
         event: {
           ...eventWithoutHash,
+          isPreLaunch,
           coverImageUrl: sanitizePersistedHttpUrl(eventWithoutHash.coverImageUrl) ?? '',
           thumbnailUrl: sanitizePersistedHttpUrl(eventWithoutHash.thumbnailUrl),
           organizer: sanitizeOrganizerContactUrls(eventWithoutHash.organizer),
@@ -688,7 +755,7 @@ export async function verifyEventPassword(req: Request, res: Response, next: Nex
       },
     });
 
-    if (!event || !isEventPubliclyPublished(event)) {
+    if (!event || !isEventPubliclyVisible(event)) {
       throw new NotFoundError(`Event with slug '${slug}' was not found`);
     }
 
@@ -737,7 +804,7 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
   try {
     const events = await prisma.event.findMany({
       where: {
-        status: EventStatus.PUBLISHED,
+        status: { in: [EventStatus.PUBLISHED, EventStatus.PRE_LAUNCH] },
         showOnExplore: true,
         isFeatured: true,
         endAt: { gte: new Date() },
@@ -758,6 +825,7 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
             status: true,
             isHidden: true,
             salesDisabled: true,
+            isManuallySoldOut: true,
           },
         },
       },
@@ -779,7 +847,7 @@ export async function getCities(req: Request, res: Response, next: NextFunction)
     const now = resolveReferenceNow(req);
     const cities = await prisma.event.findMany({
       where: {
-        status: EventStatus.PUBLISHED,
+        status: { in: [EventStatus.PUBLISHED, EventStatus.PRE_LAUNCH] },
         showOnExplore: true,
         endAt: { gte: now },
       },
@@ -828,7 +896,7 @@ async function findPublishedEventForMetadata(rawSlug: string) {
     select: PUBLIC_METADATA_EVENT_SELECT,
   });
 
-  if (!isEventPubliclyPublished(event)) {
+  if (!isEventPubliclyVisible(event)) {
     return null;
   }
 

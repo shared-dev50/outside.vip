@@ -251,6 +251,14 @@ describe('SEC-13: Sensitive Token Logging & Production Email Capture Remediation
   describe('3. Production Email Capture Disabled & Test Capture Bounded', () => {
     it('prevents waitlist in-memory capture and plaintext claimUrl logging when NODE_ENV=production', async () => {
       process.env.NODE_ENV = 'production';
+      process.env.RESEND_API_KEY = 're_test_prod_waitlist_key';
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+        async () =>
+          new Response(JSON.stringify({ id: 'msg_waitlist_prod_ok' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+      );
       const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -265,11 +273,12 @@ describe('SEC-13: Sensitive Token Logging & Production Email Capture Remediation
         tierName: 'VIP Table',
         quantity: 2,
         claimUrl: `https://outside.vip/events/warehouse-night?offerToken=${offerToken}`,
-        declineUrl: `https://outside.vip/events/warehouse-night?declineOffer=${offerToken}`,
+        declineUrl: `https://outside.vip/events/warehouse-night?offerToken=${offerToken}&action=decline`,
         expiresAt: new Date(Date.now() + 30 * 60 * 1000),
       });
 
       expect(result.success).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(sentWaitlistEmails).toHaveLength(0);
 
       const allLogs = [...infoSpy.mock.calls, ...logSpy.mock.calls].flat().join(' ');

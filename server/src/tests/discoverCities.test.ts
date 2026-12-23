@@ -66,6 +66,22 @@ describe('GET /api/events/cities — Upcoming Published Destinations Only', () =
         endAt: new Date('2026-12-22T23:00:00.000Z'),
       },
       {
+        id: 'evt-prelaunch-accra',
+        city: 'Accra',
+        status: EventStatus.PRE_LAUNCH,
+        showOnExplore: true,
+        startAt: new Date('2026-12-23T18:00:00.000Z'),
+        endAt: new Date('2026-12-23T23:00:00.000Z'),
+      },
+      {
+        id: 'evt-prelaunch-unlisted-paris',
+        city: 'Paris',
+        status: EventStatus.PRE_LAUNCH,
+        showOnExplore: false,
+        startAt: new Date('2026-12-24T18:00:00.000Z'),
+        endAt: new Date('2026-12-24T23:00:00.000Z'),
+      },
+      {
         id: 'evt-past-miami',
         city: 'Miami',
         status: EventStatus.PUBLISHED,
@@ -112,7 +128,16 @@ describe('GET /api/events/cities — Upcoming Published Destinations Only', () =
       const minEndAt: Date | undefined = where.endAt?.gte;
 
       const matching = fixtureEvents.filter((ev) => {
-        if (where.status && ev.status !== where.status) return false;
+        if (where.status) {
+          if (typeof where.status === 'string' && ev.status !== where.status) return false;
+          if (
+            typeof where.status === 'object' &&
+            Array.isArray(where.status.in) &&
+            !where.status.in.includes(ev.status)
+          ) {
+            return false;
+          }
+        }
         if (where.showOnExplore !== undefined && ev.showOnExplore !== where.showOnExplore) return false;
         if (minEndAt && ev.endAt < minEndAt) return false;
         return true;
@@ -147,21 +172,22 @@ describe('GET /api/events/cities — Upcoming Published Destinations Only', () =
 
     expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.data.cities).toEqual(['Nairobi', 'Seattle']);
+    expect(res.body.data.cities).toEqual(['Accra', 'Nairobi', 'Seattle']);
 
     // Verify Prisma query includes upcoming cutoff (`endAt.gte`) and publication/visibility filters
     const findManyCalls = vi.mocked(prisma.event.findMany).mock.calls;
     expect(findManyCalls.length).toBe(1);
     const whereArg = findManyCalls[0]?.[0]?.where as any;
-    expect(whereArg.status).toBe(EventStatus.PUBLISHED);
+    expect(whereArg.status).toEqual({ in: [EventStatus.PUBLISHED, EventStatus.PRE_LAUNCH] });
     expect(whereArg.showOnExplore).toBe(true);
     expect(whereArg.endAt?.gte).toEqual(referenceNow);
 
-    // Explicitly verify past, draft, cancelled, hidden, blank, and no-event destinations are excluded
+    // Explicitly verify past, draft, cancelled, hidden, unlisted pre-launch, blank, and no-event destinations are excluded
     expect(res.body.data.cities).not.toContain('Miami');
     expect(res.body.data.cities).not.toContain('Austin');
     expect(res.body.data.cities).not.toContain('Lagos');
     expect(res.body.data.cities).not.toContain('London');
+    expect(res.body.data.cities).not.toContain('Paris');
     expect(res.body.data.cities).not.toContain('Tokyo');
   });
 
@@ -178,7 +204,7 @@ describe('GET /api/events/cities — Upcoming Published Destinations Only', () =
 
     const afterPublish = await invokeGetCities({ 'x-simulated-now': referenceNow.toISOString() });
     expect(afterPublish.statusCode).toBe(200);
-    expect(afterPublish.body.data.cities).toEqual(['Mombasa', 'Nairobi', 'Seattle']);
+    expect(afterPublish.body.data.cities).toEqual(['Accra', 'Mombasa', 'Nairobi', 'Seattle']);
 
     // 2. Cancel the Nairobi event -> Nairobi disappears immediately
     fixtureEvents = fixtureEvents.map((ev) =>
@@ -187,9 +213,9 @@ describe('GET /api/events/cities — Upcoming Published Destinations Only', () =
 
     const afterCancel = await invokeGetCities({ 'x-simulated-now': referenceNow.toISOString() });
     expect(afterCancel.statusCode).toBe(200);
-    expect(afterCancel.body.data.cities).toEqual(['Mombasa', 'Seattle']);
+    expect(afterCancel.body.data.cities).toEqual(['Accra', 'Mombasa', 'Seattle']);
 
-    // 3. Advance time past Mombasa's (Dec 24) and evt-up-seattle-1's (Dec 20) endAt ->
+    // 3. Advance time past Accra (Dec 23), Mombasa (Dec 24), and evt-up-seattle-1 (Dec 20) endAt ->
     // only evt-up-seattle-2 (" seattle ", Dec 28) remains, trimmed cleanly
     const afterMombasaEnded = await invokeGetCities({ 'x-simulated-now': '2026-12-25T12:00:00.000Z' });
     expect(afterMombasaEnded.statusCode).toBe(200);

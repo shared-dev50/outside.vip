@@ -2,6 +2,7 @@ import {
   ApiResponse,
   EventListResponse,
   Event,
+  TicketTier,
   User,
   OrganizerDashboardStats,
   OrganizerEventItem,
@@ -46,6 +47,12 @@ import {
   InitiateOrderRefundResult,
   ContactSubmissionInput,
   ContactSubmissionResult,
+  JoinPreLaunchWaitlistInput,
+  JoinPreLaunchWaitlistResult,
+  InspectPreLaunchUnsubscribeResult,
+  ConfirmPreLaunchUnsubscribeResult,
+  OrganizerPreLaunchWaitlistResponse,
+  TriggerPreLaunchBroadcastResponse,
 } from '../types';
 import type {
   AdminActivityCategory,
@@ -230,7 +237,37 @@ export function setActiveCsrfToken(token: string | null): void {
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+async function hydrateCsrfTokenFromSession(): Promise<string | null> {
+  try {
+    const response = await fetch(buildApiUrl('/auth/me'), {
+      method: 'GET',
+      credentials: 'include',
+    });
+    const headerCsrf =
+      typeof response.headers?.get === 'function'
+        ? response.headers.get('x-csrf-token')
+        : null;
+    if (headerCsrf) {
+      activeCsrfToken = headerCsrf;
+      return headerCsrf;
+    }
+    const json = await response.json().catch(() => null);
+    const bodyCsrf = json?.data?.csrfToken;
+    if (typeof bodyCsrf === 'string' && bodyCsrf) {
+      activeCsrfToken = bodyCsrf;
+      return bodyCsrf;
+    }
+  } catch {
+    // Non-fatal; caller will surface the original 403 error
+  }
+  return null;
+}
+
+async function request<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  _csrfRetried = false
+): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
   const hasJsonBody =
     options.body !== undefined &&
@@ -268,6 +305,23 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   }
 
   if (!response.ok || !json.success) {
+    const statusCode = json.error?.statusCode || response.status;
+    const code = (json.error as any)?.code || (json.data as any)?.result;
+
+    // Defense-in-depth for direct-link tabs: if a logged-in browser submits a mutation
+    // before AuthProvider's /api/auth/me hydrated activeCsrfToken, hydrate once and retry.
+    if (
+      !_csrfRetried &&
+      MUTATING_METHODS.has(method) &&
+      statusCode === 403 &&
+      (code === 'CSRF_TOKEN_MISSING' || code === 'CSRF_TOKEN_INVALID')
+    ) {
+      const refreshedToken = await hydrateCsrfTokenFromSession();
+      if (refreshedToken) {
+        return request<T>(endpoint, options, true);
+      }
+    }
+
     const detailMessage = Array.isArray((json.error as any)?.details)
       ? (json.error as any).details.find(
           (d: any) => typeof d?.message === 'string' && d.message.trim().length > 0
@@ -279,8 +333,6 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
       (json as any)?.message ||
       (json.data as any)?.message ||
       'An unexpected error occurred';
-    const statusCode = json.error?.statusCode || response.status;
-    const code = (json.error as any)?.code || (json.data as any)?.result;
     const rawBodyRetryAfter = (json.error as any)?.retryAfter;
     const rawHeaderRetryAfter =
       typeof response.headers?.get === 'function'
@@ -518,13 +570,47 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(payload),
       }),
-    publishEvent: (id: string, publishSeries?: boolean) =>
-      request<{ event: Event; message: string }>(
-        `/organizer/events/${id}/publish${publishSeries ? '?publishSeries=true' : ''}`,
+    preLaunchEvent: (
+      id: string,
+      preLaunchSeriesOrOptions?:
+        | boolean
+        | { preLaunchSeries?: boolean; showOnExplore?: boolean }
+    ) => {
+      const options =
+        typeof preLaunchSeriesOrOptions === 'boolean'
+          ? { preLaunchSeries: preLaunchSeriesOrOptions }
+          : preLaunchSeriesOrOptions || {};
+      const query = options.preLaunchSeries ? '?preLaunchSeries=true' : '';
+      const hasBody =
+        options.preLaunchSeries !== undefined || options.showOnExplore !== undefined;
+      return request<{ event: Event; message: string }>(
+        `/organizer/events/${id}/pre-launch${query}`,
         {
           method: 'POST',
+          ...(hasBody ? { body: JSON.stringify(options) } : {}),
         }
-      ),
+      );
+    },
+    publishEvent: (
+      id: string,
+      publishSeriesOrOptions?: boolean | import('../types').PublishEventOptions
+    ) => {
+      const options =
+        typeof publishSeriesOrOptions === 'boolean'
+          ? { publishSeries: publishSeriesOrOptions }
+          : publishSeriesOrOptions || {};
+      const query = options.publishSeries ? '?publishSeries=true' : '';
+      const hasBody =
+        Boolean(options.publishSeries) ||
+        Boolean(options.tierOverrides && options.tierOverrides.length > 0);
+      return request<{ event: Event; message: string }>(
+        `/organizer/events/${id}/publish${query}`,
+        {
+          method: 'POST',
+          ...(hasBody ? { body: JSON.stringify(options) } : {}),
+        }
+      );
+    },
     unpublishEvent: (id: string, unpublishSeries?: boolean) =>
       request<{ event: Event; message: string }>(
         `/organizer/events/${id}/unpublish${unpublishSeries ? '?unpublishSeries=true' : ''}`,
@@ -535,6 +621,18 @@ export const api = {
     setManualSoldOut: (id: string, isManuallySoldOut: boolean) =>
       request<{ event: OrganizerEventItem; message: string }>(
         `/organizer/events/${id}/sold-out`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ isManuallySoldOut }),
+        }
+      ),
+    setTierManualSoldOut: (
+      eventId: string,
+      tierId: string,
+      isManuallySoldOut: boolean
+    ) =>
+      request<{ tier: TicketTier; event: OrganizerEventItem; message: string }>(
+        `/organizer/events/${eventId}/tiers/${tierId}/sold-out`,
         {
           method: 'POST',
           body: JSON.stringify({ isManuallySoldOut }),
@@ -561,6 +659,34 @@ export const api = {
       }),
     getWaitlist: (eventId: string) =>
       request<OrganizerWaitlistResponse>(`/organizer/events/${eventId}/waitlist`),
+    getPreLaunchWaitlist: (
+      eventId: string,
+      options?: { limit?: number; offset?: number }
+    ) => {
+      const qs = new URLSearchParams();
+      if (options?.limit !== undefined) qs.set('limit', String(options.limit));
+      if (options?.offset !== undefined) qs.set('offset', String(options.offset));
+      const querySuffix = qs.toString() ? `?${qs.toString()}` : '';
+      return request<OrganizerPreLaunchWaitlistResponse>(
+        `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist${querySuffix}`
+      );
+    },
+    notifyPreLaunchWaitlist: (eventId: string) =>
+      request<TriggerPreLaunchBroadcastResponse>(
+        `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist/notify`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      ),
+    recoverPreLaunchWaitlist: (eventId: string) =>
+      request<TriggerPreLaunchBroadcastResponse>(
+        `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist/notify/recover`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      ),
     issueComplimentaryTickets: (
       eventId: string,
       payload: import('../types').IssueComplimentaryTicketsPayload
@@ -990,6 +1116,32 @@ export const api = {
     declineOffer: (token: string) =>
       request<{ success: boolean; message: string }>(`/waitlist/offers/${token}/decline`, {
         method: 'POST',
+      }),
+  },
+  preLaunchWaitlist: {
+    join: (
+      eventSlug: string,
+      payload: JoinPreLaunchWaitlistInput,
+      eventAccessToken?: string
+    ) =>
+      request<JoinPreLaunchWaitlistResult>(
+        `/events/${encodeURIComponent(eventSlug)}/pre-launch-waitlist`,
+        {
+          method: 'POST',
+          headers: eventAccessToken
+            ? { 'x-event-access-token': eventAccessToken }
+            : undefined,
+          body: JSON.stringify(payload),
+        }
+      ),
+    inspectUnsubscribe: (token: string) =>
+      request<InspectPreLaunchUnsubscribeResult>(
+        `/pre-launch-waitlist/unsubscribe?token=${encodeURIComponent(token)}`
+      ),
+    confirmUnsubscribe: (token: string) =>
+      request<ConfirmPreLaunchUnsubscribeResult>('/pre-launch-waitlist/unsubscribe', {
+        method: 'POST',
+        body: JSON.stringify({ token }),
       }),
   },
   finance: {
