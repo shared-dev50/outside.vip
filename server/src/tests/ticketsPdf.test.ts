@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { inflateSync } from 'node:zlib';
 import request from 'supertest';
 import { nanoid } from 'nanoid';
 import sharp from 'sharp';
@@ -759,5 +760,69 @@ describe('Ticket PDF Cover Orientation Preservation (Self-Contained)', () => {
         resetSafeRemoteImageFetchDepsForTests();
       }
     }
+  });
+
+  it('embeds support@out-side.vip in the PDF ticket footer instead of tickets@outside.vip', async () => {
+    const pdfBuffer = await generateTicketsPdf({
+      orderNumber: 'OUT-FOOTER-TEST',
+      customerName: 'Footer Check Guest',
+      customerEmail: 'guest@example.com',
+      totalInCents: 2500,
+      currency: 'USD',
+      createdAt: new Date(),
+      event: {
+        title: 'Footer Verification Show',
+        startAt: new Date(Date.now() + 86400000),
+        endAt: new Date(Date.now() + 90000000),
+        timezone: 'America/New_York',
+        venueName: 'Main Hall',
+        venueAddress: '100 Venue St',
+        city: 'New York',
+        country: 'USA',
+        ageRestriction: '21+',
+        coverImageUrl: null,
+        organizer: { name: 'Outside Host' },
+      },
+      tickets: [
+        {
+          id: 'tkt-footer-1',
+          ticketToken: 'tkt_sec_footer_check_123456',
+          attendeeName: 'Footer Check Guest',
+          attendeeEmail: 'guest@example.com',
+          ticketTier: { name: 'General Admission', priceInCents: 2500 },
+        },
+      ],
+    });
+
+    // Extract and inflate FlateDecode PDF streams, reconstructing text inside [...] TJ arrays
+    // (PDFKit splits words across adjacent <hex> runs when inserting kerning offsets).
+    const rawLatin1 = pdfBuffer.toString('latin1');
+    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    const extractedLines: string[] = [];
+    let match: RegExpExecArray | null;
+    while ((match = streamRegex.exec(rawLatin1)) !== null) {
+      const streamBytes = Buffer.from(match[1], 'latin1');
+      let streamText: string;
+      try {
+        streamText = inflateSync(streamBytes).toString('latin1');
+      } catch {
+        continue;
+      }
+      const tjRegex = /\[([\s\S]*?)\]\s*TJ/g;
+      let tjMatch: RegExpExecArray | null;
+      while ((tjMatch = tjRegex.exec(streamText)) !== null) {
+        const hexPieces = Array.from(tjMatch[1].matchAll(/<([0-9a-fA-F]+)>/g)).map((m) =>
+          m[1].length % 2 === 0 ? Buffer.from(m[1], 'hex').toString('latin1') : ''
+        );
+        if (hexPieces.length > 0) {
+          extractedLines.push(hexPieces.join(''));
+        }
+      }
+    }
+    const combinedText = extractedLines.join('\n');
+
+    expect(combinedText).toContain('Delivered by Outside.vip');
+    expect(combinedText).toContain('support@out-side.vip');
+    expect(combinedText).not.toContain('tickets@outside.vip');
   });
 });

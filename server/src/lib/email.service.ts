@@ -5,7 +5,7 @@ import { ServiceUnavailableError } from '../utils/errors.js';
 import { redactLogString } from '../utils/logRedaction.js';
 
 export const DEFAULT_EMAIL_FROM = 'Outside.vip <no-reply@out-side.vip>';
-export const OUTSIDE_CONTACT_RECIPIENT_EMAIL = 'outsidevip.events@gmail.com';
+export const OUTSIDE_CONTACT_RECIPIENT_EMAIL = 'support@out-side.vip';
 export const DEFAULT_EMAIL_TIMEOUT_MS = 10_000;
 export const DEFAULT_EMAIL_RETRY_DELAY_MS = 150;
 export const DEFAULT_EMAIL_MAX_RETRIES = 1;
@@ -3995,7 +3995,7 @@ export async function sendTicketCancelledEmail(params: {
 
 /**
  * Delivers a visitor Contact Form submission strictly to the fixed Outside.vip inbox
- * (`outsidevip.events@gmail.com`) with sanitized Reply-To set to the visitor's email.
+ * (`support@out-side.vip`) with sanitized Reply-To set to the visitor's email.
  */
 export async function sendContactFormEmail(params: {
   name: string;
