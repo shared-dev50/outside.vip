@@ -359,7 +359,8 @@ describe('PrivacyPolicyPage & Footer integration', () => {
     expect(hyphenated.every((w) => ['out-side', 'Host-outside', 'no-store', 'AES-256-GCM'].includes(w))).toBe(true);
 
     // Contact links
-    expect(html).toContain('mailto:outsidevip.events@gmail.com');
+    expect(html).toContain('mailto:support@out-side.vip');
+    expect(html).not.toContain('outsidevip.events@gmail.com');
     expect(html).toContain('https://out-side.vip');
 
     // Light and dark theme classes

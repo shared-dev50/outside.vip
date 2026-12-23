@@ -324,7 +324,8 @@ describe('TermsOfServicePage & Legal Footer Integration', () => {
     expect(html).toContain('Operated by:</span> Outside.vip');
     expect(html).not.toContain('out-side.Vip');
     expect(html).toContain('https://out-side.vip');
-    expect(html).toContain('mailto:outsidevip.events@gmail.com');
+    expect(html).toContain('mailto:support@out-side.vip');
+    expect(html).not.toContain('outsidevip.events@gmail.com');
 
     // Links to sibling legal policies
     expect(html).toContain('href="/terms/privacy-policy"');
