@@ -58,7 +58,10 @@ import {
   sendPasswordResetEmail,
   sendPreLaunchConfirmationEmail,
   sendPreLaunchTicketsLiveEmail,
+  sendTicketCancelledEmail,
   sendWaitlistOfferResendEmail,
+  TICKET_CANCELLED_TEMPLATE_VERSION,
+  TicketCancelledContentSnapshot,
   WAITLIST_OFFER_TEMPLATE_VERSION,
   WaitlistOfferContentSnapshot,
 } from '../../lib/email.service.js';
@@ -876,6 +879,116 @@ export function buildEventCancelledOrganizerIdempotencyKey(eventId: string): str
   return `event-cancelled-organizer:${eventId}`;
 }
 
+function buildTicketCancelledBatchDigest(
+  orderId: string,
+  recipientEmail: string,
+  cancelledTicketIds: string[]
+): string {
+  const normalizedRecipient = normalizeEmail(recipientEmail);
+  const sortedIds = Array.from(new Set(cancelledTicketIds)).sort();
+  return crypto
+    .createHash('sha256')
+    .update(`ticket_cancelled_v1:${orderId}:${normalizedRecipient}:${sortedIds.join(',')}`, 'utf8')
+    .digest('hex')
+    .slice(0, 24);
+}
+
+export function buildTicketCancelledDedupeKey(
+  orderId: string,
+  recipientEmail: string,
+  cancelledTicketIds: string[]
+): string {
+  return `ticket_cancelled:${orderId}:${buildTicketCancelledBatchDigest(orderId, recipientEmail, cancelledTicketIds)}`;
+}
+
+export function buildTicketCancelledIdempotencyKey(
+  orderId: string,
+  recipientEmail: string,
+  cancelledTicketIds: string[]
+): string {
+  return `ticket-cancelled:${orderId}:${buildTicketCancelledBatchDigest(orderId, recipientEmail, cancelledTicketIds)}`;
+}
+
+/**
+ * Enqueues a durable TICKET_CANCELLED EmailOutbox notification inside the caller's
+ * PostgreSQL transaction for locally cancelled free/complimentary tickets.
+ * Uses deterministic per-(orderId, recipient, cancelledTicketIds) deduplication.
+ */
+export async function enqueueTicketCancelledEmail(
+  tx: Prisma.TransactionClient,
+  params: {
+    eventId: string;
+    orderId: string;
+    recipientEmail: string;
+    cancelledTicketIds: string[];
+    snapshot: Omit<
+      TicketCancelledContentSnapshot,
+      'templateVersion' | 'fromEmail' | 'eventId' | 'orderId'
+    > & {
+      fromEmail?: string;
+    };
+  }
+): Promise<{ enqueued: boolean; dedupeKey: string; idempotencyKey: string }> {
+  const normalizedRecipient = normalizeEmail(params.recipientEmail);
+  const dedupeKey = buildTicketCancelledDedupeKey(
+    params.orderId,
+    normalizedRecipient,
+    params.cancelledTicketIds
+  );
+  const idempotencyKey = buildTicketCancelledIdempotencyKey(
+    params.orderId,
+    normalizedRecipient,
+    params.cancelledTicketIds
+  );
+
+  const fullSnapshot: TicketCancelledContentSnapshot = {
+    templateVersion: TICKET_CANCELLED_TEMPLATE_VERSION,
+    eventId: params.eventId,
+    orderId: params.orderId,
+    fromEmail: params.snapshot.fromEmail || resolveEmailFrom(),
+    orderNumber: params.snapshot.orderNumber,
+    recipientName: params.snapshot.recipientName,
+    eventTitle: params.snapshot.eventTitle,
+    eventStartAtIso: params.snapshot.eventStartAtIso ?? null,
+    eventTimezone: params.snapshot.eventTimezone ?? null,
+    venueName: params.snapshot.venueName ?? null,
+    cancelledQuantity: Math.max(1, params.snapshot.cancelledQuantity),
+    isPartialCancellation: Boolean(params.snapshot.isPartialCancellation),
+    recipientRemainingActiveCount: Math.max(0, params.snapshot.recipientRemainingActiveCount),
+    orderRemainingActiveCount: Math.max(0, params.snapshot.orderRemainingActiveCount),
+    isComplimentary: Boolean(params.snapshot.isComplimentary),
+    cancellationReason: params.snapshot.cancellationReason ?? null,
+    cancelledAtIso: params.snapshot.cancelledAtIso,
+    items: params.snapshot.items,
+  };
+
+  const result = await tx.emailOutbox.createMany({
+    data: [
+      {
+        dedupeKey,
+        type: EmailOutboxType.TICKET_CANCELLED,
+        status: EmailOutboxStatus.PENDING,
+        orderId: params.orderId,
+        eventId: params.eventId,
+        recipientEmail: normalizedRecipient,
+        idempotencyKey,
+        templateVersion: fullSnapshot.templateVersion,
+        contentSnapshot: fullSnapshot as unknown as Prisma.InputJsonValue,
+        attempts: 0,
+        maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+        nextAttemptAt: new Date(),
+      },
+    ],
+    skipDuplicates: true,
+  });
+
+  return {
+    enqueued: result.count > 0,
+    dedupeKey,
+    idempotencyKey,
+  };
+}
+
 export async function enqueueEventCancelledBuyerEmail(
   tx: Prisma.TransactionClient,
   params: {
@@ -1364,6 +1477,32 @@ function isValidPreLaunchContentSnapshot(
   } catch {
     return false;
   }
+}
+
+function isValidTicketCancelledSnapshot(
+  raw: unknown
+): raw is TicketCancelledContentSnapshot {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Record<string, unknown>;
+  return (
+    candidate.templateVersion === TICKET_CANCELLED_TEMPLATE_VERSION &&
+    typeof candidate.eventId === 'string' &&
+    candidate.eventId.length > 0 &&
+    typeof candidate.orderId === 'string' &&
+    candidate.orderId.length > 0 &&
+    typeof candidate.fromEmail === 'string' &&
+    candidate.fromEmail.trim().length > 0 &&
+    typeof candidate.orderNumber === 'string' &&
+    typeof candidate.recipientName === 'string' &&
+    typeof candidate.eventTitle === 'string' &&
+    typeof candidate.cancelledQuantity === 'number' &&
+    candidate.cancelledQuantity >= 1 &&
+    typeof candidate.isPartialCancellation === 'boolean' &&
+    typeof candidate.recipientRemainingActiveCount === 'number' &&
+    typeof candidate.orderRemainingActiveCount === 'number' &&
+    typeof candidate.cancelledAtIso === 'string' &&
+    Array.isArray(candidate.items)
+  );
 }
 
 function isValidPasswordResetSnapshot(
@@ -2099,6 +2238,88 @@ export async function processClaimedEmailOutboxItem(
           classification.code,
           classification.message,
           classification.disposition === 'CONFIG_FAILURE' || classification.disposition === 'PAYLOAD_CONFLICT' ? 'CRITICAL' : 'ERROR',
+          classification.disposition === 'CONFIG_FAILURE'
+            ? 'EMAIL_CONFIG_FAILURE'
+            : classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'RESEND_IDEMPOTENCY_PAYLOAD_CONFLICT'
+            : item.attempts >= item.maxAttempts
+            ? 'RETRIES_EXHAUSTED'
+            : 'PERMANENT_DELIVERY_FAILURE'
+        );
+      }
+
+      const delayMs = computeNextRetryDelayMs(item.attempts, options?.randomFn);
+      const nextAttemptAt = new Date(Date.now() + delayMs);
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.PENDING,
+          nextAttemptAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: classification.code,
+          lastErrorMessage: classification.message,
+        },
+      });
+      return updated.count === 0 ? 'leaseLost' : 'retried';
+    }
+  }
+
+  if (item.type === EmailOutboxType.TICKET_CANCELLED) {
+    if (!isValidTicketCancelledSnapshot(item.contentSnapshot)) {
+      return markPermanentGuarded(
+        'INVALID_CONTENT_SNAPSHOT',
+        'Stored ticket cancellation email snapshot is invalid.',
+        'CRITICAL',
+        'SNAPSHOT_CORRUPT'
+      );
+    }
+
+    try {
+      const result = await sendTicketCancelledEmail({
+        to: item.recipientEmail,
+        snapshot: item.contentSnapshot,
+        idempotencyKey: item.idempotencyKey,
+      });
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.SENT,
+          provider: result.provider,
+          providerMessageId: result.messageId,
+          sentAt: result.sentAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        },
+      });
+
+      return updated.count === 0 ? 'leaseLost' : 'accepted';
+    } catch (err) {
+      const classification = classifyOutboxFailure(err);
+      if (
+        classification.disposition === 'CONFIG_FAILURE' ||
+        classification.disposition === 'PAYLOAD_CONFLICT' ||
+        classification.disposition === 'PERMANENT' ||
+        item.attempts >= item.maxAttempts
+      ) {
+        return markPermanentGuarded(
+          classification.code,
+          classification.message,
+          classification.disposition === 'CONFIG_FAILURE' ||
+            classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'CRITICAL'
+            : 'ERROR',
           classification.disposition === 'CONFIG_FAILURE'
             ? 'EMAIL_CONFIG_FAILURE'
             : classification.disposition === 'PAYLOAD_CONFLICT'

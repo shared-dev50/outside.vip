@@ -1168,6 +1168,7 @@ enum EmailOutboxType {
   PRE_LAUNCH_CONFIRMATION
   PRE_LAUNCH_TICKETS_LIVE
   WAITLIST_OFFER
+  TICKET_CANCELLED
 }
 
 enum PreLaunchWaitlistEntryStatus {

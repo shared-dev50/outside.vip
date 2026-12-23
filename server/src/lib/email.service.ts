@@ -98,6 +98,7 @@ export const sentPasswordResetEmails: PasswordResetEmailMessage[] = [];
 export const sentPreLaunchConfirmationEmails: PreLaunchConfirmationEmailMessage[] = [];
 export const sentPreLaunchTicketsLiveEmails: PreLaunchTicketsLiveEmailMessage[] = [];
 export const sentWaitlistOfferEmails: WaitlistOfferEmailMessage[] = [];
+export const sentTicketCancelledEmails: TicketCancelledEmailMessage[] = [];
 
 export interface ContactFormEmailMessage {
   to: string;
@@ -122,6 +123,53 @@ export const PASSWORD_RESET_TEMPLATE_VERSION = 1;
 export const PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION = 1;
 export const PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION = 1;
 export const WAITLIST_OFFER_TEMPLATE_VERSION = 1;
+export const TICKET_CANCELLED_TEMPLATE_VERSION = 1;
+
+export interface TicketCancelledSnapshotItem {
+  tierName: string;
+  quantity: number;
+}
+
+/**
+ * Immutable cancellation-time snapshot for individual free/complimentary ticket
+ * cancellation emails. Never stores QR codes, QR tokens, or access secrets.
+ */
+export interface TicketCancelledContentSnapshot {
+  templateVersion: 1;
+  eventId: string;
+  orderId: string;
+  fromEmail: string;
+  orderNumber: string;
+  recipientName: string;
+  eventTitle: string;
+  eventStartAtIso: string | null;
+  eventTimezone: string | null;
+  venueName: string | null;
+  cancelledQuantity: number;
+  isPartialCancellation: boolean;
+  recipientRemainingActiveCount: number;
+  orderRemainingActiveCount: number;
+  isComplimentary: boolean;
+  cancellationReason: string | null;
+  cancelledAtIso: string;
+  items: TicketCancelledSnapshotItem[];
+}
+
+export interface TicketCancelledEmailMessage {
+  to: string;
+  from: string;
+  subject: string;
+  text: string;
+  html: string;
+  eventId: string;
+  orderId: string;
+  orderNumber: string;
+  cancelledQuantity: number;
+  isPartialCancellation: boolean;
+  idempotencyKey: string;
+  templateVersion: number;
+  sentAt: Date;
+}
 
 export interface WaitlistOfferContentSnapshot {
   templateVersion: 1;
@@ -537,6 +585,25 @@ export function resetSentPreLaunchEmails(): void {
 
 export function resetSentWaitlistOfferEmails(): void {
   sentWaitlistOfferEmails.length = 0;
+}
+
+export function resetSentTicketCancelledEmails(): void {
+  sentTicketCancelledEmails.length = 0;
+}
+
+export function getLatestTicketCancelledEmail(
+  email: string
+): TicketCancelledEmailMessage | undefined {
+  if (getActiveNodeEnv() !== 'test') {
+    return undefined;
+  }
+  const normalized = normalizeEmail(email);
+  for (let i = sentTicketCancelledEmails.length - 1; i >= 0; i--) {
+    if (normalizeEmail(sentTicketCancelledEmails[i].to) === normalized) {
+      return sentTicketCancelledEmails[i];
+    }
+  }
+  return undefined;
 }
 
 export function getLatestWaitlistOfferEmail(
@@ -3660,6 +3727,259 @@ export async function sendWaitlistOfferResendEmail(params: {
 
     console.error(
       `[EmailService] Waitlist offer dispatch failed for ${maskEmailForLog(rendered.to)} (code=${deliveryError.code}, status=${deliveryError.providerStatusCode ?? 'network'}): ${safeDetail}`
+    );
+
+    throw new EmailDeliveryError(deliveryError.message, {
+      code: deliveryError.code,
+      providerStatusCode: deliveryError.providerStatusCode,
+      providerErrorName: deliveryError.providerErrorName,
+      retryable: deliveryError.retryable,
+      timedOut: deliveryError.timedOut,
+      providerDetail: safeDetail,
+    });
+  }
+}
+
+/**
+ * Pure deterministic renderer for individual free/complimentary ticket cancellation emails.
+ * Produces identical subject, text, and HTML across retries for Resend idempotency compliance.
+ * Never includes QR codes, QR tokens, access secrets, or refund claims.
+ */
+export function renderTicketCancelledEmail(params: {
+  to: string;
+  from?: string;
+  snapshot: TicketCancelledContentSnapshot;
+}): {
+  to: string;
+  from: string;
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const { snapshot } = params;
+  const from = sanitizeHeaderField(
+    params.from || snapshot.fromEmail || resolveEmailFrom() || DEFAULT_EMAIL_FROM
+  );
+  const to = sanitizeHeaderField(normalizeEmail(params.to));
+  const cleanTitle = sanitizeHeaderField(snapshot.eventTitle || 'Outside.vip Event');
+  const cleanRecipientName =
+    sanitizeHeaderField(snapshot.recipientName || 'Guest') || 'Guest';
+  const cleanOrderNumber = sanitizeHeaderField(snapshot.orderNumber || 'N/A');
+  const cleanReason =
+    typeof snapshot.cancellationReason === 'string' && snapshot.cancellationReason.trim().length > 0
+      ? snapshot.cancellationReason.trim()
+      : null;
+
+  const qty = Math.max(1, Math.round(snapshot.cancelledQuantity));
+  const isSingular = qty === 1;
+
+  const items = Array.isArray(snapshot.items) && snapshot.items.length > 0
+    ? snapshot.items
+    : [{ tierName: 'Event Ticket', quantity: qty }];
+
+  const tierSummary =
+    items.length === 1
+      ? sanitizeHeaderField(items[0].tierName || 'Event Ticket')
+      : items
+          .map((item) => `${sanitizeHeaderField(item.tierName || 'Event Ticket')} (x${Math.max(1, Math.round(item.quantity))})`)
+          .join(', ');
+
+  const subject = sanitizeHeaderField(
+    isSingular
+      ? `Your ticket for ${cleanTitle} has been cancelled`
+      : `Your tickets for ${cleanTitle} have been cancelled`
+  );
+
+  const partialOrFullNotice =
+    snapshot.recipientRemainingActiveCount > 0
+      ? 'Any other active tickets in your order remain valid.'
+      : snapshot.orderRemainingActiveCount === 0
+        ? 'All tickets in this order have been cancelled.'
+        : 'All of your tickets in this order have been cancelled.';
+
+  const admissionNotice = isSingular
+    ? 'The cancelled ticket is no longer valid for admission.'
+    : 'The cancelled tickets are no longer valid for admission.';
+
+  const openingLine = isSingular
+    ? `We're writing to let you know that your ticket for ${cleanTitle} has been cancelled.`
+    : `We're writing to let you know that ${qty} tickets for ${cleanTitle} have been cancelled.`;
+
+  const detailLines = [
+    `- Event: ${cleanTitle}`,
+    `- Ticket: ${tierSummary}`,
+    `- Quantity cancelled: ${qty}`,
+    `- Order reference: #${cleanOrderNumber}`,
+    ...(cleanReason ? [`- Reason: ${cleanReason}`] : []),
+  ];
+
+  const text = [
+    `Hi ${cleanRecipientName},`,
+    '',
+    openingLine,
+    '',
+    'Cancellation details',
+    ...detailLines,
+    '',
+    partialOrFullNotice,
+    '',
+    admissionNotice,
+    '',
+    'If you have any questions, please contact the event organizer.',
+    '',
+    'Regards,',
+    'Outside.vip Team',
+  ].join('\n');
+
+  const reasonHtmlRow = cleanReason
+    ? `<p style="font-size: 13px; color: #B8B8C2; margin: 0;"><strong style="color: #FFFFFF;">Reason:</strong> ${escapeHtml(cleanReason)}</p>`
+    : '';
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+    <title>${escapeHtml(subject)}</title>
+  </head>
+  <body style="margin: 0; padding: 24px; background-color: #0A0A0C; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #F5F5F7;">
+    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 580px; margin: 0 auto; background: #121216; border: 1px solid #22222A; border-radius: 16px; overflow: hidden;">
+      <tr>
+        <td style="padding: 32px;">
+          <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; color: #F43F5E; font-weight: 700; margin: 0 0 10px 0;">Outside.vip Ticket Update</p>
+          <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 14px 0; color: #FFFFFF; line-height: 1.3;">${escapeHtml(subject)}</h1>
+          <p style="font-size: 15px; line-height: 1.6; color: #B8B8C2; margin: 0 0 18px 0;">
+            Hi <strong style="color: #FFFFFF;">${escapeHtml(cleanRecipientName)}</strong>,<br /><br />
+            ${escapeHtml(openingLine)}
+          </p>
+          <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="background: #18181F; border: 1px solid #262630; border-radius: 12px; margin-bottom: 18px;">
+            <tr>
+              <td style="padding: 16px 20px;">
+                <p style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #8E8E99; font-weight: 700; margin: 0 0 10px 0;">Cancellation Details</p>
+                <p style="font-size: 13px; color: #B8B8C2; margin: 0 0 6px 0;"><strong style="color: #FFFFFF;">Event:</strong> ${escapeHtml(cleanTitle)}</p>
+                <p style="font-size: 13px; color: #B8B8C2; margin: 0 0 6px 0;"><strong style="color: #FFFFFF;">Ticket:</strong> ${escapeHtml(tierSummary)}</p>
+                <p style="font-size: 13px; color: #B8B8C2; margin: 0 0 6px 0;"><strong style="color: #FFFFFF;">Quantity cancelled:</strong> ${qty}</p>
+                <p style="font-size: 13px; color: #B8B8C2; margin: 0 ${cleanReason ? '0 6px 0' : '0 0 0'};"><strong style="color: #FFFFFF;">Order reference:</strong> #${escapeHtml(cleanOrderNumber)}</p>
+                ${reasonHtmlRow}
+              </td>
+            </tr>
+          </table>
+          <p style="font-size: 14px; line-height: 1.6; color: #E4E4EA; margin: 0 0 12px 0;">
+            ${escapeHtml(partialOrFullNotice)}
+          </p>
+          <p style="font-size: 14px; line-height: 1.6; color: #FCA5A5; margin: 0 0 18px 0;">
+            ${escapeHtml(admissionNotice)}
+          </p>
+          <p style="font-size: 13px; line-height: 1.6; color: #8E8E99; margin: 0;">
+            If you have any questions, please contact the event organizer.<br /><br />
+            Regards,<br />
+            <strong style="color: #FFFFFF;">Outside.vip Team</strong>
+          </p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`.trim();
+
+  return { to, from, subject, text, html };
+}
+
+/**
+ * Dispatches a single attempt of an individual ticket cancellation email via Resend.
+ * Retries and backoff are managed by the PostgreSQL EmailOutbox service.
+ */
+export async function sendTicketCancelledEmail(params: {
+  to: string;
+  snapshot: TicketCancelledContentSnapshot;
+  idempotencyKey: string;
+}): Promise<EmailDeliveryResult> {
+  const rendered = renderTicketCancelledEmail({
+    to: params.to,
+    from: params.snapshot.fromEmail,
+    snapshot: params.snapshot,
+  });
+
+  const sentAt = new Date();
+
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentTicketCancelledEmails, {
+      to: rendered.to,
+      from: rendered.from,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+      eventId: params.snapshot.eventId,
+      orderId: params.snapshot.orderId,
+      orderNumber: params.snapshot.orderNumber,
+      cancelledQuantity: params.snapshot.cancelledQuantity,
+      isPartialCancellation: params.snapshot.isPartialCancellation,
+      idempotencyKey: params.idempotencyKey,
+      templateVersion: params.snapshot.templateVersion,
+      sentAt,
+    });
+
+    return {
+      sent: true,
+      status: 'recorded',
+      provider: 'test-recorder',
+      messageId: `test_rec_${crypto.randomUUID()}`,
+      from: rendered.from,
+      to: rendered.to,
+      expiresInMinutes: 0,
+      sentAt,
+    };
+  }
+
+  const resendApiKey = resolveResendApiKey();
+  if (!resendApiKey) {
+    throw new EmailDeliveryError(
+      'Email delivery service is not configured. RESEND_API_KEY is missing.',
+      {
+        code: 'EMAIL_SERVICE_UNCONFIGURED',
+        providerStatusCode: null,
+        retryable: false,
+      }
+    );
+  }
+
+  const resend = new Resend(resendApiKey);
+  const timeoutMs = getEffectiveTimeoutMs();
+  const sensitiveValues = [resendApiKey];
+
+  try {
+    const { messageId } = await sendSingleResendAttempt({
+      resend,
+      from: rendered.from,
+      to: rendered.to,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+      idempotencyKey: params.idempotencyKey,
+      timeoutMs,
+    });
+
+    return {
+      sent: true,
+      status: 'sent',
+      provider: 'resend',
+      messageId,
+      from: rendered.from,
+      to: rendered.to,
+      expiresInMinutes: 0,
+      sentAt,
+    };
+  } catch (err) {
+    const deliveryError =
+      err instanceof EmailDeliveryError
+        ? err
+        : classifyProviderError({ message: err instanceof Error ? err.message : undefined });
+
+    const safeDetail = sanitizeEmailLogMessage(
+      deliveryError.providerDetail || deliveryError.message,
+      sensitiveValues
+    );
+
+    console.error(
+      `[EmailService] Ticket cancellation dispatch failed for ${maskEmailForLog(rendered.to)} (code=${deliveryError.code}, status=${deliveryError.providerStatusCode ?? 'network'}): ${safeDetail}`
     );
 
     throw new EmailDeliveryError(deliveryError.message, {
