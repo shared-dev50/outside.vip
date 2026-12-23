@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useParams, Link, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { useOptionalAuth } from '../context/AuthContext';
@@ -30,9 +30,11 @@ interface EventPreviewPageProps {
 
 export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser }) => {
   const { id } = useParams<{ id: string }>();
+  const location = useLocation();
   const queryClient = useQueryClient();
   const auth = useOptionalAuth();
   const user = initialUser !== undefined ? initialUser : auth?.user;
+  const clearSessionState = auth?.clearSessionState;
 
   const [selectedQuantities, setSelectedQuantities] = useState<Record<string, number>>({});
   const [isOpenSalesOpen, setIsOpenSalesOpen] = useState(false);
@@ -44,6 +46,14 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
     queryFn: () => api.organizer.getEvent(id!),
     enabled: Boolean(id),
   });
+
+  const errorStatus = (error as any)?.statusCode || (error as any)?.status;
+
+  useEffect(() => {
+    if (errorStatus === 401) {
+      clearSessionState?.();
+    }
+  }, [errorStatus, clearSessionState]);
 
   const event = data?.event;
 
@@ -57,6 +67,10 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
       });
     },
     onError: (err: any) => {
+      if ((err?.statusCode || err?.status) === 401) {
+        clearSessionState?.();
+        return;
+      }
       setNotification({
         type: 'error',
         message: err?.message || 'Publishing failed. Please ensure title, venue, artwork, and ticket tiers are valid.',
@@ -74,6 +88,10 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
       });
     },
     onError: (err: any) => {
+      if ((err?.statusCode || err?.status) === 401) {
+        clearSessionState?.();
+        return;
+      }
       setNotification({
         type: 'error',
         message: err?.message || 'Failed to unpublish event.',
@@ -102,6 +120,31 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
           <div className="h-6 w-32 bg-gray-200 rounded" />
           <div className="aspect-[16/10] max-w-3xl bg-gray-200 rounded-lg" />
           <div className="h-10 w-2/3 bg-gray-200 rounded" />
+        </div>
+      </div>
+    );
+  }
+
+  if (errorStatus === 401) {
+    const returnTo = `${location.pathname}${location.search}${location.hash}` || `/organizer/events/${id}/preview`;
+    const loginHref = `/login?redirect=${encodeURIComponent(returnTo)}`;
+    return (
+      <div className="min-h-screen bg-[#08090C] text-white flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-[#0E1015] border border-amber-500/30 rounded-2xl p-8 text-center space-y-4">
+          <AlertCircle className="w-10 h-10 text-amber-400 mx-auto" />
+          <h2 className="font-display font-bold text-xl text-white">Session Expired</h2>
+          <p className="text-xs text-gray-400">
+            Your session is no longer authenticated. Sign in again to continue previewing this event.
+          </p>
+          <div className="pt-2 flex justify-center gap-3">
+            <Link
+              to={loginHref}
+              onClick={() => clearSessionState?.()}
+              className="px-4 py-2 rounded-xl bg-white text-stone-900 hover:bg-stone-200 text-xs font-mono font-semibold"
+            >
+              Sign in
+            </Link>
+          </div>
         </div>
       </div>
     );

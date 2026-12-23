@@ -1,5 +1,5 @@
-import React from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
   AlertCircle,
   ChevronLeft,
@@ -9,7 +9,9 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { ApiError } from '../../lib/api';
+import { useOptionalAuth } from '../../context/AuthContext';
 import { formatCents } from '../../lib/fees';
+import { sanitizeRedirectUrl } from '../../lib/utils';
 import type { AdminPaginationMeta } from '../../types/admin';
 
 export function formatAdminMoney(amountInCents: number, currency: string): string {
@@ -132,12 +134,34 @@ export const AdminErrorState: React.FC<{
   error: unknown;
   onRetry?: () => void;
 }> = ({ error, onRetry }) => {
+  const auth = useOptionalAuth();
+  const clearSessionState = auth?.clearSessionState;
+  const location = useLocation();
   const apiErr = error instanceof ApiError ? error : null;
-  const statusCode = apiErr?.statusCode;
+  const statusCode =
+    apiErr?.statusCode ??
+    (typeof (error as any)?.statusCode === 'number'
+      ? (error as any).statusCode
+      : typeof (error as any)?.status === 'number'
+        ? (error as any).status
+        : undefined);
   const message =
     error instanceof Error ? error.message : 'Unable to load admin data. Please try again.';
 
+  // Defense-in-depth: clear stale AuthContext user on genuine 401 so /login never bounces back to /admin
+  useEffect(() => {
+    if (statusCode === 401 && auth?.user) {
+      clearSessionState?.();
+    }
+  }, [statusCode, auth?.user, clearSessionState]);
+
   if (statusCode === 401) {
+    const requestedPath = `${location.pathname}${location.search}${location.hash}`;
+    const safeRedirect = requestedPath.startsWith('/admin')
+      ? sanitizeRedirectUrl(requestedPath, '/admin')
+      : '/admin';
+    const loginHref = `/login?redirect=${encodeURIComponent(safeRedirect)}`;
+
     return (
       <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-6">
         <div className="flex items-start gap-3">
@@ -151,7 +175,8 @@ export const AdminErrorState: React.FC<{
               account to continue.
             </p>
             <Link
-              to="/login?redirect=%2Fadmin"
+              to={loginHref}
+              onClick={() => clearSessionState?.()}
               className="inline-flex items-center px-3 py-1.5 rounded-lg bg-stone-900 text-white dark:bg-[#F3F1EC] dark:text-[#121318] text-xs font-semibold"
             >
               Sign in
