@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   Bell,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Mail,
   RefreshCw,
@@ -80,6 +82,8 @@ const BROADCAST_STATUS_LABEL: Record<PreLaunchBroadcastStatus, string> = {
   ENQUEUE_FAILED: 'Enqueue Failed',
 };
 
+const PAGE_LIMIT = 100;
+
 export const OrganizerPreLaunchWaitlistModal: React.FC<
   OrganizerPreLaunchWaitlistModalProps
 > = ({ isOpen, onClose, event }) => {
@@ -89,11 +93,43 @@ export const OrganizerPreLaunchWaitlistModal: React.FC<
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  // Scope offset to event.id so switching events resets pagination synchronously on the
+  // same render (preventing stale page offsets from ever being fetched for a new event).
+  const [paginationState, setPaginationState] = useState<{
+    eventId: string | null;
+    offset: number;
+  }>({
+    eventId: event?.id ?? null,
+    offset: 0,
+  });
 
+  const currentEventId = event?.id ?? null;
+  const offset =
+    paginationState.eventId === currentEventId ? paginationState.offset : 0;
+
+  useEffect(() => {
+    setPaginationState({ eventId: currentEventId, offset: 0 });
+    setConfirmingNotify(false);
+    setActionNotice(null);
+  }, [currentEventId]);
+
+  const setOffsetForCurrentEvent = (nextOffset: number) => {
+    setPaginationState({
+      eventId: currentEventId,
+      offset: Math.max(0, nextOffset),
+    });
+  };
+
+  // Query key includes (event.id, PAGE_LIMIT, offset) so React Query isolates each page
+  // and guarantees stale responses from previous pages or events never replace the active page.
   const { data, isLoading, error, refetch, isFetching } = useQuery({
-    queryKey: ['organizer-pre-launch-waitlist', event?.id],
-    queryFn: () => api.organizer.getPreLaunchWaitlist(event!.id),
-    enabled: Boolean(isOpen && event?.id),
+    queryKey: ['organizer-pre-launch-waitlist', currentEventId, PAGE_LIMIT, offset],
+    queryFn: () =>
+      api.organizer.getPreLaunchWaitlist(currentEventId!, {
+        limit: PAGE_LIMIT,
+        offset,
+      }),
+    enabled: Boolean(isOpen && currentEventId),
   });
 
   const notifyMutation = useMutation({
@@ -149,7 +185,15 @@ export const OrganizerPreLaunchWaitlistModal: React.FC<
   const summary = data?.summary;
   const broadcast = data?.broadcast;
   const delivery = data?.delivery;
+  const pagination = data?.pagination;
   const entries = data?.entries ?? [];
+  const totalEntries = pagination?.total ?? summary?.totalEntries ?? entries.length;
+  const pageLimit = pagination?.limit ?? PAGE_LIMIT;
+  const pageOffset = pagination?.offset ?? offset;
+  const rangeStart = entries.length > 0 ? pageOffset + 1 : 0;
+  const rangeEnd = entries.length > 0 ? pageOffset + entries.length : 0;
+  const hasPrevious = pageOffset > 0;
+  const hasNext = pagination ? Boolean(pagination.hasMore) : rangeEnd < totalEntries;
 
   return (
     <div
@@ -432,7 +476,7 @@ export const OrganizerPreLaunchWaitlistModal: React.FC<
                 )}
               </div>
 
-              {entries.length === 0 ? (
+              {entries.length === 0 && !hasPrevious ? (
                 <div className="p-10 text-center border border-dashed border-stone-200 rounded-xl space-y-2">
                   <Clock className="w-6 h-6 text-stone-400 mx-auto" />
                   <p className="text-xs font-semibold text-stone-700">
@@ -441,6 +485,21 @@ export const OrganizerPreLaunchWaitlistModal: React.FC<
                   <p className="text-[11px] text-stone-500">
                     Share your Pre-launch public link so attendees can sign up to be notified when tickets go live.
                   </p>
+                </div>
+              ) : entries.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-stone-200 rounded-xl space-y-3">
+                  <p className="text-xs font-semibold text-stone-700">
+                    No registrations found on this page.
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="pre-launch-prev-page-btn"
+                    onClick={() => setOffsetForCurrentEvent(Math.max(0, pageOffset - pageLimit))}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 bg-white text-xs font-mono text-stone-700 hover:bg-stone-50 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Previous Page</span>
+                  </button>
                 </div>
               ) : (
                 <div className="border border-stone-200 rounded-xl overflow-hidden">
@@ -495,6 +554,42 @@ export const OrganizerPreLaunchWaitlistModal: React.FC<
                         })}
                       </tbody>
                     </table>
+                  </div>
+
+                  <div
+                    data-testid="pre-launch-pagination-bar"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-t border-stone-200 bg-[#FAF8F5] text-xs"
+                  >
+                    <span
+                      data-testid="pre-launch-pagination-range"
+                      className="font-mono text-[11px] text-stone-600"
+                    >
+                      Showing {rangeStart}–{rangeEnd} of {totalEntries}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="pre-launch-prev-page-btn"
+                        disabled={!hasPrevious || isFetching}
+                        onClick={() =>
+                          setOffsetForCurrentEvent(Math.max(0, pageOffset - pageLimit))
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 bg-white text-stone-700 hover:bg-stone-50 font-mono text-[11px] font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>Previous</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="pre-launch-next-page-btn"
+                        disabled={!hasNext || isFetching}
+                        onClick={() => setOffsetForCurrentEvent(pageOffset + pageLimit)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-200 bg-white text-stone-700 hover:bg-stone-50 font-mono text-[11px] font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <span>Next</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

@@ -625,6 +625,7 @@ async function executeBatchedPreLaunchBroadcastEnqueue(params: {
     batchIndex: number;
     entries: Array<{ id: string; fullName: string; email: string }>;
   }) => Promise<void>;
+  onBeforeFinalizeForTest?: () => Promise<void>;
 }): Promise<{
   newlyEnqueuedCount: number;
   totalIntendedCount: number;
@@ -677,6 +678,54 @@ async function executeBatchedPreLaunchBroadcastEnqueue(params: {
         await params.onBatchBeforeInsertForTest({ batchIndex, entries: batch });
       }
 
+      // Pre-insert lease & eligibility guard: verify exact lease ownership AND that the event
+      // is still PUBLISHED before inserting any EmailOutbox rows for this batch, extending the
+      // lease atomically so long multi-batch runs stay leased while stalled/ineligible workers abort.
+      const nextLeaseUntil = new Date(
+        Math.max(Date.now() + params.leaseMs, activeLeaseUntil.getTime() + 1)
+      );
+      const preInsertGuard = await prisma.event.updateMany({
+        where: {
+          id: params.event.id,
+          status: EventStatus.PUBLISHED,
+          preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUEING,
+          preLaunchBroadcastLeaseUntil: activeLeaseUntil,
+        },
+        data: {
+          preLaunchBroadcastLeaseUntil: nextLeaseUntil,
+        },
+      });
+
+      if (preInsertGuard.count === 0) {
+        const currentEv = await prisma.event.findUnique({
+          where: { id: params.event.id },
+          select: {
+            status: true,
+            preLaunchBroadcastStatus: true,
+            preLaunchBroadcastLeaseUntil: true,
+          },
+        });
+
+        if (
+          currentEv &&
+          currentEv.status !== EventStatus.PUBLISHED &&
+          currentEv.preLaunchBroadcastStatus === PreLaunchBroadcastStatus.ENQUEUEING &&
+          currentEv.preLaunchBroadcastLeaseUntil?.getTime() === activeLeaseUntil.getTime()
+        ) {
+          throw new ConflictError(
+            'Broadcast enqueueing aborted because the event is no longer published.',
+            'EVENT_NOT_PUBLISHED'
+          );
+        }
+
+        throw new ConflictError(
+          'Broadcast enqueueing lease was lost to another worker or event state changed.',
+          'PRE_LAUNCH_BROADCAST_LEASE_LOST'
+        );
+      }
+
+      activeLeaseUntil = nextLeaseUntil;
+
       const { enqueuedCount } = await enqueuePreLaunchTicketsLiveEmails(prisma, {
         eventId: params.event.id,
         eventTitle: params.event.title,
@@ -694,34 +743,13 @@ async function executeBatchedPreLaunchBroadcastEnqueue(params: {
       batchIndex += 1;
       lastEntryId = batch[batch.length - 1].id;
 
-      // Renew lease between batches guarded by exact lease ownership so a superseded
-      // stale worker aborts cleanly instead of competing with a newer recovery attempt.
-      const nextLeaseUntil = new Date(
-        Math.max(Date.now() + params.leaseMs, activeLeaseUntil.getTime() + 1)
-      );
-      const leaseRefresh = await prisma.event.updateMany({
-        where: {
-          id: params.event.id,
-          preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUEING,
-          preLaunchBroadcastLeaseUntil: activeLeaseUntil,
-        },
-        data: {
-          preLaunchBroadcastLeaseUntil: nextLeaseUntil,
-        },
-      });
-
-      if (leaseRefresh.count === 0) {
-        throw new ConflictError(
-          'Broadcast enqueueing lease was lost to another worker or event state changed.',
-          'PRE_LAUNCH_BROADCAST_LEASE_LOST'
-        );
-      }
-
-      activeLeaseUntil = nextLeaseUntil;
-
       if (batch.length < batchSize) {
         break;
       }
+    }
+
+    if (params.onBeforeFinalizeForTest) {
+      await params.onBeforeFinalizeForTest();
     }
 
     // Final atomic verification & transition (`ENQUEUEING -> ENQUEUED`) under Event FOR UPDATE
@@ -752,6 +780,36 @@ async function executeBatchedPreLaunchBroadcastEnqueue(params: {
         throw new ConflictError(
           'Broadcast enqueueing lease was lost before finalization.',
           'PRE_LAUNCH_BROADCAST_LEASE_LOST'
+        );
+      }
+
+      if (ev.status !== EventStatus.PUBLISHED) {
+        throw new ConflictError(
+          'Broadcast enqueueing cannot finalize because the event is no longer published.',
+          'EVENT_NOT_PUBLISHED'
+        );
+      }
+
+      // Verify every remaining ACTIVE recipient registered at or before initiatedAt
+      // is accounted for in EmailOutbox before transitioning to ENQUEUED.
+      const missingRows = await tx.$queryRaw<Array<{ missing: number }>>`
+        SELECT COUNT(*)::int AS missing
+        FROM "PreLaunchWaitlistEntry" e
+        WHERE e."eventId" = ${params.event.id}
+          AND e.status = 'ACTIVE'::"PreLaunchWaitlistEntryStatus"
+          AND e."createdAt" <= ${params.initiatedAt}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "EmailOutbox" o
+            WHERE o."eventId" = ${params.event.id}
+              AND o.type = 'PRE_LAUNCH_TICKETS_LIVE'::"EmailOutboxType"
+              AND o."preLaunchEntryId" = e.id
+          )
+      `;
+      const missingCount = missingRows[0]?.missing ?? 0;
+      if (missingCount > 0) {
+        throw new Error(
+          `Broadcast enqueue incomplete: ${missingCount} active registration(s) still missing EmailOutbox records.`
         );
       }
 
@@ -839,6 +897,7 @@ export async function triggerPreLaunchBroadcast(params: {
     batchIndex: number;
     entries: Array<{ id: string; fullName: string; email: string }>;
   }) => Promise<void>;
+  onBeforeFinalizeForTest?: () => Promise<void>;
 }) {
   const leaseMs = Math.max(1_000, params.leaseMs ?? PRE_LAUNCH_BROADCAST_LEASE_MS);
 
@@ -949,6 +1008,7 @@ export async function triggerPreLaunchBroadcast(params: {
     batchSize: params.batchSize,
     enqueueHookForTest: params.enqueueHookForTest,
     onBatchBeforeInsertForTest: params.onBatchBeforeInsertForTest,
+    onBeforeFinalizeForTest: params.onBeforeFinalizeForTest,
   });
 
   // Trigger asynchronous EmailOutbox dispatch without marking emails as sent here
@@ -987,6 +1047,7 @@ export async function recoverPreLaunchBroadcast(params: {
     batchIndex: number;
     entries: Array<{ id: string; fullName: string; email: string }>;
   }) => Promise<void>;
+  onBeforeFinalizeForTest?: () => Promise<void>;
 }) {
   const leaseMs = Math.max(1_000, params.leaseMs ?? PRE_LAUNCH_BROADCAST_LEASE_MS);
 
@@ -1105,6 +1166,7 @@ export async function recoverPreLaunchBroadcast(params: {
     batchSize: params.batchSize,
     enqueueHookForTest: params.enqueueHookForTest,
     onBatchBeforeInsertForTest: params.onBatchBeforeInsertForTest,
+    onBeforeFinalizeForTest: params.onBeforeFinalizeForTest,
   });
 
   triggerEmailOutboxDispatch();
