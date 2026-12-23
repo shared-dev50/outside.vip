@@ -224,7 +224,9 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
   const isAnyImageUploading = isUploadingImage || isUploadingGallery;
 
   const [youtubeVideoUrl, setYoutubeVideoUrl] = useState('');
-  const [showOnExplore, setShowOnExplore] = useState(true);
+  // C-4: New Draft events default to private visibility (Show on Explore OFF)
+  // until the organizer explicitly opts into Discover in Pre-launch or Published.
+  const [showOnExplore, setShowOnExplore] = useState(false);
   const [hideGuestCount, setHideGuestCount] = useState(false);
   const [isPasswordProtected, setIsPasswordProtected] = useState(false);
   const [password, setPassword] = useState('');
@@ -371,7 +373,7 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
         setFeatures(evt.features);
       }
       setYoutubeVideoUrl(evt.youtubeVideoUrl || '');
-      setShowOnExplore(evt.showOnExplore !== undefined ? evt.showOnExplore : true);
+      setShowOnExplore(evt.status === 'DRAFT' ? false : Boolean(evt.showOnExplore));
       setHideGuestCount(evt.hideGuestCount !== undefined ? evt.hideGuestCount : false);
       setIsPasswordProtected(evt.isPasswordProtected !== undefined ? evt.isPasswordProtected : false);
       setPassword('');
@@ -1079,7 +1081,11 @@ export const CreateEventPage: React.FC<CreateEventPageProps> = ({
         displayOrder: i,
       })),
       youtubeVideoUrl: youtubeVideoUrl.trim() || null,
-      showOnExplore,
+      showOnExplore:
+        (statusOverride || currentStatus) === 'DRAFT' ||
+        (currentStatus === 'DRAFT' && statusOverride === 'PRE_LAUNCH')
+          ? false
+          : showOnExplore,
       hideGuestCount,
       isPasswordProtected,
       ...(password.trim() ? { password: password.trim() } : {}),

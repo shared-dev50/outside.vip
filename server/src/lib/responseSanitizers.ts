@@ -64,10 +64,18 @@ export function sanitizePublicUser<
  */
 export function omitSecretFieldsFromEvent<
   T extends Record<string, any> | null | undefined,
->(record: T): T extends null | undefined ? T : Omit<NonNullable<T>, 'passwordHash'> {
+>(
+  record: T
+): T extends null | undefined
+  ? T
+  : Omit<NonNullable<T>, 'passwordHash' | 'preLaunchBroadcastLeaseUntil'> {
   if (!record) return record as any;
 
-  const { passwordHash: _passwordHash, ...cleanRecord } = record;
+  const {
+    passwordHash: _passwordHash,
+    preLaunchBroadcastLeaseUntil: _preLaunchBroadcastLeaseUntil,
+    ...cleanRecord
+  } = record;
 
   return {
     ...cleanRecord,

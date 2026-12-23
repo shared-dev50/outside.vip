@@ -958,7 +958,6 @@ export async function enqueuePreLaunchConfirmationEmail(
     venueName: string;
     city: string;
     organizerName: string;
-    clientOrigin?: string | null;
     fromEmail?: string | null;
   }
 ): Promise<{ enqueued: boolean; dedupeKey: string; idempotencyKey: string }> {
@@ -969,11 +968,12 @@ export async function enqueuePreLaunchConfirmationEmail(
       ? params.fromEmail.replace(/[\r\n]+/g, ' ').trim().replace(/^["']+|["']+$/g, '').trim()
       : '') || resolveEmailFrom();
 
+  // S-1: Always anchor outbound email URLs to server-configured canonical env.CLIENT_URL.
   const snapshot: PreLaunchConfirmationContentSnapshot = {
     templateVersion: PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION,
     eventId: params.eventId,
     entryId: params.entryId,
-    clientOrigin: normalizeClientOrigin(params.clientOrigin),
+    clientOrigin: normalizeClientOrigin(),
     fromEmail: resolvedFromEmail,
     recipientName: params.recipientName,
     eventTitle: params.eventTitle,
@@ -1014,7 +1014,7 @@ export async function enqueuePreLaunchConfirmationEmail(
 }
 
 export async function enqueuePreLaunchTicketsLiveEmails(
-  tx: Prisma.TransactionClient,
+  db: Pick<Prisma.TransactionClient, 'emailOutbox'>,
   params: {
     eventId: string;
     eventTitle: string;
@@ -1024,7 +1024,6 @@ export async function enqueuePreLaunchTicketsLiveEmails(
     venueName: string;
     city: string;
     organizerName: string;
-    clientOrigin?: string | null;
     fromEmail?: string | null;
     entries: Array<{
       id: string;
@@ -1037,7 +1036,8 @@ export async function enqueuePreLaunchTicketsLiveEmails(
     return { enqueuedCount: 0 };
   }
 
-  const normalizedOrigin = normalizeClientOrigin(params.clientOrigin);
+  // S-1: Always anchor outbound email URLs to server-configured canonical env.CLIENT_URL.
+  const normalizedOrigin = normalizeClientOrigin();
   const resolvedFromEmail =
     (typeof params.fromEmail === 'string'
       ? params.fromEmail.replace(/[\r\n]+/g, ' ').trim().replace(/^["']+|["']+$/g, '').trim()
@@ -1078,7 +1078,7 @@ export async function enqueuePreLaunchTicketsLiveEmails(
     };
   });
 
-  const result = await tx.emailOutbox.createMany({
+  const result = await db.emailOutbox.createMany({
     data: rows,
     skipDuplicates: true,
   });
@@ -1156,26 +1156,36 @@ export async function cancelPendingPreLaunchEmailsForEntryId(
 }
 
 function isValidPreLaunchContentSnapshot(
-  raw: unknown
+  raw: unknown,
+  expectedTemplateVersion: number = PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION
 ): raw is PreLaunchConfirmationContentSnapshot {
   if (!raw || typeof raw !== 'object') return false;
   const c = raw as Record<string, unknown>;
-  return (
-    c.templateVersion === PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION &&
-    typeof c.eventId === 'string' &&
-    c.eventId.length > 0 &&
-    typeof c.entryId === 'string' &&
-    c.entryId.length > 0 &&
-    typeof c.clientOrigin === 'string' &&
-    c.clientOrigin.length > 0 &&
-    typeof c.fromEmail === 'string' &&
-    c.fromEmail.length > 0 &&
-    typeof c.recipientName === 'string' &&
-    typeof c.eventTitle === 'string' &&
-    c.eventTitle.length > 0 &&
-    typeof c.eventSlug === 'string' &&
-    c.eventSlug.length > 0
-  );
+  if (
+    c.templateVersion !== expectedTemplateVersion ||
+    typeof c.eventId !== 'string' ||
+    c.eventId.length === 0 ||
+    typeof c.entryId !== 'string' ||
+    c.entryId.length === 0 ||
+    typeof c.clientOrigin !== 'string' ||
+    c.clientOrigin.trim().length === 0 ||
+    typeof c.fromEmail !== 'string' ||
+    c.fromEmail.trim().length === 0 ||
+    typeof c.recipientName !== 'string' ||
+    typeof c.eventTitle !== 'string' ||
+    c.eventTitle.length === 0 ||
+    typeof c.eventSlug !== 'string' ||
+    c.eventSlug.length === 0
+  ) {
+    return false;
+  }
+
+  try {
+    normalizeClientOrigin(c.clientOrigin);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function isValidPasswordResetSnapshot(
@@ -1320,7 +1330,13 @@ export async function claimPendingEmailOutboxBatch(options?: {
         AND "lockedUntil" < NOW()
         AND attempts < "maxAttempts"
       )
-      ORDER BY "nextAttemptAt" ASC, "createdAt" ASC
+      ORDER BY
+        CASE
+          WHEN type = 'PRE_LAUNCH_TICKETS_LIVE'::"EmailOutboxType" THEN 1
+          ELSE 0
+        END ASC,
+        "nextAttemptAt" ASC,
+        "createdAt" ASC
       LIMIT ${batchSize}
       FOR UPDATE SKIP LOCKED
     )
@@ -2197,7 +2213,12 @@ export async function processClaimedEmailOutboxItem(
   }
 
   if (item.type === EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE) {
-    if (!isValidPreLaunchContentSnapshot(item.contentSnapshot)) {
+    if (
+      !isValidPreLaunchContentSnapshot(
+        item.contentSnapshot,
+        PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION
+      )
+    ) {
       return markPermanentGuarded(
         'INVALID_CONTENT_SNAPSHOT',
         'Stored pre-launch tickets-live email content snapshot is invalid.',

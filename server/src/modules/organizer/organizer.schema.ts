@@ -219,7 +219,7 @@ export const createEventSchema = z
           message: 'Please provide a valid YouTube watch, youtu.be, or embed video URL',
         }
       ),
-    showOnExplore: z.boolean().default(true),
+    showOnExplore: z.boolean().optional(),
     hideGuestCount: z.boolean().default(false),
     isPasswordProtected: z.boolean().default(false),
     password: z.string().min(4, 'Password must be at least 4 characters').max(100).optional().nullable(),
@@ -461,6 +461,7 @@ export type PublishEventBodyInput = z.infer<typeof publishEventBodySchema>;
 
 export const preLaunchEventBodySchema = z.object({
   preLaunchSeries: z.boolean().optional(),
+  showOnExplore: z.boolean().optional(),
 });
 
 export type PreLaunchEventBodyInput = z.infer<typeof preLaunchEventBodySchema>;

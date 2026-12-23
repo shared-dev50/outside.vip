@@ -657,6 +657,7 @@ export async function listOrganizerEvents(req: Request, res: Response, next: Nex
         preLaunchNotifiedByUserId: _rawPreLaunchNotifiedByUserId,
         preLaunchBroadcastStatus: rawPreLaunchBroadcastStatus,
         preLaunchBroadcastEnqueuedAt: rawPreLaunchBroadcastEnqueuedAt,
+        preLaunchBroadcastLeaseUntil: _rawPreLaunchBroadcastLeaseUntil,
         preLaunchBroadcastRecipientCount: rawPreLaunchBroadcastRecipientCount,
         preLaunchBroadcastError: rawPreLaunchBroadcastError,
         ...rest
@@ -829,7 +830,18 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
       waitlistOfferedCount: waitlistStats[tier.id]?.offered ?? 0,
     }));
 
-    const { passwordHash: _passwordHash, ...eventWithoutSecret } = event;
+    const {
+      passwordHash: _passwordHash,
+      preLaunchNotifiedAt: rawPreLaunchNotifiedAt,
+      preLaunchNotifiedByUserId: _rawPreLaunchNotifiedByUserId,
+      preLaunchBroadcastStatus: rawPreLaunchBroadcastStatus,
+      preLaunchBroadcastEnqueuedAt: rawPreLaunchBroadcastEnqueuedAt,
+      preLaunchBroadcastLeaseUntil: _rawPreLaunchBroadcastLeaseUntil,
+      preLaunchBroadcastRecipientCount: rawPreLaunchBroadcastRecipientCount,
+      preLaunchBroadcastError: rawPreLaunchBroadcastError,
+      ...eventWithoutSecret
+    } = event;
+    const canSeePreLaunchBroadcast = isOwner || req.user!.role === 'ADMIN';
     const sanitizedEvent = {
       ...eventWithoutSecret,
       coverImageUrl: sanitizePersistedHttpUrl(event.coverImageUrl) ?? '',
@@ -851,6 +863,15 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
       payoutDetails: sanitizedPayout,
       payoutDetailsId: isOwner ? event.payoutDetailsId : null,
       organizer: sanitizedOrganizer,
+      ...(canSeePreLaunchBroadcast
+        ? {
+            preLaunchNotifiedAt: rawPreLaunchNotifiedAt,
+            preLaunchBroadcastStatus: rawPreLaunchBroadcastStatus,
+            preLaunchBroadcastEnqueuedAt: rawPreLaunchBroadcastEnqueuedAt,
+            preLaunchBroadcastRecipientCount: rawPreLaunchBroadcastRecipientCount,
+            preLaunchBroadcastError: rawPreLaunchBroadcastError,
+          }
+        : {}),
     };
 
     res.json({
@@ -1133,6 +1154,11 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
       }
     }
 
+    // C-4: New Draft and Pre-launch events default to private visibility (showOnExplore=false)
+    // unless explicitly opted in; directly created Published events preserve the existing default (true).
+    const resolvedShowOnExplore =
+      input.showOnExplore ?? (input.status === EventStatus.PUBLISHED);
+
     const baseSlug = generateEventBaseSlug(input.title);
 
     let youtubeVideoId: string | null = null;
@@ -1230,7 +1256,7 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
                 endDate: input.recurrence!.endDate ? new Date(input.recurrence!.endDate) : null,
                 count: input.recurrence!.count ?? occurrences.length,
                 timezone: input.timezone,
-                showOnExplore: input.showOnExplore,
+                showOnExplore: resolvedShowOnExplore,
                 hideGuestCount: input.hideGuestCount,
                 isPasswordProtected: input.isPasswordProtected,
                 passwordHash,
@@ -1278,7 +1304,7 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
                 timezone: input.timezone,
                 ageRestriction: input.ageRestriction,
                 dressCode: input.dressCode,
-                showOnExplore: input.showOnExplore,
+                showOnExplore: resolvedShowOnExplore,
                 hideGuestCount: input.hideGuestCount,
                 isPasswordProtected: input.isPasswordProtected,
                 passwordHash,
@@ -1411,7 +1437,7 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
             timezone: input.timezone,
             ageRestriction: input.ageRestriction,
             dressCode: input.dressCode,
-            showOnExplore: input.showOnExplore,
+            showOnExplore: resolvedShowOnExplore,
             hideGuestCount: input.hideGuestCount,
             isPasswordProtected: input.isPasswordProtected,
             passwordHash,
@@ -2316,20 +2342,40 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
         });
       }
 
-      // If transitioning to DRAFT via updateOrganizerEvent, preserve pre-launch registrations
-      // and cancel any pending launch notification emails (never altering previously SENT records).
+      // If transitioning to DRAFT or reverting from PUBLISHED -> PRE_LAUNCH via updateOrganizerEvent,
+      // preserve pre-launch registrations and immediately cancel any pending launch notification emails
+      // (never altering previously SENT records).
+      const isMovingToDraft =
+        input.status === EventStatus.DRAFT && lockedPrimary.status !== EventStatus.DRAFT;
+      const isRevertingPublishedToPreLaunch =
+        input.status === EventStatus.PRE_LAUNCH &&
+        lockedPrimary.status === EventStatus.PUBLISHED;
+
       if (
-        input.status === EventStatus.DRAFT &&
-        lockedPrimary.status !== EventStatus.DRAFT &&
+        (isMovingToDraft || isRevertingPublishedToPreLaunch) &&
         typeof (tx as any)?.emailOutbox?.updateMany === 'function'
       ) {
-        const unpublishedIds = [
+        const affectedIds = [
           id,
           ...futureOccurrences
-            .filter((occ) => occ.status !== EventStatus.CANCELLED && occ.status !== EventStatus.DRAFT)
+            .filter((occ) =>
+              isMovingToDraft
+                ? occ.status !== EventStatus.CANCELLED && occ.status !== EventStatus.DRAFT
+                : occ.status === EventStatus.PUBLISHED
+            )
             .map((occ) => occ.id),
         ];
-        await cancelPendingPreLaunchBroadcastOnUnpublish(tx, unpublishedIds);
+        await cancelPendingPreLaunchBroadcastOnUnpublish(
+          tx,
+          affectedIds,
+          isRevertingPublishedToPreLaunch
+            ? {
+                code: 'EVENT_REVERTED_TO_PRE_LAUNCH',
+                message:
+                  'Cancelled pending launch notification because the event was moved back to pre-launch.',
+              }
+            : undefined
+        );
       }
 
       if (normalizedGalleryImages !== undefined) {
@@ -2654,8 +2700,21 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
         if (!occ.title || occ.title.trim().length < 2) {
           throw new BadRequestError(`Occurrence #${occ.occurrenceIndex || 1} has an invalid title`);
         }
-        if (!occ.venueName) {
+        if (!occ.venueName || occ.venueName.trim().length === 0) {
           throw new BadRequestError(`Occurrence #${occ.occurrenceIndex || 1} requires venue name`);
+        }
+        if (!occ.city || occ.city.trim().length === 0) {
+          throw new BadRequestError(`Occurrence #${occ.occurrenceIndex || 1} requires city`);
+        }
+        if (!occ.coverImageUrl || occ.coverImageUrl.trim().length === 0) {
+          throw new BadRequestError(
+            `Occurrence #${occ.occurrenceIndex || 1} requires a cover artwork image`
+          );
+        }
+        if (new Date(occ.endAt).getTime() <= new Date(occ.startAt).getTime()) {
+          throw new BadRequestError(
+            `Occurrence #${occ.occurrenceIndex || 1} end time must be after start time`
+          );
         }
         const occVisibleTiers = occ.ticketTiers.filter(
           (t) => !isTicketTierHidden(t) && t.totalCapacity > 0
@@ -2700,6 +2759,11 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
               timezone: occ.timezone,
             });
 
+            const preLaunchData: Prisma.EventUpdateManyMutationInput = {
+              status: EventStatus.PRE_LAUNCH,
+              ...(body.showOnExplore !== undefined ? { showOnExplore: body.showOnExplore } : {}),
+            };
+
             if (repairedSlug) {
               await tx.event.updateMany({
                 where: {
@@ -2707,17 +2771,17 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
                   status: EventStatus.DRAFT,
                 },
                 data: {
-                  status: EventStatus.PRE_LAUNCH,
+                  ...preLaunchData,
                   slug: repairedSlug,
                 },
               });
-            } else if (occ.status !== EventStatus.PRE_LAUNCH) {
+            } else if (occ.status !== EventStatus.PRE_LAUNCH || body.showOnExplore !== undefined) {
               await tx.event.updateMany({
                 where: {
                   id: occ.id,
-                  status: EventStatus.DRAFT,
+                  status: { in: [EventStatus.DRAFT, EventStatus.PRE_LAUNCH] },
                 },
-                data: { status: EventStatus.PRE_LAUNCH },
+                data: preLaunchData,
               });
             }
           }
@@ -2764,6 +2828,12 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
           return { count: 0, reason: 'PUBLISHED' as const };
         }
         if (fresh.status === EventStatus.PRE_LAUNCH) {
+          if (body.showOnExplore !== undefined) {
+            await tx.event.update({
+              where: { id },
+              data: { showOnExplore: body.showOnExplore },
+            });
+          }
           return { count: 1, reason: null };
         }
 
@@ -2779,6 +2849,11 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
           timezone: fresh.timezone,
         });
 
+        const preLaunchData: Prisma.EventUpdateManyMutationInput = {
+          status: EventStatus.PRE_LAUNCH,
+          ...(body.showOnExplore !== undefined ? { showOnExplore: body.showOnExplore } : {}),
+        };
+
         if (repairedSlug) {
           const repairedRes = await tx.event.updateMany({
             where: {
@@ -2786,7 +2861,7 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
               status: EventStatus.DRAFT,
             },
             data: {
-              status: EventStatus.PRE_LAUNCH,
+              ...preLaunchData,
               slug: repairedSlug,
             },
           });
@@ -2800,7 +2875,7 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
             id,
             status: { notIn: [EventStatus.CANCELLED, EventStatus.PUBLISHED] },
           },
-          data: { status: EventStatus.PRE_LAUNCH },
+          data: preLaunchData,
         });
         return { count: updatedRes.count, reason: null };
       })

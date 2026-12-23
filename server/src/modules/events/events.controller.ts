@@ -83,6 +83,7 @@ function sanitizePublicDiscoveryEvent<
     preLaunchNotifiedByUserId?: string | null;
     preLaunchBroadcastStatus?: string | null;
     preLaunchBroadcastEnqueuedAt?: Date | null;
+    preLaunchBroadcastLeaseUntil?: Date | null;
     preLaunchBroadcastRecipientCount?: number | null;
     preLaunchBroadcastError?: string | null;
     payoutDetailsId?: string | null;
@@ -122,6 +123,7 @@ function sanitizePublicDiscoveryEvent<
     preLaunchNotifiedByUserId: _preLaunchNotifiedByUserId,
     preLaunchBroadcastStatus: _preLaunchBroadcastStatus,
     preLaunchBroadcastEnqueuedAt: _preLaunchBroadcastEnqueuedAt,
+    preLaunchBroadcastLeaseUntil: _preLaunchBroadcastLeaseUntil,
     preLaunchBroadcastRecipientCount: _preLaunchBroadcastRecipientCount,
     preLaunchBroadcastError: _preLaunchBroadcastError,
     payoutDetailsId: _payoutDetailsId,
@@ -673,6 +675,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       preLaunchNotifiedByUserId: _preLaunchNotifiedByUserId,
       preLaunchBroadcastStatus: _preLaunchBroadcastStatus,
       preLaunchBroadcastEnqueuedAt: _preLaunchBroadcastEnqueuedAt,
+      preLaunchBroadcastLeaseUntil: _preLaunchBroadcastLeaseUntil,
       preLaunchBroadcastRecipientCount: _preLaunchBroadcastRecipientCount,
       preLaunchBroadcastError: _preLaunchBroadcastError,
       payoutDetailsId: _payoutDetailsId,

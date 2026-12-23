@@ -26,25 +26,20 @@ export const PRE_LAUNCH_JOIN_IP_MAX = 15;
 export const PRE_LAUNCH_JOIN_IP_EVENT_MAX = 5;
 export const PRE_LAUNCH_UNSUBSCRIBE_WINDOW_MS = 15 * 60 * 1000;
 export const PRE_LAUNCH_UNSUBSCRIBE_IP_MAX = 20;
+export const PRE_LAUNCH_UNSUBSCRIBE_INSPECT_IP_MAX = 30;
 
 const PRE_LAUNCH_JOIN_IP_PREFIX = 'pre_launch_join_ip:';
 const PRE_LAUNCH_JOIN_EVENT_PREFIX = 'pre_launch_join_evt:';
 const PRE_LAUNCH_UNSUB_IP_PREFIX = 'pre_launch_unsub_ip:';
+const PRE_LAUNCH_UNSUB_INSPECT_IP_PREFIX = 'pre_launch_unsub_inspect_ip:';
 
 export async function resetPreLaunchWaitlistRateLimits(): Promise<void> {
   await Promise.all([
     resetSlidingWindowRateLimitsByPrefixForTests(PRE_LAUNCH_JOIN_IP_PREFIX),
     resetSlidingWindowRateLimitsByPrefixForTests(PRE_LAUNCH_JOIN_EVENT_PREFIX),
     resetSlidingWindowRateLimitsByPrefixForTests(PRE_LAUNCH_UNSUB_IP_PREFIX),
+    resetSlidingWindowRateLimitsByPrefixForTests(PRE_LAUNCH_UNSUB_INSPECT_IP_PREFIX),
   ]);
-}
-
-function resolveRequestClientOrigin(req: Request): string | null {
-  const originHeader = req.headers.origin;
-  if (typeof originHeader === 'string' && originHeader.trim()) {
-    return originHeader.trim();
-  }
-  return null;
 }
 
 /**
@@ -100,7 +95,6 @@ export async function handleJoinPreLaunchWaitlist(
       accessToken,
       authenticatedUserId: req.user?.userId,
       authenticatedUserRole: req.user?.role,
-      clientOrigin: resolveRequestClientOrigin(req),
     });
 
     res.status(result.alreadyRegistered ? 200 : 201).json({
@@ -129,6 +123,15 @@ export async function handleInspectPreLaunchUnsubscribe(
   next: NextFunction
 ): Promise<void> {
   try {
+    const clientIp = extractClientIpForRateLimit(req);
+    await enforceRedisSlidingWindowLimit({
+      key: `${PRE_LAUNCH_UNSUB_INSPECT_IP_PREFIX}${hashRateLimitIdentifier(clientIp)}`,
+      maxRequests: PRE_LAUNCH_UNSUBSCRIBE_INSPECT_IP_MAX,
+      windowMs: PRE_LAUNCH_UNSUBSCRIBE_WINDOW_MS,
+      message: 'Too many unsubscribe verification requests. Please wait a few minutes.',
+      code: 'PRE_LAUNCH_UNSUBSCRIBE_RATE_LIMIT',
+    });
+
     const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
     if (!token) {
       res.status(400).json({
@@ -255,8 +258,17 @@ export async function handleGetOrganizerPreLaunchWaitlist(
 ): Promise<void> {
   try {
     const { id } = req.params;
-    await assertPreLaunchOwnerOrPlatformAdmin(req, id);
-    const data = await getOrganizerPreLaunchWaitlist(id);
+    await assertPreLaunchOwnerOrPlatformAdmin(
+      req,
+      id,
+      'ADMIN_PRE_LAUNCH_WAITLIST_VIEW'
+    );
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+    const rawOffset = typeof req.query.offset === 'string' ? Number(req.query.offset) : undefined;
+    const data = await getOrganizerPreLaunchWaitlist(id, {
+      limit: Number.isFinite(rawLimit) ? rawLimit : undefined,
+      offset: Number.isFinite(rawOffset) ? rawOffset : undefined,
+    });
     res.json({
       success: true,
       data,
@@ -287,7 +299,6 @@ export async function handleNotifyPreLaunchWaitlist(
     const result = await triggerPreLaunchBroadcast({
       eventId: id,
       actorUserId: req.user!.userId,
-      clientOrigin: resolveRequestClientOrigin(req),
     });
 
     res.status(202).json({
@@ -304,7 +315,8 @@ export async function handleNotifyPreLaunchWaitlist(
 
 /**
  * POST /api/organizer/events/:id/pre-launch-waitlist/notify/recover
- * Explicit owner-only (or Platform Admin) recovery endpoint for broadcasts in ENQUEUE_FAILED state.
+ * Explicit owner-only (or Platform Admin) recovery endpoint for broadcasts in ENQUEUE_FAILED state
+ * or abandoned ENQUEUEING state whose lease has expired.
  * Idempotently enqueues only missing EmailOutbox records without duplicating existing entries.
  */
 export async function handleRecoverPreLaunchWaitlistBroadcast(
@@ -323,7 +335,6 @@ export async function handleRecoverPreLaunchWaitlistBroadcast(
     const result = await recoverPreLaunchBroadcast({
       eventId: id,
       actorUserId: req.user!.userId,
-      clientOrigin: resolveRequestClientOrigin(req),
     });
 
     res.status(202).json({

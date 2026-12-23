@@ -367,6 +367,7 @@ model Event {
   preLaunchNotifiedByUserId        String?
   preLaunchBroadcastStatus         PreLaunchBroadcastStatus @default(NOT_STARTED)
   preLaunchBroadcastEnqueuedAt     DateTime?
+  preLaunchBroadcastLeaseUntil     DateTime?
   preLaunchBroadcastRecipientCount Int?
   preLaunchBroadcastError          String?                  @db.Text
 

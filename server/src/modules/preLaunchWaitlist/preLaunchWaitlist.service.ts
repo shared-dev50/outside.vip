@@ -25,6 +25,11 @@ import { triggerEmailOutboxDispatch } from '../notifications/emailOutboxWorker.j
 import { verifyPreLaunchUnsubscribeToken } from './preLaunchWaitlist.tokens.js';
 import { sanitizeEmailLogMessage } from '../../lib/email.service.js';
 
+export const PRE_LAUNCH_BROADCAST_LEASE_MS = 2 * 60 * 1000;
+export const PRE_LAUNCH_ENQUEUE_BATCH_SIZE = 250;
+export const PRE_LAUNCH_LIST_DEFAULT_LIMIT = 100;
+export const PRE_LAUNCH_LIST_MAX_LIMIT = 500;
+
 export type PreLaunchLaunchEmailDeliveryStatus =
   | 'NOT_QUEUED'
   | 'PENDING'
@@ -62,7 +67,6 @@ export async function registerPreLaunchWaitlistEntry(params: {
   accessToken?: string;
   authenticatedUserId?: string;
   authenticatedUserRole?: string;
-  clientOrigin?: string | null;
 }): Promise<{
   registered: true;
   alreadyRegistered: boolean;
@@ -158,11 +162,15 @@ export async function registerPreLaunchWaitlistEntry(params: {
 
   try {
     const created = await prisma.$transaction(async (tx) => {
-      // Re-verify event is still in PRE_LAUNCH before inserting
-      const freshEvent = await tx.event.findUnique({
-        where: { id: event.id },
-        select: { status: true },
-      });
+      // Acquire Event FOR SHARE so concurrent event cancellation or publishing
+      // (which acquire Event FOR UPDATE) cannot commit while we insert an ACTIVE registration.
+      const lockedEvents = await tx.$queryRaw<Array<{ status: EventStatus }>>`
+        SELECT status
+        FROM "Event"
+        WHERE id = ${event.id}
+        FOR SHARE
+      `;
+      const freshEvent = lockedEvents[0];
       if (!freshEvent || freshEvent.status !== EventStatus.PRE_LAUNCH) {
         throw new ConflictError(
           'Pre-launch registration is no longer open for this event.',
@@ -197,7 +205,6 @@ export async function registerPreLaunchWaitlistEntry(params: {
         venueName: event.venueName || '',
         city: event.city || '',
         organizerName,
-        clientOrigin: params.clientOrigin,
       });
 
       return entry;
@@ -375,7 +382,22 @@ export async function unsubscribePreLaunchWaitlistByToken(rawToken: string): Pro
  * 2) Explicit one-time broadcast state (`NOT_STARTED`, `ENQUEUEING`, `ENQUEUED`, `ENQUEUE_FAILED`)
  * 3) Live `EmailOutbox` individual email delivery status (`PENDING`/`PROCESSING`, `SENT`, `FAILED_PERMANENT`, `CANCELLED`).
  */
-export async function getOrganizerPreLaunchWaitlist(eventId: string) {
+export async function getOrganizerPreLaunchWaitlist(
+  eventId: string,
+  options?: {
+    limit?: number;
+    offset?: number;
+  }
+) {
+  const limit = Math.max(
+    1,
+    Math.min(
+      Math.trunc(options?.limit ?? PRE_LAUNCH_LIST_DEFAULT_LIMIT),
+      PRE_LAUNCH_LIST_MAX_LIMIT
+    )
+  );
+  const offset = Math.max(0, Math.trunc(options?.offset ?? 0));
+
   const event = await prisma.event.findUnique({
     where: { id: eventId },
     select: {
@@ -388,6 +410,7 @@ export async function getOrganizerPreLaunchWaitlist(eventId: string) {
       preLaunchNotifiedAt: true,
       preLaunchNotifiedByUserId: true,
       preLaunchBroadcastEnqueuedAt: true,
+      preLaunchBroadcastLeaseUntil: true,
       preLaunchBroadcastRecipientCount: true,
       preLaunchBroadcastError: true,
     },
@@ -397,10 +420,25 @@ export async function getOrganizerPreLaunchWaitlist(eventId: string) {
     throw new NotFoundError('Event not found');
   }
 
-  const [entries, outboxRows] = await Promise.all([
+  const [entryCountsByStatus, outboxCountsByStatus, pageEntries] = await Promise.all([
+    prisma.preLaunchWaitlistEntry.groupBy({
+      by: ['status'],
+      where: { eventId: event.id },
+      _count: { id: true },
+    }),
+    prisma.emailOutbox.groupBy({
+      by: ['status'],
+      where: {
+        eventId: event.id,
+        type: EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
+      },
+      _count: { id: true },
+    }),
     prisma.preLaunchWaitlistEntry.findMany({
       where: { eventId: event.id },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: offset,
+      take: limit,
       select: {
         id: true,
         fullName: true,
@@ -411,56 +449,75 @@ export async function getOrganizerPreLaunchWaitlist(eventId: string) {
         createdAt: true,
       },
     }),
-    prisma.emailOutbox.findMany({
-      where: {
-        eventId: event.id,
-        type: EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
-      },
-      select: {
-        id: true,
-        preLaunchEntryId: true,
-        status: true,
-        attempts: true,
-        sentAt: true,
-        failedAt: true,
-        lastErrorCode: true,
-        lastErrorMessage: true,
-      },
-    }),
   ]);
+
+  const pageEntryIds = pageEntries.map((e) => e.id);
+  const pageOutboxRows =
+    pageEntryIds.length > 0
+      ? await prisma.emailOutbox.findMany({
+          where: {
+            eventId: event.id,
+            type: EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
+            preLaunchEntryId: { in: pageEntryIds },
+          },
+          select: {
+            id: true,
+            preLaunchEntryId: true,
+            status: true,
+            attempts: true,
+            sentAt: true,
+            failedAt: true,
+            lastErrorCode: true,
+            lastErrorMessage: true,
+          },
+        })
+      : [];
 
   let activeCount = 0;
   let unsubscribedCount = 0;
   let cancelledCount = 0;
-  for (const e of entries) {
-    if (e.status === PreLaunchWaitlistEntryStatus.ACTIVE) activeCount += 1;
-    else if (e.status === PreLaunchWaitlistEntryStatus.UNSUBSCRIBED) unsubscribedCount += 1;
-    else if (e.status === PreLaunchWaitlistEntryStatus.CANCELLED) cancelledCount += 1;
+  for (const row of entryCountsByStatus) {
+    const count = row._count.id;
+    if (row.status === PreLaunchWaitlistEntryStatus.ACTIVE) activeCount = count;
+    else if (row.status === PreLaunchWaitlistEntryStatus.UNSUBSCRIBED) unsubscribedCount = count;
+    else if (row.status === PreLaunchWaitlistEntryStatus.CANCELLED) cancelledCount = count;
   }
+  const totalEntries = activeCount + unsubscribedCount + cancelledCount;
 
-  const outboxByEntryId = new Map<string, (typeof outboxRows)[number]>();
   let queuedCount = 0;
   let sentCount = 0;
   let failedCount = 0;
   let cancelledEmailCount = 0;
-
-  for (const row of outboxRows) {
-    if (row.preLaunchEntryId) {
-      outboxByEntryId.set(row.preLaunchEntryId, row);
-    }
+  let totalQueuedRecords = 0;
+  for (const row of outboxCountsByStatus) {
+    const count = row._count.id;
+    totalQueuedRecords += count;
     if (
       row.status === EmailOutboxStatus.PENDING ||
       row.status === EmailOutboxStatus.PROCESSING
     ) {
-      queuedCount += 1;
+      queuedCount += count;
     } else if (row.status === EmailOutboxStatus.SENT) {
-      sentCount += 1;
+      sentCount += count;
     } else if (row.status === EmailOutboxStatus.FAILED_PERMANENT) {
-      failedCount += 1;
+      failedCount += count;
     } else if (row.status === EmailOutboxStatus.CANCELLED) {
-      cancelledEmailCount += 1;
+      cancelledEmailCount += count;
     }
   }
+
+  const outboxByEntryId = new Map<string, (typeof pageOutboxRows)[number]>();
+  for (const row of pageOutboxRows) {
+    if (row.preLaunchEntryId) {
+      outboxByEntryId.set(row.preLaunchEntryId, row);
+    }
+  }
+
+  const nowMs = Date.now();
+  const isStaleEnqueueing =
+    event.preLaunchBroadcastStatus === PreLaunchBroadcastStatus.ENQUEUEING &&
+    (!event.preLaunchBroadcastLeaseUntil ||
+      event.preLaunchBroadcastLeaseUntil.getTime() <= nowMs);
 
   const canTrigger =
     event.status === EventStatus.PUBLISHED &&
@@ -469,7 +526,8 @@ export async function getOrganizerPreLaunchWaitlist(eventId: string) {
 
   const canRecover =
     event.status === EventStatus.PUBLISHED &&
-    event.preLaunchBroadcastStatus === PreLaunchBroadcastStatus.ENQUEUE_FAILED;
+    (event.preLaunchBroadcastStatus === PreLaunchBroadcastStatus.ENQUEUE_FAILED ||
+      isStaleEnqueueing);
 
   return {
     event: {
@@ -479,7 +537,7 @@ export async function getOrganizerPreLaunchWaitlist(eventId: string) {
       status: event.status,
     },
     summary: {
-      totalEntries: entries.length,
+      totalEntries,
       activeCount,
       unsubscribedCount,
       cancelledCount,
@@ -489,19 +547,27 @@ export async function getOrganizerPreLaunchWaitlist(eventId: string) {
       initiatedAt: event.preLaunchNotifiedAt,
       initiatedByUserId: event.preLaunchNotifiedByUserId,
       enqueuedAt: event.preLaunchBroadcastEnqueuedAt,
+      leaseExpiresAt: event.preLaunchBroadcastLeaseUntil,
+      isStaleEnqueueing,
       recipientCount: event.preLaunchBroadcastRecipientCount,
       error: event.preLaunchBroadcastError,
       canTrigger,
       canRecover,
     },
     delivery: {
-      totalQueuedRecords: outboxRows.length,
+      totalQueuedRecords,
       queuedCount,
       sentCount,
       failedCount,
       cancelledCount: cancelledEmailCount,
     },
-    entries: entries.map((entry) => {
+    pagination: {
+      total: totalEntries,
+      limit,
+      offset,
+      hasMore: offset + pageEntries.length < totalEntries,
+    },
+    entries: pageEntries.map((entry) => {
       const outbox = outboxByEntryId.get(entry.id);
       const launchEmailStatus: PreLaunchLaunchEmailDeliveryStatus = outbox
         ? (outbox.status as PreLaunchLaunchEmailDeliveryStatus)
@@ -523,24 +589,259 @@ export async function getOrganizerPreLaunchWaitlist(eventId: string) {
   };
 }
 
+interface BroadcastBatchTargetEvent {
+  id: string;
+  slug: string;
+  title: string;
+  startAt: Date | null;
+  timezone: string | null;
+  venueName: string | null;
+  city: string | null;
+}
+
+/**
+ * Shared scalable, resumable batch enqueueing helper for both initial broadcast
+ * execution and recovery:
+ * - Cursor-paginates ACTIVE registrations (`id > lastId`, bounded `batchSize`) so
+ *   high-volume waitlists (1,000+ / 50,000+) never exceed Prisma transaction timeouts
+ *   or PostgreSQL parameter limits.
+ * - Uses deterministic `dedupeKey` / `idempotencyKey` with `skipDuplicates: true`, so
+ *   partial batch persistence followed by retry inserts ONLY missing records.
+ * - Extends `Event.preLaunchBroadcastLeaseUntil` guarded by current lease ownership on
+ *   each batch so active large broadcasts stay leased while crashed workers become
+ *   recoverable once the lease expires.
+ * - Transitions `ENQUEUEING -> ENQUEUED` inside a final `Event FOR UPDATE` transaction
+ *   ONLY once all batches succeed and lease ownership still holds.
+ */
+async function executeBatchedPreLaunchBroadcastEnqueue(params: {
+  event: BroadcastBatchTargetEvent;
+  organizerName: string;
+  initiatedAt: Date;
+  initialLeaseUntil: Date;
+  leaseMs: number;
+  batchSize?: number;
+  enqueueHookForTest?: (tx: Prisma.TransactionClient) => Promise<void>;
+  onBatchBeforeInsertForTest?: (info: {
+    batchIndex: number;
+    entries: Array<{ id: string; fullName: string; email: string }>;
+  }) => Promise<void>;
+}): Promise<{
+  newlyEnqueuedCount: number;
+  totalIntendedCount: number;
+  alreadyExistedCount: number;
+  totalOutboxRecords: number;
+  batchesProcessed: number;
+  enqueuedAt: Date;
+}> {
+  const batchSize = Math.max(
+    1,
+    Math.min(Math.trunc(params.batchSize ?? PRE_LAUNCH_ENQUEUE_BATCH_SIZE), 1000)
+  );
+  let activeLeaseUntil = params.initialLeaseUntil;
+
+  try {
+    if (params.enqueueHookForTest) {
+      await prisma.$transaction(async (tx) => {
+        await params.enqueueHookForTest!(tx);
+      });
+    }
+
+    let lastEntryId: string | null = null;
+    let batchIndex = 0;
+    let totalIntendedCount = 0;
+    let newlyEnqueuedCount = 0;
+
+    while (true) {
+      const batch: Array<{ id: string; fullName: string; email: string }> =
+        await prisma.preLaunchWaitlistEntry.findMany({
+          where: {
+            eventId: params.event.id,
+            status: PreLaunchWaitlistEntryStatus.ACTIVE,
+            createdAt: { lte: params.initiatedAt },
+            ...(lastEntryId ? { id: { gt: lastEntryId } } : {}),
+          },
+          orderBy: { id: 'asc' },
+          take: batchSize,
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+          },
+        });
+
+      if (batch.length === 0) {
+        break;
+      }
+
+      if (params.onBatchBeforeInsertForTest) {
+        await params.onBatchBeforeInsertForTest({ batchIndex, entries: batch });
+      }
+
+      const { enqueuedCount } = await enqueuePreLaunchTicketsLiveEmails(prisma, {
+        eventId: params.event.id,
+        eventTitle: params.event.title,
+        eventSlug: params.event.slug,
+        eventStartAtIso: params.event.startAt ? params.event.startAt.toISOString() : null,
+        eventTimezone: params.event.timezone || 'UTC',
+        venueName: params.event.venueName || '',
+        city: params.event.city || '',
+        organizerName: params.organizerName,
+        entries: batch,
+      });
+
+      totalIntendedCount += batch.length;
+      newlyEnqueuedCount += enqueuedCount;
+      batchIndex += 1;
+      lastEntryId = batch[batch.length - 1].id;
+
+      // Renew lease between batches guarded by exact lease ownership so a superseded
+      // stale worker aborts cleanly instead of competing with a newer recovery attempt.
+      const nextLeaseUntil = new Date(
+        Math.max(Date.now() + params.leaseMs, activeLeaseUntil.getTime() + 1)
+      );
+      const leaseRefresh = await prisma.event.updateMany({
+        where: {
+          id: params.event.id,
+          preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUEING,
+          preLaunchBroadcastLeaseUntil: activeLeaseUntil,
+        },
+        data: {
+          preLaunchBroadcastLeaseUntil: nextLeaseUntil,
+        },
+      });
+
+      if (leaseRefresh.count === 0) {
+        throw new ConflictError(
+          'Broadcast enqueueing lease was lost to another worker or event state changed.',
+          'PRE_LAUNCH_BROADCAST_LEASE_LOST'
+        );
+      }
+
+      activeLeaseUntil = nextLeaseUntil;
+
+      if (batch.length < batchSize) {
+        break;
+      }
+    }
+
+    // Final atomic verification & transition (`ENQUEUEING -> ENQUEUED`) under Event FOR UPDATE
+    const finalization = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{
+          status: EventStatus;
+          preLaunchBroadcastStatus: PreLaunchBroadcastStatus;
+          preLaunchBroadcastLeaseUntil: Date | null;
+        }>
+      >`
+        SELECT
+          status,
+          "preLaunchBroadcastStatus",
+          "preLaunchBroadcastLeaseUntil"
+        FROM "Event"
+        WHERE id = ${params.event.id}
+        FOR UPDATE
+      `;
+
+      const ev = locked[0];
+      if (
+        !ev ||
+        ev.preLaunchBroadcastStatus !== PreLaunchBroadcastStatus.ENQUEUEING ||
+        !ev.preLaunchBroadcastLeaseUntil ||
+        ev.preLaunchBroadcastLeaseUntil.getTime() !== activeLeaseUntil.getTime()
+      ) {
+        throw new ConflictError(
+          'Broadcast enqueueing lease was lost before finalization.',
+          'PRE_LAUNCH_BROADCAST_LEASE_LOST'
+        );
+      }
+
+      const totalOutboxRecords = await tx.emailOutbox.count({
+        where: {
+          eventId: params.event.id,
+          type: EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
+        },
+      });
+
+      const enqueuedAt = new Date();
+      await tx.event.update({
+        where: { id: params.event.id },
+        data: {
+          preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUED,
+          preLaunchBroadcastEnqueuedAt: enqueuedAt,
+          preLaunchBroadcastLeaseUntil: null,
+          preLaunchBroadcastRecipientCount: Math.max(totalIntendedCount, totalOutboxRecords),
+          preLaunchBroadcastError: null,
+        },
+      });
+
+      return { totalOutboxRecords, enqueuedAt };
+    });
+
+    return {
+      newlyEnqueuedCount,
+      totalIntendedCount,
+      alreadyExistedCount: Math.max(0, totalIntendedCount - newlyEnqueuedCount),
+      totalOutboxRecords: finalization.totalOutboxRecords,
+      batchesProcessed: batchIndex,
+      enqueuedAt: finalization.enqueuedAt,
+    };
+  } catch (err) {
+    const isLeaseLost =
+      err instanceof ConflictError && err.code === 'PRE_LAUNCH_BROADCAST_LEASE_LOST';
+
+    if (!isLeaseLost) {
+      const safeError = sanitizeEmailLogMessage(
+        err instanceof Error ? err.message : String(err ?? 'Unknown enqueue error')
+      );
+
+      // Guard failure transition by exact lease ownership so a stalled worker cannot
+      // overwrite a newer recovery claim or an already-completed ENQUEUED broadcast.
+      await prisma.event
+        .updateMany({
+          where: {
+            id: params.event.id,
+            preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUEING,
+            preLaunchBroadcastLeaseUntil: activeLeaseUntil,
+          },
+          data: {
+            preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUE_FAILED,
+            preLaunchBroadcastLeaseUntil: null,
+            preLaunchBroadcastError: safeError,
+          },
+        })
+        .catch(() => {});
+    }
+
+    throw err;
+  }
+}
+
 /**
  * Initiates the explicit one-time "Tickets Now Available" broadcast for a PUBLISHED event.
  *
  * Strictly separates three lifecycle phases:
- * 1. Initiation (`NOT_STARTED -> ENQUEUEING` with `preLaunchNotifiedAt` & `preLaunchNotifiedByUserId`),
- *    committed atomically under `Event FOR UPDATE`. Once initiated, a second broadcast can NEVER
- *    be started through an accidental retry (returns 409 `PRE_LAUNCH_BROADCAST_ALREADY_INITIATED`).
- * 2. Enqueueing (`ENQUEUEING -> ENQUEUED` with `preLaunchBroadcastEnqueuedAt`, or `ENQUEUE_FAILED`
- *    if an unexpected error occurs while enqueueing — leaving the event safely PUBLISHED).
+ * 1. Initiation (`NOT_STARTED -> ENQUEUEING` with `preLaunchNotifiedAt`, `preLaunchNotifiedByUserId`,
+ *    and a bounded `preLaunchBroadcastLeaseUntil`), committed atomically under `Event FOR UPDATE`.
+ *    Once initiated, a second broadcast can NEVER be started through an accidental retry
+ *    (returns 409 `PRE_LAUNCH_BROADCAST_ALREADY_INITIATED`).
+ * 2. Scalable resumable enqueueing (`ENQUEUEING -> ENQUEUED` across bounded cursor batches,
+ *    or `ENQUEUE_FAILED` on error — leaving the event safely PUBLISHED and recoverable).
  * 3. Individual email delivery (handled asynchronously by `EmailOutbox` with exponential-backoff
  *    retries and live status visibility).
  */
 export async function triggerPreLaunchBroadcast(params: {
   eventId: string;
   actorUserId: string;
-  clientOrigin?: string | null;
+  leaseMs?: number;
+  batchSize?: number;
   enqueueHookForTest?: (tx: Prisma.TransactionClient) => Promise<void>;
+  onBatchBeforeInsertForTest?: (info: {
+    batchIndex: number;
+    entries: Array<{ id: string; fullName: string; email: string }>;
+  }) => Promise<void>;
 }) {
+  const leaseMs = Math.max(1_000, params.leaseMs ?? PRE_LAUNCH_BROADCAST_LEASE_MS);
+
   // Phase 1: Atomic initiation claim under Event FOR UPDATE
   const initiation = await prisma.$transaction(async (tx) => {
     const lockedEvents = await tx.$queryRaw<
@@ -607,12 +908,14 @@ export async function triggerPreLaunchBroadcast(params: {
     }
 
     const initiatedAt = new Date();
+    const leaseUntil = new Date(initiatedAt.getTime() + leaseMs);
     await tx.event.update({
       where: { id: ev.id },
       data: {
         preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUEING,
         preLaunchNotifiedAt: initiatedAt,
         preLaunchNotifiedByUserId: params.actorUserId,
+        preLaunchBroadcastLeaseUntil: leaseUntil,
         preLaunchBroadcastRecipientCount: activeCount,
         preLaunchBroadcastEnqueuedAt: null,
         preLaunchBroadcastError: null,
@@ -630,113 +933,65 @@ export async function triggerPreLaunchBroadcast(params: {
     return {
       event: ev,
       initiatedAt,
+      leaseUntil,
       activeCount,
       organizerName: organizer?.organizer?.displayName || organizer?.name || 'Outside.vip',
     };
   });
 
-  // Phase 2: Durable EmailOutbox enqueueing (distinct from initiation & delivery)
-  try {
-    const enqueueResult = await prisma.$transaction(async (tx) => {
-      if (params.enqueueHookForTest) {
-        await params.enqueueHookForTest(tx);
-      }
+  // Phase 2: Scalable batched EmailOutbox enqueueing (distinct from initiation & delivery)
+  const enqueueResult = await executeBatchedPreLaunchBroadcastEnqueue({
+    event: initiation.event,
+    organizerName: initiation.organizerName,
+    initiatedAt: initiation.initiatedAt,
+    initialLeaseUntil: initiation.leaseUntil,
+    leaseMs,
+    batchSize: params.batchSize,
+    enqueueHookForTest: params.enqueueHookForTest,
+    onBatchBeforeInsertForTest: params.onBatchBeforeInsertForTest,
+  });
 
-      const activeEntries = await tx.preLaunchWaitlistEntry.findMany({
-        where: {
-          eventId: initiation.event.id,
-          status: PreLaunchWaitlistEntryStatus.ACTIVE,
-        },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: {
-          id: true,
-          fullName: true,
-          email: true,
-        },
-      });
+  // Trigger asynchronous EmailOutbox dispatch without marking emails as sent here
+  triggerEmailOutboxDispatch();
 
-      const { enqueuedCount } = await enqueuePreLaunchTicketsLiveEmails(tx, {
-        eventId: initiation.event.id,
-        eventTitle: initiation.event.title,
-        eventSlug: initiation.event.slug,
-        eventStartAtIso: initiation.event.startAt
-          ? initiation.event.startAt.toISOString()
-          : null,
-        eventTimezone: initiation.event.timezone || 'UTC',
-        venueName: initiation.event.venueName || '',
-        city: initiation.event.city || '',
-        organizerName: initiation.organizerName,
-        clientOrigin: params.clientOrigin,
-        entries: activeEntries,
-      });
-
-      const enqueuedAt = new Date();
-      await tx.event.update({
-        where: { id: initiation.event.id },
-        data: {
-          preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUED,
-          preLaunchBroadcastEnqueuedAt: enqueuedAt,
-          preLaunchBroadcastRecipientCount: activeEntries.length,
-          preLaunchBroadcastError: null,
-        },
-      });
-
-      return {
-        enqueuedCount,
-        recipientCount: activeEntries.length,
-        enqueuedAt,
-      };
-    });
-
-    // Trigger asynchronous EmailOutbox dispatch without marking emails as sent here
-    triggerEmailOutboxDispatch();
-
-    return {
-      broadcast: {
-        status: PreLaunchBroadcastStatus.ENQUEUED,
-        initiatedAt: initiation.initiatedAt,
-        enqueuedAt: enqueueResult.enqueuedAt,
-        recipientCount: enqueueResult.recipientCount,
-        enqueuedCount: enqueueResult.enqueuedCount,
-      },
-    };
-  } catch (err) {
-    const safeError = sanitizeEmailLogMessage(
-      err instanceof Error ? err.message : String(err ?? 'Unknown enqueue error')
-    );
-
-    await prisma.event
-      .update({
-        where: { id: initiation.event.id },
-        data: {
-          preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUE_FAILED,
-          preLaunchBroadcastError: safeError,
-        },
-      })
-      .catch(() => {});
-
-    throw err;
-  }
+  return {
+    broadcast: {
+      status: PreLaunchBroadcastStatus.ENQUEUED,
+      initiatedAt: initiation.initiatedAt,
+      enqueuedAt: enqueueResult.enqueuedAt,
+      recipientCount: enqueueResult.totalOutboxRecords,
+      enqueuedCount: enqueueResult.newlyEnqueuedCount,
+      batchesProcessed: enqueueResult.batchesProcessed,
+    },
+  };
 }
 
 /**
- * Explicit, idempotent recovery path for a broadcast whose enqueueing failed (`ENQUEUE_FAILED`).
+ * Explicit, idempotent recovery path for a broadcast in `ENQUEUE_FAILED` state OR an
+ * abandoned `ENQUEUEING` state whose lease has expired (`preLaunchBroadcastLeaseUntil <= NOW()`).
  *
- * - Strictly requires `preLaunchBroadcastStatus === ENQUEUE_FAILED` and `status === PUBLISHED`
- *   under `Event FOR UPDATE` (rejects `NOT_STARTED`, `ENQUEUEING`, and `ENQUEUED` with 409).
+ * - Serializes recovery under `Event FOR UPDATE` so concurrent recovery calls can never
+ *   claim the same work (the loser receives 409 `PRE_LAUNCH_BROADCAST_NOT_RECOVERABLE`).
  * - Preserves the original `preLaunchNotifiedAt` / `preLaunchNotifiedByUserId` initiation record
  *   so recovery completes the SAME single broadcast rather than initiating a second one.
- * - Uses deterministic `EmailOutbox.dedupeKey` / `idempotencyKey` with `skipDuplicates: true`,
- *   guaranteeing zero duplicate outbox rows or emails even if partial outbox records were created
- *   before the earlier failure.
+ * - Uses bounded batched `createMany({ skipDuplicates: true })` against deterministic
+ *   `EmailOutbox.dedupeKey` / `idempotencyKey`, inserting ONLY missing records without duplicates.
  */
 export async function recoverPreLaunchBroadcast(params: {
   eventId: string;
   actorUserId: string;
-  clientOrigin?: string | null;
+  leaseMs?: number;
+  batchSize?: number;
   enqueueHookForTest?: (tx: Prisma.TransactionClient) => Promise<void>;
+  onBatchBeforeInsertForTest?: (info: {
+    batchIndex: number;
+    entries: Array<{ id: string; fullName: string; email: string }>;
+  }) => Promise<void>;
 }) {
-  // Phase 1: Atomic recovery claim under Event FOR UPDATE (`ENQUEUE_FAILED -> ENQUEUEING`)
+  const leaseMs = Math.max(1_000, params.leaseMs ?? PRE_LAUNCH_BROADCAST_LEASE_MS);
+
+  // Phase 1: Atomic recovery claim under Event FOR UPDATE
+  // (`ENQUEUE_FAILED -> ENQUEUEING` OR expired `ENQUEUEING -> ENQUEUEING` with new lease)
   const claim = await prisma.$transaction(async (tx) => {
     const lockedEvents = await tx.$queryRaw<
       Array<{
@@ -752,6 +1007,7 @@ export async function recoverPreLaunchBroadcast(params: {
         preLaunchBroadcastStatus: PreLaunchBroadcastStatus;
         preLaunchNotifiedAt: Date | null;
         preLaunchNotifiedByUserId: string | null;
+        preLaunchBroadcastLeaseUntil: Date | null;
       }>
     >`
       SELECT
@@ -766,7 +1022,8 @@ export async function recoverPreLaunchBroadcast(params: {
         city,
         "preLaunchBroadcastStatus",
         "preLaunchNotifiedAt",
-        "preLaunchNotifiedByUserId"
+        "preLaunchNotifiedByUserId",
+        "preLaunchBroadcastLeaseUntil"
       FROM "Event"
       WHERE id = ${params.eventId}
       FOR UPDATE
@@ -784,7 +1041,17 @@ export async function recoverPreLaunchBroadcast(params: {
       );
     }
 
-    if (ev.preLaunchBroadcastStatus !== PreLaunchBroadcastStatus.ENQUEUE_FAILED) {
+    const now = new Date();
+    const isExpiredEnqueueing =
+      ev.preLaunchBroadcastStatus === PreLaunchBroadcastStatus.ENQUEUEING &&
+      (!ev.preLaunchBroadcastLeaseUntil ||
+        ev.preLaunchBroadcastLeaseUntil.getTime() <= now.getTime());
+
+    const canRecover =
+      ev.preLaunchBroadcastStatus === PreLaunchBroadcastStatus.ENQUEUE_FAILED ||
+      isExpiredEnqueueing;
+
+    if (!canRecover) {
       throw new ConflictError(
         ev.preLaunchBroadcastStatus === PreLaunchBroadcastStatus.ENQUEUED
           ? 'Broadcast enqueueing has already completed. Individual email retries are handled automatically by the email outbox.'
@@ -795,10 +1062,18 @@ export async function recoverPreLaunchBroadcast(params: {
       );
     }
 
+    const leaseUntil = new Date(
+      Math.max(
+        now.getTime() + leaseMs,
+        (ev.preLaunchBroadcastLeaseUntil?.getTime() ?? 0) + 1
+      )
+    );
+
     await tx.event.update({
       where: { id: ev.id },
       data: {
         preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUEING,
+        preLaunchBroadcastLeaseUntil: leaseUntil,
         preLaunchBroadcastError: null,
       },
     });
@@ -813,102 +1088,39 @@ export async function recoverPreLaunchBroadcast(params: {
 
     return {
       event: ev,
-      initiatedAt: ev.preLaunchNotifiedAt ?? new Date(),
+      initiatedAt: ev.preLaunchNotifiedAt ?? now,
+      leaseUntil,
+      reclaimedStaleLease: isExpiredEnqueueing,
       organizerName: organizer?.organizer?.displayName || organizer?.name || 'Outside.vip',
     };
   });
 
-  // Phase 2: Idempotently enqueue any missing EmailOutbox records for ACTIVE entries
-  try {
-    const recoveryResult = await prisma.$transaction(async (tx) => {
-      if (params.enqueueHookForTest) {
-        await params.enqueueHookForTest(tx);
-      }
+  // Phase 2: Idempotently enqueue any missing EmailOutbox records in bounded batches
+  const recoveryResult = await executeBatchedPreLaunchBroadcastEnqueue({
+    event: claim.event,
+    organizerName: claim.organizerName,
+    initiatedAt: claim.initiatedAt,
+    initialLeaseUntil: claim.leaseUntil,
+    leaseMs,
+    batchSize: params.batchSize,
+    enqueueHookForTest: params.enqueueHookForTest,
+    onBatchBeforeInsertForTest: params.onBatchBeforeInsertForTest,
+  });
 
-      const activeEntries = await tx.preLaunchWaitlistEntry.findMany({
-        where: {
-          eventId: claim.event.id,
-          status: PreLaunchWaitlistEntryStatus.ACTIVE,
-          ...(claim.event.preLaunchNotifiedAt
-            ? { createdAt: { lte: claim.event.preLaunchNotifiedAt } }
-            : {}),
-        },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        select: {
-          id: true,
-          fullName: true,
-          email: true,
-        },
-      });
+  triggerEmailOutboxDispatch();
 
-      const { enqueuedCount: newlyEnqueuedCount } = await enqueuePreLaunchTicketsLiveEmails(tx, {
-        eventId: claim.event.id,
-        eventTitle: claim.event.title,
-        eventSlug: claim.event.slug,
-        eventStartAtIso: claim.event.startAt ? claim.event.startAt.toISOString() : null,
-        eventTimezone: claim.event.timezone || 'UTC',
-        venueName: claim.event.venueName || '',
-        city: claim.event.city || '',
-        organizerName: claim.organizerName,
-        clientOrigin: params.clientOrigin,
-        entries: activeEntries,
-      });
-
-      const totalOutboxRecords = await tx.emailOutbox.count({
-        where: {
-          eventId: claim.event.id,
-          type: EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
-        },
-      });
-
-      const enqueuedAt = new Date();
-      await tx.event.update({
-        where: { id: claim.event.id },
-        data: {
-          preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUED,
-          preLaunchBroadcastEnqueuedAt: enqueuedAt,
-          preLaunchBroadcastRecipientCount: totalOutboxRecords,
-          preLaunchBroadcastError: null,
-        },
-      });
-
-      return {
-        newlyEnqueuedCount,
-        alreadyExistedCount: Math.max(0, activeEntries.length - newlyEnqueuedCount),
-        totalOutboxRecords,
-        enqueuedAt,
-      };
-    });
-
-    triggerEmailOutboxDispatch();
-
-    return {
-      broadcast: {
-        status: PreLaunchBroadcastStatus.ENQUEUED,
-        initiatedAt: claim.initiatedAt,
-        enqueuedAt: recoveryResult.enqueuedAt,
-        recipientCount: recoveryResult.totalOutboxRecords,
-        enqueuedCount: recoveryResult.newlyEnqueuedCount,
-        alreadyExistedCount: recoveryResult.alreadyExistedCount,
-      },
-    };
-  } catch (err) {
-    const safeError = sanitizeEmailLogMessage(
-      err instanceof Error ? err.message : String(err ?? 'Unknown enqueue recovery error')
-    );
-
-    await prisma.event
-      .update({
-        where: { id: claim.event.id },
-        data: {
-          preLaunchBroadcastStatus: PreLaunchBroadcastStatus.ENQUEUE_FAILED,
-          preLaunchBroadcastError: safeError,
-        },
-      })
-      .catch(() => {});
-
-    throw err;
-  }
+  return {
+    broadcast: {
+      status: PreLaunchBroadcastStatus.ENQUEUED,
+      initiatedAt: claim.initiatedAt,
+      enqueuedAt: recoveryResult.enqueuedAt,
+      recipientCount: recoveryResult.totalOutboxRecords,
+      enqueuedCount: recoveryResult.newlyEnqueuedCount,
+      alreadyExistedCount: recoveryResult.alreadyExistedCount,
+      batchesProcessed: recoveryResult.batchesProcessed,
+      reclaimedStaleLease: claim.reclaimedStaleLease,
+    },
+  };
 }
 
 /**
@@ -953,17 +1165,24 @@ export async function cancelPreLaunchWaitlistForEventIds(
 }
 
 /**
- * Called when an event is unpublished back to DRAFT (`PRE_LAUNCH -> DRAFT` or `PUBLISHED -> DRAFT`):
+ * Called when an event is unpublished back to DRAFT (`PRE_LAUNCH -> DRAFT` or `PUBLISHED -> DRAFT`)
+ * or reverted from `PUBLISHED -> PRE_LAUNCH`:
  * - PRESERVES all pre-launch waitlist registrations intact.
  * - Cancels any PENDING launch notification emails (leaving previously SENT emails recorded as SENT).
  */
 export async function cancelPendingPreLaunchBroadcastOnUnpublish(
   tx: Prisma.TransactionClient,
-  eventIds: string[]
+  eventIds: string[],
+  options?: {
+    code?: string;
+    message?: string;
+  }
 ): Promise<number> {
   return cancelPendingPreLaunchEmailsForEventIds(tx, eventIds, {
     types: [EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE],
-    code: 'EVENT_UNPUBLISHED',
-    message: 'Cancelled pending launch notification because the event was unpublished to draft.',
+    code: options?.code ?? 'EVENT_UNPUBLISHED',
+    message:
+      options?.message ??
+      'Cancelled pending launch notification because the event was unpublished to draft.',
   });
 }

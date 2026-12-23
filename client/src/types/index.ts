@@ -1022,6 +1022,8 @@ export interface OrganizerPreLaunchWaitlistResponse {
     initiatedAt?: string | null;
     initiatedByUserId?: string | null;
     enqueuedAt?: string | null;
+    leaseExpiresAt?: string | null;
+    isStaleEnqueueing?: boolean;
     recipientCount?: number | null;
     error?: string | null;
     canTrigger: boolean;
@@ -1033,6 +1035,12 @@ export interface OrganizerPreLaunchWaitlistResponse {
     sentCount: number;
     failedCount: number;
     cancelledCount: number;
+  };
+  pagination?: {
+    total: number;
+    limit: number;
+    offset: number;
+    hasMore: boolean;
   };
   entries: OrganizerPreLaunchWaitlistEntry[];
 }

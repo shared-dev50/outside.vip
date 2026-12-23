@@ -236,7 +236,37 @@ export function setActiveCsrfToken(token: string | null): void {
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+async function hydrateCsrfTokenFromSession(): Promise<string | null> {
+  try {
+    const response = await fetch(buildApiUrl('/auth/me'), {
+      method: 'GET',
+      credentials: 'include',
+    });
+    const headerCsrf =
+      typeof response.headers?.get === 'function'
+        ? response.headers.get('x-csrf-token')
+        : null;
+    if (headerCsrf) {
+      activeCsrfToken = headerCsrf;
+      return headerCsrf;
+    }
+    const json = await response.json().catch(() => null);
+    const bodyCsrf = json?.data?.csrfToken;
+    if (typeof bodyCsrf === 'string' && bodyCsrf) {
+      activeCsrfToken = bodyCsrf;
+      return bodyCsrf;
+    }
+  } catch {
+    // Non-fatal; caller will surface the original 403 error
+  }
+  return null;
+}
+
+async function request<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  _csrfRetried = false
+): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
   const hasJsonBody =
     options.body !== undefined &&
@@ -274,6 +304,23 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   }
 
   if (!response.ok || !json.success) {
+    const statusCode = json.error?.statusCode || response.status;
+    const code = (json.error as any)?.code || (json.data as any)?.result;
+
+    // Defense-in-depth for direct-link tabs: if a logged-in browser submits a mutation
+    // before AuthProvider's /api/auth/me hydrated activeCsrfToken, hydrate once and retry.
+    if (
+      !_csrfRetried &&
+      MUTATING_METHODS.has(method) &&
+      statusCode === 403 &&
+      (code === 'CSRF_TOKEN_MISSING' || code === 'CSRF_TOKEN_INVALID')
+    ) {
+      const refreshedToken = await hydrateCsrfTokenFromSession();
+      if (refreshedToken) {
+        return request<T>(endpoint, options, true);
+      }
+    }
+
     const detailMessage = Array.isArray((json.error as any)?.details)
       ? (json.error as any).details.find(
           (d: any) => typeof d?.message === 'string' && d.message.trim().length > 0
@@ -285,8 +332,6 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
       (json as any)?.message ||
       (json.data as any)?.message ||
       'An unexpected error occurred';
-    const statusCode = json.error?.statusCode || response.status;
-    const code = (json.error as any)?.code || (json.data as any)?.result;
     const rawBodyRetryAfter = (json.error as any)?.retryAfter;
     const rawHeaderRetryAfter =
       typeof response.headers?.get === 'function'
@@ -588,10 +633,18 @@ export const api = {
       }),
     getWaitlist: (eventId: string) =>
       request<OrganizerWaitlistResponse>(`/organizer/events/${eventId}/waitlist`),
-    getPreLaunchWaitlist: (eventId: string) =>
-      request<OrganizerPreLaunchWaitlistResponse>(
-        `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist`
-      ),
+    getPreLaunchWaitlist: (
+      eventId: string,
+      options?: { limit?: number; offset?: number }
+    ) => {
+      const qs = new URLSearchParams();
+      if (options?.limit !== undefined) qs.set('limit', String(options.limit));
+      if (options?.offset !== undefined) qs.set('offset', String(options.offset));
+      const querySuffix = qs.toString() ? `?${qs.toString()}` : '';
+      return request<OrganizerPreLaunchWaitlistResponse>(
+        `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist${querySuffix}`
+      );
+    },
     notifyPreLaunchWaitlist: (eventId: string) =>
       request<TriggerPreLaunchBroadcastResponse>(
         `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist/notify`,

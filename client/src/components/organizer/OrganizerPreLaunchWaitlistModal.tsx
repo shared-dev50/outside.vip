@@ -361,6 +361,8 @@ export const OrganizerPreLaunchWaitlistModal: React.FC<
                         queue any remaining unsent registrations without duplicating
                         already-queued or sent emails.
                       </>
+                    ) : broadcast?.isStaleEnqueueing ? (
+                      'Broadcast enqueueing appears to have stalled after its lease expired. Resume enqueueing to safely queue any remaining unsent registrations without duplicating existing emails.'
                     ) : (
                       'Broadcast enqueueing is currently in progress.'
                     )}
