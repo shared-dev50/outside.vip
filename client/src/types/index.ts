@@ -836,6 +836,7 @@ export interface WaitlistOfferInfo {
   tierName: string;
   quantity: number;
   unitPriceInCents: number;
+  ticketSubtotalInCents?: number;
   totalInCents: number;
   currency: string;
   status: WaitlistOfferStatus;
@@ -867,8 +868,9 @@ export interface JoinWaitlistResult {
     customerEmail: string;
     quantity: number;
     status: WaitlistEntryStatus;
-    position: number;
+    position: number | null;
   };
+  position?: number | null;
   message: string;
 }
 

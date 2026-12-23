@@ -97,6 +97,7 @@ export const sentEventCancelledOrganizerEmails: EventCancelledOrganizerEmailMess
 export const sentPasswordResetEmails: PasswordResetEmailMessage[] = [];
 export const sentPreLaunchConfirmationEmails: PreLaunchConfirmationEmailMessage[] = [];
 export const sentPreLaunchTicketsLiveEmails: PreLaunchTicketsLiveEmailMessage[] = [];
+export const sentWaitlistOfferEmails: WaitlistOfferEmailMessage[] = [];
 
 export interface ContactFormEmailMessage {
   to: string;
@@ -120,6 +121,41 @@ export const EVENT_CANCELLED_TEMPLATE_VERSION = 1;
 export const PASSWORD_RESET_TEMPLATE_VERSION = 1;
 export const PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION = 1;
 export const PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION = 1;
+export const WAITLIST_OFFER_TEMPLATE_VERSION = 1;
+
+export interface WaitlistOfferContentSnapshot {
+  templateVersion: 1;
+  waitlistOfferId: string;
+  eventId: string;
+  clientOrigin: string;
+  fromEmail: string;
+  customerName: string;
+  eventTitle: string;
+  eventSlug: string;
+  tierName: string;
+  quantity: number;
+  expiresInMinutes: number;
+  expiresAtIso: string;
+}
+
+export interface WaitlistOfferEmailMessage {
+  to: string;
+  from: string;
+  subject: string;
+  text: string;
+  html: string;
+  waitlistOfferId: string;
+  eventTitle: string;
+  eventSlug: string;
+  tierName: string;
+  quantity: number;
+  claimUrl: string;
+  declineUrl: string;
+  expiresAt: Date;
+  idempotencyKey: string;
+  templateVersion: number;
+  sentAt: Date;
+}
 
 export interface PreLaunchConfirmationContentSnapshot {
   templateVersion: 1;
@@ -497,6 +533,25 @@ export function resetSentContactFormEmails(): void {
 export function resetSentPreLaunchEmails(): void {
   sentPreLaunchConfirmationEmails.length = 0;
   sentPreLaunchTicketsLiveEmails.length = 0;
+}
+
+export function resetSentWaitlistOfferEmails(): void {
+  sentWaitlistOfferEmails.length = 0;
+}
+
+export function getLatestWaitlistOfferEmail(
+  email: string
+): WaitlistOfferEmailMessage | undefined {
+  if (getActiveNodeEnv() !== 'test') {
+    return undefined;
+  }
+  const normalized = normalizeEmail(email);
+  for (let i = sentWaitlistOfferEmails.length - 1; i >= 0; i--) {
+    if (normalizeEmail(sentWaitlistOfferEmails[i].to) === normalized) {
+      return sentWaitlistOfferEmails[i];
+    }
+  }
+  return undefined;
 }
 
 export function getLatestPasswordResetEmail(
@@ -1901,6 +1956,31 @@ export function buildPasswordResetUrl(
 ): string {
   const baseUrl = normalizeClientOrigin(clientOrigin);
   return `${baseUrl}/reset-password?token=${encodeURIComponent(resetToken)}`;
+}
+
+/**
+ * Builds the canonical frontend waitlist-offer claim URL from CLIENT_URL (or snapshotted origin).
+ */
+export function buildWaitlistOfferClaimUrl(
+  eventSlug: string,
+  offerToken: string,
+  clientOrigin?: string | null
+): string {
+  const baseUrl = normalizeClientOrigin(clientOrigin);
+  return `${baseUrl}/events/${encodeURIComponent(eventSlug)}?offerToken=${encodeURIComponent(offerToken)}`;
+}
+
+/**
+ * Builds the canonical frontend waitlist-offer decline confirmation URL.
+ * Points to an explicit confirmation action on the event page (never auto-declining on GET).
+ */
+export function buildWaitlistOfferDeclineUrl(
+  eventSlug: string,
+  offerToken: string,
+  clientOrigin?: string | null
+): string {
+  const baseUrl = normalizeClientOrigin(clientOrigin);
+  return `${baseUrl}/events/${encodeURIComponent(eventSlug)}?offerToken=${encodeURIComponent(offerToken)}&action=decline`;
 }
 
 /**
@@ -3350,6 +3430,236 @@ export async function sendPasswordResetEmail(params: {
 
     console.error(
       `[EmailService] Password reset dispatch failed for ${maskEmailForLog(rendered.to)} (code=${deliveryError.code}, status=${deliveryError.providerStatusCode ?? 'network'}): ${safeDetail}`
+    );
+
+    throw new EmailDeliveryError(deliveryError.message, {
+      code: deliveryError.code,
+      providerStatusCode: deliveryError.providerStatusCode,
+      providerErrorName: deliveryError.providerErrorName,
+      retryable: deliveryError.retryable,
+      timedOut: deliveryError.timedOut,
+      providerDetail: safeDetail,
+    });
+  }
+}
+
+/**
+ * Pure deterministic renderer for timed sold-out ticket waitlist offer emails.
+ * Produces identical subject, text, and HTML across retries for Resend idempotency compliance.
+ */
+export function renderWaitlistOfferEmail(params: {
+  to: string;
+  from?: string;
+  snapshot: WaitlistOfferContentSnapshot;
+  claimUrl: string;
+  declineUrl: string;
+}): {
+  to: string;
+  from: string;
+  subject: string;
+  text: string;
+  html: string;
+} {
+  const { snapshot } = params;
+  const from = sanitizeHeaderField(
+    params.from || snapshot.fromEmail || resolveEmailFrom()
+  );
+  const to = sanitizeHeaderField(normalizeEmail(params.to));
+  const cleanName = sanitizeHeaderField(snapshot.customerName || 'Guest') || 'Guest';
+  const cleanTitle = sanitizeHeaderField(snapshot.eventTitle || 'Outside.vip Event');
+  const cleanTier = sanitizeHeaderField(snapshot.tierName || 'Ticket');
+  const cleanClaimUrl = params.claimUrl.trim();
+  const cleanDeclineUrl = params.declineUrl.trim();
+  const qty = Math.max(1, Math.round(snapshot.quantity));
+  const mins = Math.max(1, Math.round(snapshot.expiresInMinutes || 30));
+  const expiresFormatted = formatDeterministicDateTime(snapshot.expiresAtIso, 'UTC');
+
+  const subject = `Tickets available: ${qty}x ${cleanTier} for ${cleanTitle}`;
+
+  const text = [
+    `Hi ${cleanName},`,
+    '',
+    `Good news! ${qty}x ${cleanTier} ticket(s) for ${cleanTitle} are now reserved for you from the waitlist.`,
+    '',
+    `This exclusive offer expires in ${mins} minutes (${expiresFormatted}).`,
+    '',
+    'Claim your tickets:',
+    cleanClaimUrl,
+    '',
+    'No longer need these tickets? Release them to the next person in line:',
+    cleanDeclineUrl,
+    '',
+    'If you do not complete checkout before the offer expires, your reservation will automatically be released to the next person on the waitlist.',
+    '',
+    '— Outside.vip',
+  ].join('\n');
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>${escapeHtml(subject)}</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#FAF8F5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1C1917;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#FAF8F5;padding:32px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#FFFFFF;border:1px solid #E7E5E4;border-radius:16px;overflow:hidden;">
+            <tr>
+              <td style="padding:28px 28px 16px 28px;border-bottom:1px solid #F5F5F4;">
+                <p style="margin:0 0 8px 0;font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#B45309;">Outside.vip Waitlist Offer</p>
+                <h1 style="margin:0;font-size:22px;line-height:1.3;color:#1C1917;">Your tickets are ready to claim</h1>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:24px 28px;">
+                <p style="margin:0 0 14px 0;font-size:15px;line-height:1.5;color:#292524;">Hi ${escapeHtml(cleanName)},</p>
+                <p style="margin:0 0 16px 0;font-size:15px;line-height:1.5;color:#292524;">
+                  <strong>${qty}x ${escapeHtml(cleanTier)}</strong> for <strong>${escapeHtml(cleanTitle)}</strong> ${qty === 1 ? 'is' : 'are'} currently reserved for you.
+                </p>
+                <p style="margin:0 0 22px 0;font-size:13px;line-height:1.5;color:#57534E;background-color:#FFFBEB;border:1px solid #FDE68A;border-radius:10px;padding:12px 14px;">
+                  <strong>Time-limited offer:</strong> This reservation expires in ${mins} minutes (${escapeHtml(expiresFormatted)}).
+                </p>
+                <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 18px 0;">
+                  <tr>
+                    <td style="border-radius:10px;background-color:#1C1917;">
+                      <a href="${escapeHtml(cleanClaimUrl)}" style="display:inline-block;padding:13px 24px;font-size:14px;font-weight:700;color:#FFFFFF;text-decoration:none;">Claim &amp; Checkout</a>
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:0 0 12px 0;font-size:13px;line-height:1.5;color:#57534E;">
+                  Can't make it? <a href="${escapeHtml(cleanDeclineUrl)}" style="color:#B45309;font-weight:600;">Decline this offer</a> so the tickets go straight to the next person in line.
+                </p>
+                <p style="margin:16px 0 0 0;font-size:12px;line-height:1.5;color:#78716C;">
+                  If the offer expires before checkout completes, the held tickets will automatically be released to the waitlist queue.
+                </p>
+              </td>
+            </tr>
+          </table>
+          <p style="margin:16px 0 0 0;font-size:11px;color:#A8A29E;">Outside.vip</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`.trim();
+
+  return { to, from, subject, text, html };
+}
+
+/**
+ * Dispatches a single attempt of a waitlist ticket offer email via Resend.
+ * Retries and backoff are managed by the PostgreSQL EmailOutbox service.
+ */
+export async function sendWaitlistOfferResendEmail(params: {
+  to: string;
+  snapshot: WaitlistOfferContentSnapshot;
+  claimUrl: string;
+  declineUrl: string;
+  offerToken: string;
+  idempotencyKey: string;
+}): Promise<EmailDeliveryResult> {
+  const rendered = renderWaitlistOfferEmail({
+    to: params.to,
+    from: params.snapshot.fromEmail,
+    snapshot: params.snapshot,
+    claimUrl: params.claimUrl,
+    declineUrl: params.declineUrl,
+  });
+
+  const sentAt = new Date();
+
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentWaitlistOfferEmails, {
+      to: rendered.to,
+      from: rendered.from,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+      waitlistOfferId: params.snapshot.waitlistOfferId,
+      eventTitle: params.snapshot.eventTitle,
+      eventSlug: params.snapshot.eventSlug,
+      tierName: params.snapshot.tierName,
+      quantity: params.snapshot.quantity,
+      claimUrl: params.claimUrl,
+      declineUrl: params.declineUrl,
+      expiresAt: new Date(params.snapshot.expiresAtIso),
+      idempotencyKey: params.idempotencyKey,
+      templateVersion: params.snapshot.templateVersion,
+      sentAt,
+    });
+
+    return {
+      sent: true,
+      status: 'recorded',
+      provider: 'test-recorder',
+      messageId: `test_rec_${crypto.randomUUID()}`,
+      from: rendered.from,
+      to: rendered.to,
+      expiresInMinutes: params.snapshot.expiresInMinutes,
+      sentAt,
+    };
+  }
+
+  const resendApiKey = resolveResendApiKey();
+  if (!resendApiKey) {
+    console.error(
+      `[EmailService] Waitlist offer email aborted for ${maskEmailForLog(rendered.to)}: RESEND_API_KEY is not configured.`
+    );
+    throw new EmailDeliveryError(
+      'Email delivery service is not configured. RESEND_API_KEY is missing.',
+      {
+        code: 'EMAIL_SERVICE_UNCONFIGURED',
+        providerStatusCode: null,
+        retryable: false,
+      }
+    );
+  }
+
+  const resend = new Resend(resendApiKey);
+  const timeoutMs = getEffectiveTimeoutMs();
+  const sensitiveValues = [
+    resendApiKey,
+    params.offerToken,
+    params.claimUrl,
+    params.declineUrl,
+  ].filter(Boolean);
+
+  try {
+    const { messageId } = await sendSingleResendAttempt({
+      resend,
+      from: rendered.from,
+      to: rendered.to,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+      idempotencyKey: params.idempotencyKey,
+      timeoutMs,
+    });
+
+    return {
+      sent: true,
+      status: 'sent',
+      provider: 'resend',
+      messageId,
+      from: rendered.from,
+      to: rendered.to,
+      expiresInMinutes: params.snapshot.expiresInMinutes,
+      sentAt,
+    };
+  } catch (err) {
+    const deliveryError =
+      err instanceof EmailDeliveryError
+        ? err
+        : classifyProviderError({ message: err instanceof Error ? err.message : undefined });
+
+    const safeDetail = sanitizeEmailLogMessage(
+      deliveryError.providerDetail || deliveryError.message,
+      sensitiveValues
+    );
+
+    console.error(
+      `[EmailService] Waitlist offer dispatch failed for ${maskEmailForLog(rendered.to)} (code=${deliveryError.code}, status=${deliveryError.providerStatusCode ?? 'network'}): ${safeDetail}`
     );
 
     throw new EmailDeliveryError(deliveryError.message, {

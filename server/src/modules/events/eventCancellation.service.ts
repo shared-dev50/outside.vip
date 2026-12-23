@@ -15,7 +15,10 @@ import {
   enqueueEventCancelledOrganizerEmail,
 } from '../notifications/emailOutbox.service.js';
 import { triggerEmailOutboxDispatch } from '../notifications/emailOutboxWorker.js';
-import { cancelWaitlistForEventIds } from '../waitlist/waitlist.service.js';
+import {
+  cancelWaitlistForEventIds,
+  clearWaitlistDeliveryKeysBestEffort,
+} from '../waitlist/waitlist.service.js';
 import { cancelPreLaunchWaitlistForEventIds } from '../preLaunchWaitlist/preLaunchWaitlist.service.js';
 
 export interface CancelEventsInput {
@@ -37,6 +40,7 @@ export interface CancelEventsResult {
   releasedReservationCount: number;
   affectedCompletedOrdersCount: number;
   enqueuedEmailCount: number;
+  cancelledWaitlistDeliveryKeys?: string[];
   cancelledAt: Date;
 }
 
@@ -194,7 +198,7 @@ export async function executeEventCancellationInTx(
 
   // Canonical Lock Step 3: Cancel pending waitlist offers & waiting entries, reconciling reservedQuantity,
   // and cancel active event-wide pre-launch registrations & pending pre-launch emails (preserving SENT rows).
-  await cancelWaitlistForEventIds(toCancelIds, tx);
+  const cancelledWaitlistDeliveryKeys = (await cancelWaitlistForEventIds(toCancelIds, tx)) ?? [];
   if (typeof (tx as any)?.preLaunchWaitlistEntry?.updateMany === 'function') {
     await cancelPreLaunchWaitlistForEventIds(tx, toCancelIds);
   }
@@ -417,6 +421,7 @@ export async function executeEventCancellationInTx(
     releasedReservationCount,
     affectedCompletedOrdersCount,
     enqueuedEmailCount,
+    cancelledWaitlistDeliveryKeys,
     cancelledAt: now,
   };
 }
@@ -435,6 +440,8 @@ export async function cancelEventsTransactionally(
       timeout: 15000,
     }
   );
+
+  await clearWaitlistDeliveryKeysBestEffort(result.cancelledWaitlistDeliveryKeys ?? []);
 
   if (result.enqueuedEmailCount > 0) {
     triggerEmailOutboxDispatch();
@@ -508,6 +515,8 @@ export async function cancelSeriesEventsTransactionally(input: {
       timeout: 15000,
     }
   );
+
+  await clearWaitlistDeliveryKeysBestEffort(result.cancelledWaitlistDeliveryKeys ?? []);
 
   if (result.enqueuedEmailCount > 0) {
     triggerEmailOutboxDispatch();

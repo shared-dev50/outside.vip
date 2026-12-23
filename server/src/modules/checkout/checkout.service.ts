@@ -16,9 +16,14 @@ import {
 } from '../../utils/errors.js';
 import { isTicketTierHidden, isTicketTierSalesDisabled } from '../../utils/ticketTierState.js';
 import { verifyEventAccessToken } from '../events/passwordAccess.service.js';
-import { hashOfferToken, processWaitlistForTier } from '../waitlist/waitlist.service.js';
+import {
+  clearWaitlistDeliveryKeysBestEffort,
+  hashOfferToken,
+  processWaitlistForTier,
+} from '../waitlist/waitlist.service.js';
 import { isSupportedPlatformCurrency } from '../finance/stripeCountries.js';
 import { fulfillOrderCompletionInTx } from '../orders/orderFulfillment.service.js';
+import { cancelPendingWaitlistOfferEmails } from '../notifications/emailOutbox.service.js';
 import { triggerEmailOutboxDispatch } from '../notifications/emailOutboxWorker.js';
 import { summarizeSafeErrorForLog } from '../../utils/logRedaction.js';
 import {
@@ -317,6 +322,7 @@ interface ExpiredReservationBatchResult {
   claimedOrderCount: number;
   releasedReservationCount: number;
   releasedTierIds: string[];
+  cancelledWaitlistDeliveryKeys: string[];
 }
 
 async function releaseExpiredReservationBatch(
@@ -350,6 +356,7 @@ async function releaseExpiredReservationBatch(
       claimedOrderCount: 0,
       releasedReservationCount: 0,
       releasedTierIds: [],
+      cancelledWaitlistDeliveryKeys: [],
     };
   }
 
@@ -377,6 +384,7 @@ async function releaseExpiredReservationBatch(
       claimedOrderCount: lockedOrders.length,
       releasedReservationCount: 0,
       releasedTierIds: [],
+      cancelledWaitlistDeliveryKeys: [],
     };
   }
 
@@ -392,9 +400,15 @@ async function releaseExpiredReservationBatch(
   }
 
   const linkedPendingOffers = await tx.$queryRaw<
-    Array<{ id: string; entryId: string }>
+    Array<{
+      id: string;
+      entryId: string;
+      orderId: string | null;
+      ticketTierId: string;
+      quantity: number;
+    }>
   >`
-    SELECT id, "entryId"
+    SELECT id, "entryId", "orderId", "ticketTierId", quantity
     FROM "TicketWaitlistOffer"
     WHERE "orderId" = ANY(${affectedOrderIds})
       AND status = 'PENDING'::"WaitlistOfferStatus"
@@ -402,12 +416,51 @@ async function releaseExpiredReservationBatch(
     FOR UPDATE
   `;
 
+  // If a linked partial-claim offer expired before its post-attach excess release completed,
+  // also release the remaining unshrunk offer hold difference so zero reservedQuantity leaks.
+  const orderTierReservedQty = new Map<string, number>();
+  for (const reservation of lockedReservations) {
+    const k = `${reservation.orderId}:${reservation.ticketTierId}`;
+    orderTierReservedQty.set(k, (orderTierReservedQty.get(k) || 0) + reservation.quantity);
+  }
+  for (const offer of linkedPendingOffers) {
+    if (!offer.orderId) continue;
+    const k = `${offer.orderId}:${offer.ticketTierId}`;
+    const resQty = orderTierReservedQty.get(k) || 0;
+    if (offer.quantity > resQty) {
+      const extraHold = offer.quantity - resQty;
+      tierQuantityMap.set(
+        offer.ticketTierId,
+        (tierQuantityMap.get(offer.ticketTierId) || 0) + extraHold
+      );
+    }
+  }
+
   const sortedTierIds = Array.from(tierQuantityMap.keys()).sort();
   if (sortedTierIds.length > 0) {
     const lockedTiers = await tx.$queryRaw<
-      Array<{ id: string; reservedQuantity: number }>
+      Array<{
+        id: string;
+        totalCapacity: number;
+        soldQuantity: number;
+        reservedQuantity: number;
+        status: TicketTierStatus;
+        isHidden: boolean;
+        salesDisabled: boolean;
+        salesStartAt: Date | null;
+        salesEndAt: Date | null;
+      }>
     >`
-      SELECT id, "reservedQuantity"
+      SELECT
+        id,
+        "totalCapacity",
+        "soldQuantity",
+        "reservedQuantity",
+        status,
+        "isHidden",
+        "salesDisabled",
+        "salesStartAt",
+        "salesEndAt"
       FROM "TicketTier"
       WHERE id = ANY(${sortedTierIds})
       ORDER BY id ASC
@@ -427,9 +480,20 @@ async function releaseExpiredReservationBatch(
         );
       }
 
+      const restoreActive =
+        lockedTier.status === TicketTierStatus.SOLD_OUT &&
+        !isTicketTierHidden(lockedTier) &&
+        !isTicketTierSalesDisabled(lockedTier) &&
+        !(lockedTier.salesStartAt && lockedTier.salesStartAt > now) &&
+        !(lockedTier.salesEndAt && lockedTier.salesEndAt < now) &&
+        lockedTier.totalCapacity - lockedTier.soldQuantity - nextReserved > 0;
+
       await tx.ticketTier.update({
         where: { id: tierId },
-        data: { reservedQuantity: nextReserved },
+        data: {
+          reservedQuantity: nextReserved,
+          ...(restoreActive ? { status: TicketTierStatus.ACTIVE } : {}),
+        },
       });
     }
   }
@@ -463,6 +527,7 @@ async function releaseExpiredReservationBatch(
     });
   }
 
+  let cancelledWaitlistDeliveryKeys: string[] = [];
   if (linkedPendingOffers.length > 0) {
     const offerIds = linkedPendingOffers.map((o) => o.id);
     const entryIds = Array.from(new Set(linkedPendingOffers.map((o) => o.entryId)));
@@ -482,30 +547,45 @@ async function releaseExpiredReservationBatch(
       },
       data: { status: WaitlistEntryStatus.EXPIRED },
     });
+
+    // Collect cancelled outbox Redis delivery keys WITHOUT deleting inside `tx`;
+    // callers delete them strictly post-commit so rollbacks never strand delivery secrets.
+    cancelledWaitlistDeliveryKeys = await cancelPendingWaitlistOfferEmails(
+      offerIds,
+      'WAITLIST_OFFER_EXPIRED',
+      'Cancelled pending waitlist offer email because the linked checkout reservation expired.',
+      tx
+    );
   }
 
   return {
     claimedOrderCount: lockedOrders.length,
     releasedReservationCount: releasedResult.count,
     releasedTierIds: sortedTierIds,
+    cancelledWaitlistDeliveryKeys,
   };
 }
 
 /**
  * Atomically sweeps and releases expired ACTIVE reservations belonging to PENDING orders
  * in bounded PostgreSQL transactions using FOR UPDATE SKIP LOCKED.
- * Loops until all claimable batches are drained and advances waitlists strictly post-commit.
+ * Loops until all claimable batches are drained and performs Redis cleanup & waitlist
+ * advancement strictly post-commit.
  */
 export async function releaseExpiredReservations(
-  txClientOrOptions?: Prisma.TransactionClient | { batchSize?: number },
-  options?: { batchSize?: number }
+  txClientOrOptions?:
+    | Prisma.TransactionClient
+    | { batchSize?: number; postCommitCleanupKeys?: string[] },
+  options?: { batchSize?: number; postCommitCleanupKeys?: string[] }
 ): Promise<number> {
   const isExternalTx = Boolean(
     txClientOrOptions &&
       typeof txClientOrOptions === 'object' &&
       '$queryRaw' in txClientOrOptions
   );
-  const resolvedOptions = isExternalTx ? options : (txClientOrOptions as { batchSize?: number } | undefined);
+  const resolvedOptions = isExternalTx
+    ? options
+    : (txClientOrOptions as { batchSize?: number; postCommitCleanupKeys?: string[] } | undefined);
   const batchSize = Math.max(
     1,
     Math.min(resolvedOptions?.batchSize ?? DEFAULT_RESERVATION_EXPIRY_BATCH_SIZE, 200)
@@ -522,6 +602,14 @@ export async function releaseExpiredReservations(
       totalReleased += batchResult.releasedReservationCount;
       for (const tierId of batchResult.releasedTierIds) {
         affectedTierIds.add(tierId);
+      }
+      if (
+        resolvedOptions?.postCommitCleanupKeys &&
+        batchResult.cancelledWaitlistDeliveryKeys.length > 0
+      ) {
+        resolvedOptions.postCommitCleanupKeys.push(
+          ...batchResult.cancelledWaitlistDeliveryKeys
+        );
       }
     } while (batchResult.claimedOrderCount === batchSize);
 
@@ -540,6 +628,9 @@ export async function releaseExpiredReservations(
     totalReleased += batchResult.releasedReservationCount;
     for (const tierId of batchResult.releasedTierIds) {
       affectedTierIds.add(tierId);
+    }
+    if (batchResult.cancelledWaitlistDeliveryKeys.length > 0) {
+      await clearWaitlistDeliveryKeysBestEffort(batchResult.cancelledWaitlistDeliveryKeys);
     }
   } while (batchResult.claimedOrderCount === batchSize);
 
@@ -710,6 +801,7 @@ export async function createCheckoutSession(
 
   for (const tier of foundTiers) {
     const qty = requestedTierMap.get(tier.id)!;
+    const isVerifiedOfferTier = Boolean(verifiedOffer && verifiedOffer.ticketTierId === tier.id);
 
     if (isTicketTierHidden(tier)) {
       throw new BadRequestError(`Ticket tier '${tier.name}' is currently unavailable for purchase`);
@@ -719,7 +811,10 @@ export async function createCheckoutSession(
       throw new BadRequestError(`Sales for '${tier.name}' are currently disabled`);
     }
 
-    if (tier.status !== TicketTierStatus.ACTIVE) {
+    if (
+      tier.status !== TicketTierStatus.ACTIVE &&
+      !(isVerifiedOfferTier && tier.status === TicketTierStatus.SOLD_OUT)
+    ) {
       throw new BadRequestError(`Ticket tier '${tier.name}' is currently unavailable for purchase`);
     }
 
@@ -731,7 +826,14 @@ export async function createCheckoutSession(
       throw new BadRequestError(`Sales for '${tier.name}' have concluded`);
     }
 
-    if (qty < tier.minPerOrder) {
+    // Preserve claimability of an already-issued valid offer if minPerOrder was later raised
+    // above verifiedOffer.quantity, provided the buyer claims the full offered quantity.
+    const offerExemptFromRaisedMin =
+      isVerifiedOfferTier &&
+      verifiedOffer.quantity < tier.minPerOrder &&
+      qty === verifiedOffer.quantity;
+
+    if (qty < tier.minPerOrder && !offerExemptFromRaisedMin) {
       throw new BadRequestError(
         `Minimum purchase for '${tier.name}' is ${tier.minPerOrder} ticket(s)`
       );
@@ -824,6 +926,12 @@ export async function createCheckoutSession(
     feeBreakdown: CheckoutFeeBreakdown;
     enqueuedEmail: boolean;
     releasedWaitlistTierIds: string[];
+    pendingPaidPartialRelease: {
+      ticketTierId: string;
+      offerId: string;
+      orderId: string;
+      claimedQuantity: number;
+    } | null;
   };
 
   try {
@@ -903,6 +1011,7 @@ export async function createCheckoutSession(
                 feeBreakdown: calculateCheckoutFeeBreakdown(0, totalQty),
                 enqueuedEmail: false,
                 releasedWaitlistTierIds: [] as string[],
+                pendingPaidPartialRelease: null,
               };
             }
           }
@@ -944,9 +1053,23 @@ export async function createCheckoutSession(
             status: TicketTierStatus;
             isHidden: boolean;
             salesDisabled: boolean;
+            salesStartAt: Date | null;
+            salesEndAt: Date | null;
           }>
         >`
-          SELECT id, "totalCapacity", "soldQuantity", "reservedQuantity", "priceInCents", currency, name, status, "isHidden", "salesDisabled"
+          SELECT
+            id,
+            "totalCapacity",
+            "soldQuantity",
+            "reservedQuantity",
+            "priceInCents",
+            currency,
+            name,
+            status,
+            "isHidden",
+            "salesDisabled",
+            "salesStartAt",
+            "salesEndAt"
           FROM "TicketTier"
           WHERE id = ANY(${tierIds})
           ORDER BY id ASC
@@ -985,11 +1108,22 @@ export async function createCheckoutSession(
             throw new BadRequestError(`Sales for '${locked.name}' are currently disabled`);
           }
 
-          if (locked.status !== TicketTierStatus.ACTIVE) {
+          const isOfferItem = Boolean(verifiedOffer && verifiedOffer.ticketTierId === item.ticketTierId);
+          if (
+            locked.status !== TicketTierStatus.ACTIVE &&
+            !(isOfferItem && locked.status === TicketTierStatus.SOLD_OUT)
+          ) {
             throw new BadRequestError(`Ticket tier '${locked.name}' is currently unavailable for purchase`);
           }
 
-          const isOfferItem = verifiedOffer && verifiedOffer.ticketTierId === item.ticketTierId;
+          if (locked.salesStartAt && locked.salesStartAt > txNow) {
+            throw new BadRequestError(`Sales for '${locked.name}' have not started yet`);
+          }
+
+          if (locked.salesEndAt && locked.salesEndAt < txNow) {
+            throw new BadRequestError(`Sales for '${locked.name}' have concluded`);
+          }
+
           const effectiveAvailable = isOfferItem
             ? locked.totalCapacity - locked.soldQuantity - locked.reservedQuantity + verifiedOffer.quantity
             : locked.totalCapacity - locked.soldQuantity - locked.reservedQuantity;
@@ -1083,11 +1217,23 @@ export async function createCheckoutSession(
                 });
               }
 
+              const nextReserved = Math.max(0, locked.reservedQuantity - releaseReservedQty);
+              const nextSold = locked.soldQuantity + item.quantity;
+              const restoreActive =
+                item.quantity < verifiedOffer.quantity &&
+                locked.status === TicketTierStatus.SOLD_OUT &&
+                !isTicketTierHidden(locked) &&
+                !isTicketTierSalesDisabled(locked) &&
+                !(locked.salesStartAt && locked.salesStartAt > txNow) &&
+                !(locked.salesEndAt && locked.salesEndAt < txNow) &&
+                locked.totalCapacity - nextSold - nextReserved > 0;
+
               await tx.ticketTier.update({
                 where: { id: item.ticketTierId },
                 data: {
-                  reservedQuantity: Math.max(0, locked.reservedQuantity - releaseReservedQty),
+                  reservedQuantity: nextReserved,
                   soldQuantity: { increment: item.quantity },
+                  ...(restoreActive ? { status: TicketTierStatus.ACTIVE } : {}),
                 },
               });
 
@@ -1164,6 +1310,7 @@ export async function createCheckoutSession(
             feeBreakdown,
             enqueuedEmail: fulfillment.enqueuedEmail,
             releasedWaitlistTierIds,
+            pendingPaidPartialRelease: null,
           };
         }
 
@@ -1179,23 +1326,21 @@ export async function createCheckoutSession(
           );
         }
 
+        let pendingPaidPartialItem: { ticketTierId: string; claimedQuantity: number } | null = null;
         for (const item of [...orderItemsData].sort((a, b) =>
           a.ticketTierId.localeCompare(b.ticketTierId)
         )) {
-          const isOfferItem = verifiedOffer && verifiedOffer.ticketTierId === item.ticketTierId;
-          // Waitlist tickets were already held in reservedQuantity.
-          // If the buyer took fewer than offered, release the difference back.
+          const isOfferItem = Boolean(verifiedOffer && verifiedOffer.ticketTierId === item.ticketTierId);
+          // Waitlist tickets are already held in reservedQuantity.
+          // Preserve the full original offer reservation while Stripe PaymentIntent creation
+          // and DB attachment are in progress; release any unused difference strictly after
+          // PaymentIntent attachment succeeds so Stripe failure rollbacks can never over-reserve.
           if (isOfferItem) {
             if (item.quantity < verifiedOffer.quantity) {
-              const diff = verifiedOffer.quantity - item.quantity;
-              await tx.ticketTier.update({
-                where: { id: item.ticketTierId },
-                data: {
-                  reservedQuantity: {
-                    decrement: diff,
-                  },
-                },
-              });
+              pendingPaidPartialItem = {
+                ticketTierId: item.ticketTierId,
+                claimedQuantity: item.quantity,
+              };
             }
           } else {
             await tx.ticketTier.update({
@@ -1259,6 +1404,15 @@ export async function createCheckoutSession(
           feeBreakdown,
           enqueuedEmail: false,
           releasedWaitlistTierIds: [] as string[],
+          pendingPaidPartialRelease:
+            pendingPaidPartialItem && verifiedOffer
+              ? {
+                  ticketTierId: pendingPaidPartialItem.ticketTierId,
+                  offerId: verifiedOffer.id,
+                  orderId: order.id,
+                  claimedQuantity: pendingPaidPartialItem.claimedQuantity,
+                }
+              : null,
         };
       },
       {
@@ -1307,8 +1461,11 @@ export async function createCheckoutSession(
     if (reservationResult.enqueuedEmail) {
       triggerEmailOutboxDispatch();
     }
-    for (const tierId of reservationResult.releasedWaitlistTierIds.sort()) {
-      processWaitlistForTier(tierId).catch((err) => {
+    const uniqueFreeWaitlistTiers = Array.from(
+      new Set(reservationResult.releasedWaitlistTierIds)
+    ).sort();
+    for (const tierId of uniqueFreeWaitlistTiers) {
+      await processWaitlistForTier(tierId).catch((err) => {
         console.error(`Error advancing waitlist after free waitlist partial claim for tier ${tierId}:`, summarizeSafeErrorForLog(err));
       });
     }
@@ -1317,6 +1474,8 @@ export async function createCheckoutSession(
 
   const createdOrder = reservationResult.order;
   const createdFeeBreakdown = reservationResult.feeBreakdown;
+  let createdPaymentIntentId: string | null = null;
+  let createdPaymentIntentClientSecret: string | null = null;
 
   try {
     const paymentIntent = await stripe.paymentIntents.create(
@@ -1341,6 +1500,9 @@ export async function createCheckoutSession(
         idempotencyKey: `stripe_pi_${finalIdempotencyKey}`,
       }
     );
+
+    createdPaymentIntentId = paymentIntent.id;
+    createdPaymentIntentClientSecret = paymentIntent.client_secret;
 
     if (!paymentIntent.client_secret) {
       throw new Error('Stripe PaymentIntent client secret missing in provider response');
@@ -1389,22 +1551,19 @@ export async function createCheckoutSession(
         'PAYMENT_REFERENCE_CONFLICT'
       );
     }
-
-    return {
-      orderNumber: createdOrder.orderNumber,
-      orderAccessToken,
-      status: createdOrder.status,
-      paymentProvider: createdOrder.paymentProvider,
-      isFreeOrder: false,
-      clientSecret: paymentIntent.client_secret,
-      publishableKey: env.STRIPE_PUBLISHABLE_KEY,
-      totalInCents: createdOrder.totalInCents,
-      currency: createdOrder.currency,
-      expiresAt: expiresAt.toISOString(),
-      breakdown: createdFeeBreakdown || undefined,
-    };
   } catch (stripeError) {
-    console.error('Stripe PaymentIntent creation failed; initiating reservation rollback:', summarizeSafeErrorForLog(stripeError, [orderAccessToken]));
+    console.error('Stripe PaymentIntent creation/attachment failed; initiating reservation rollback:', summarizeSafeErrorForLog(stripeError, [orderAccessToken]));
+
+    // If Stripe already created a PaymentIntent but DB attachment failed, best-effort cancel
+    // the unattached PaymentIntent so it cannot be orphaned or confirmed without a DB order.
+    if (createdPaymentIntentId && typeof stripe?.paymentIntents?.cancel === 'function') {
+      await stripe.paymentIntents.cancel(createdPaymentIntentId).catch((cancelErr) => {
+        console.error(
+          `[Checkout][OrphanedPaymentIntentCancelFailed] paymentIntentId=${createdPaymentIntentId} orderId=${createdOrder.id}:`,
+          summarizeSafeErrorForLog(cancelErr)
+        );
+      });
+    }
 
     // Roll back reservations on payment setup failure using canonical lock order:
     // Order (FOR UPDATE) -> TicketReservation (ACTIVE FOR UPDATE) -> TicketWaitlistOffer (FOR UPDATE) -> TicketTier (sorted id ASC FOR UPDATE)
@@ -1461,7 +1620,8 @@ export async function createCheckoutSession(
         }
       }
 
-      // Compute signed delta to apply to TicketTier.reservedQuantity per tier (negative = release, positive = restore waitlist hold difference)
+      // Because paid partial claims preserve the full offer hold until PaymentIntent attachment
+      // succeeds, unlinking the offer requires delta = 0 (no re-addition that could over-reserve).
       const tierDeltaMap = new Map<string, number>();
       const releasedTierSet = new Set<string>();
 
@@ -1469,12 +1629,7 @@ export async function createCheckoutSession(
         if (!verifiedOffer || verifiedOffer.ticketTierId !== res.ticketTierId) {
           tierDeltaMap.set(res.ticketTierId, (tierDeltaMap.get(res.ticketTierId) || 0) - res.quantity);
           releasedTierSet.add(res.ticketTierId);
-        } else if (restoredOfferToUnlinked) {
-          if (res.quantity < verifiedOffer.quantity) {
-            const diff = verifiedOffer.quantity - res.quantity;
-            tierDeltaMap.set(res.ticketTierId, (tierDeltaMap.get(res.ticketTierId) || 0) + diff);
-          }
-        } else {
+        } else if (!restoredOfferToUnlinked) {
           tierDeltaMap.set(res.ticketTierId, (tierDeltaMap.get(res.ticketTierId) || 0) - res.quantity);
           releasedTierSet.add(res.ticketTierId);
         }
@@ -1483,15 +1638,35 @@ export async function createCheckoutSession(
       const sortedTierIds = Array.from(tierDeltaMap.keys()).sort();
       if (sortedTierIds.length > 0) {
         const lockedTiers = await tx.$queryRaw<
-          Array<{ id: string; reservedQuantity: number }>
+          Array<{
+            id: string;
+            totalCapacity: number;
+            soldQuantity: number;
+            reservedQuantity: number;
+            status: TicketTierStatus;
+            isHidden: boolean;
+            salesDisabled: boolean;
+            salesStartAt: Date | null;
+            salesEndAt: Date | null;
+          }>
         >`
-          SELECT id, "reservedQuantity"
+          SELECT
+            id,
+            "totalCapacity",
+            "soldQuantity",
+            "reservedQuantity",
+            status,
+            "isHidden",
+            "salesDisabled",
+            "salesStartAt",
+            "salesEndAt"
           FROM "TicketTier"
           WHERE id = ANY(${sortedTierIds})
           ORDER BY id ASC
           FOR UPDATE
         `;
         const lockedTierMap = new Map(lockedTiers.map((t) => [t.id, t]));
+        const rollbackNow = new Date();
 
         for (const tierId of sortedTierIds) {
           const delta = tierDeltaMap.get(tierId) || 0;
@@ -1508,10 +1683,26 @@ export async function createCheckoutSession(
             });
           }
 
-          const nextReserved = Math.max(0, lockedTier.reservedQuantity + delta);
+          const maxSafeReserved = Math.max(0, lockedTier.totalCapacity - lockedTier.soldQuantity);
+          const nextReserved = Math.min(
+            maxSafeReserved,
+            Math.max(0, lockedTier.reservedQuantity + delta)
+          );
+          const restoreActive =
+            delta < 0 &&
+            lockedTier.status === TicketTierStatus.SOLD_OUT &&
+            !isTicketTierHidden(lockedTier) &&
+            !isTicketTierSalesDisabled(lockedTier) &&
+            !(lockedTier.salesStartAt && lockedTier.salesStartAt > rollbackNow) &&
+            !(lockedTier.salesEndAt && lockedTier.salesEndAt < rollbackNow) &&
+            lockedTier.totalCapacity - lockedTier.soldQuantity - nextReserved > 0;
+
           await tx.ticketTier.update({
             where: { id: tierId },
-            data: { reservedQuantity: nextReserved },
+            data: {
+              reservedQuantity: nextReserved,
+              ...(restoreActive ? { status: TicketTierStatus.ACTIVE } : {}),
+            },
           });
         }
       }
@@ -1552,4 +1743,150 @@ export async function createCheckoutSession(
 
     throw new BadRequestError('Payment provider session creation failed. Your reservation was safely released.');
   }
+
+  // Strictly AFTER Stripe PaymentIntent creation AND DB attachment succeeded:
+  // idempotently release the unused portion of a paid partial waitlist offer, restore
+  // SOLD_OUT -> ACTIVE when genuine capacity remains, and advance the FIFO waitlist post-commit.
+  // Never roll back the attached PaymentIntent if this post-attachment release encounters an error.
+  if (reservationResult.pendingPaidPartialRelease && createdPaymentIntentId) {
+    const partial = reservationResult.pendingPaidPartialRelease;
+    try {
+      const partialReleaseResult = await prisma.$transaction(
+        async (tx) => {
+          // Canonical lock order: Order -> TicketWaitlistOffer -> TicketTier
+          const lockedOrders = await tx.$queryRaw<
+            Array<{ id: string; status: OrderStatus; paymentReference: string | null }>
+          >`
+            SELECT id, status, "paymentReference"
+            FROM "Order"
+            WHERE id = ${partial.orderId}
+            FOR UPDATE
+          `;
+          const lockedOrder = lockedOrders[0];
+          if (
+            !lockedOrder ||
+            lockedOrder.status !== OrderStatus.PENDING ||
+            lockedOrder.paymentReference !== createdPaymentIntentId
+          ) {
+            return { released: false };
+          }
+
+          const lockedOffers = await tx.$queryRaw<
+            Array<{
+              id: string;
+              status: WaitlistOfferStatus;
+              orderId: string | null;
+              quantity: number;
+            }>
+          >`
+            SELECT id, status, "orderId", quantity
+            FROM "TicketWaitlistOffer"
+            WHERE id = ${partial.offerId}
+            FOR UPDATE
+          `;
+          const lockedOffer = lockedOffers[0];
+          if (
+            !lockedOffer ||
+            lockedOffer.status !== WaitlistOfferStatus.PENDING ||
+            lockedOffer.orderId !== partial.orderId ||
+            lockedOffer.quantity <= partial.claimedQuantity
+          ) {
+            return { released: false };
+          }
+
+          const diff = lockedOffer.quantity - partial.claimedQuantity;
+          const lockedTiers = await tx.$queryRaw<
+            Array<{
+              id: string;
+              totalCapacity: number;
+              soldQuantity: number;
+              reservedQuantity: number;
+              status: TicketTierStatus;
+              isHidden: boolean;
+              salesDisabled: boolean;
+              salesStartAt: Date | null;
+              salesEndAt: Date | null;
+            }>
+          >`
+            SELECT
+              id,
+              "totalCapacity",
+              "soldQuantity",
+              "reservedQuantity",
+              status,
+              "isHidden",
+              "salesDisabled",
+              "salesStartAt",
+              "salesEndAt"
+            FROM "TicketTier"
+            WHERE id = ${partial.ticketTierId}
+            FOR UPDATE
+          `;
+          const lockedTier = lockedTiers[0];
+          if (!lockedTier) {
+            return { released: false };
+          }
+
+          const releaseNow = new Date();
+          const nextReserved = Math.max(0, lockedTier.reservedQuantity - diff);
+          const restoreActive =
+            lockedTier.status === TicketTierStatus.SOLD_OUT &&
+            !isTicketTierHidden(lockedTier) &&
+            !isTicketTierSalesDisabled(lockedTier) &&
+            !(lockedTier.salesStartAt && lockedTier.salesStartAt > releaseNow) &&
+            !(lockedTier.salesEndAt && lockedTier.salesEndAt < releaseNow) &&
+            lockedTier.totalCapacity - lockedTier.soldQuantity - nextReserved > 0;
+
+          await tx.ticketTier.update({
+            where: { id: partial.ticketTierId },
+            data: {
+              reservedQuantity: nextReserved,
+              ...(restoreActive ? { status: TicketTierStatus.ACTIVE } : {}),
+            },
+          });
+
+          // Shrink offer.quantity to claimedQuantity inside the same lock so retries
+          // can never double-release the unused difference.
+          await tx.ticketWaitlistOffer.update({
+            where: { id: partial.offerId },
+            data: { quantity: partial.claimedQuantity },
+          });
+
+          return { released: true };
+        },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+          timeout: 10000,
+        }
+      );
+
+      if (partialReleaseResult.released) {
+        await processWaitlistForTier(partial.ticketTierId).catch((err) => {
+          console.error(
+            `Error advancing waitlist after paid waitlist partial claim for tier ${partial.ticketTierId}:`,
+            summarizeSafeErrorForLog(err)
+          );
+        });
+      }
+    } catch (partialReleaseErr) {
+      console.error(
+        `[Checkout][PartialWaitlistReleaseDeferred] orderId=${partial.orderId} offerId=${partial.offerId}:`,
+        summarizeSafeErrorForLog(partialReleaseErr)
+      );
+    }
+  }
+
+  return {
+    orderNumber: createdOrder.orderNumber,
+    orderAccessToken,
+    status: createdOrder.status,
+    paymentProvider: createdOrder.paymentProvider,
+    isFreeOrder: false,
+    clientSecret: createdPaymentIntentClientSecret,
+    publishableKey: env.STRIPE_PUBLISHABLE_KEY,
+    totalInCents: createdOrder.totalInCents,
+    currency: createdOrder.currency,
+    expiresAt: expiresAt.toISOString(),
+    breakdown: createdFeeBreakdown || undefined,
+  };
 }

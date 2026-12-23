@@ -87,7 +87,11 @@ import {
   resolveTicketTierPersistenceState,
 } from '../../utils/ticketTierState.js';
 import { computeEffectiveSoldOut } from '../../utils/eventSoldOut.js';
-import { cancelWaitlistForEventIds, processWaitlistForTier } from '../waitlist/waitlist.service.js';
+import {
+  cancelWaitlistForEventIds,
+  clearWaitlistDeliveryKeysBestEffort,
+  processWaitlistForTier,
+} from '../waitlist/waitlist.service.js';
 import { verifyAndNormalizeLocation } from '../places/places.service.js';
 import {
   resolveEventAuthorization,
@@ -1987,6 +1991,7 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
     }
 
     let cancelEmailsEnqueued = false;
+    const cancelledWaitlistDeliveryKeys: string[] = [];
 
     const updatedEvent = await withCloudinaryAssetAttachLocks(attachedAssetIds, () =>
       runWithSlugConflictRetry(() =>
@@ -2573,6 +2578,9 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
           ipAddress: req.ip,
         });
         cancelEmailsEnqueued = cancelResult.enqueuedEmailCount > 0;
+        if (cancelResult.cancelledWaitlistDeliveryKeys?.length) {
+          cancelledWaitlistDeliveryKeys.push(...cancelResult.cancelledWaitlistDeliveryKeys);
+        }
       }
 
       return tx.event.findUnique({
@@ -2620,6 +2628,10 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
       );
     }
 
+    if (cancelledWaitlistDeliveryKeys.length > 0) {
+      await clearWaitlistDeliveryKeysBestEffort(cancelledWaitlistDeliveryKeys);
+    }
+
     if (cancelEmailsEnqueued) {
       triggerEmailOutboxDispatch();
     }
@@ -2629,8 +2641,15 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
       input.ticketTiers &&
       updatedEvent?.ticketTiers
     ) {
+      const waitlistNow = new Date();
       for (const tier of updatedEvent.ticketTiers) {
-        if (tier.waitlistEnabled && !isTicketTierHidden(tier) && !isTicketTierSalesDisabled(tier)) {
+        if (
+          tier.waitlistEnabled &&
+          !isTicketTierHidden(tier) &&
+          !isTicketTierSalesDisabled(tier) &&
+          !(tier.salesStartAt && tier.salesStartAt > waitlistNow) &&
+          !(tier.salesEndAt && tier.salesEndAt < waitlistNow)
+        ) {
           processWaitlistForTier(tier.id).catch((err) =>
             console.error(`Failed to process waitlist after updating tier ${tier.id}:`, err)
           );
@@ -3560,13 +3579,16 @@ export async function setEventManualSoldOut(
     // When reopening sales after a manual sold-out override, resume waitlist evaluation
     // for any eligible tiers that still have available inventory.
     if (previouslyManualSoldOut && !isManuallySoldOut && updatedEvent.status === EventStatus.PUBLISHED) {
+      const reopenNow = new Date();
       for (const tier of updatedEvent.ticketTiers) {
         const available = tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity;
         if (
           available > 0 &&
           tier.waitlistEnabled &&
           !isTicketTierHidden(tier) &&
-          !isTicketTierSalesDisabled(tier)
+          !isTicketTierSalesDisabled(tier) &&
+          !(tier.salesStartAt && tier.salesStartAt > reopenNow) &&
+          !(tier.salesEndAt && tier.salesEndAt < reopenNow)
         ) {
           await processWaitlistForTier(tier.id).catch((err) => {
             console.error(`Error advancing waitlist after reopening event ${id} for tier ${tier.id}:`, err);

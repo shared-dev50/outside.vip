@@ -1,8 +1,9 @@
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import { app } from '../app.js';
 import { prisma } from '../db/prisma.js';
 import * as financeService from '../modules/finance/finance.service.js';
+import { resetWaitlistRateLimits } from '../modules/waitlist/waitlist.controller.js';
 import {
   joinWaitlist,
   processWaitlistForTier,
@@ -42,6 +43,7 @@ describe('Automatic Ticket Waitlist System', () => {
   beforeAll(async () => {
     vi.spyOn(financeService, 'assertStripeReadyForPaidPublishing').mockResolvedValue({} as any);
     resetSentWaitlistEmails();
+    await resetWaitlistRateLimits();
 
         const orgLogin = await request(app).post('/api/auth/login').send({
       email: 'sol@outside.vip',
@@ -206,6 +208,10 @@ describe('Automatic Ticket Waitlist System', () => {
         // ignore
       }
     }
+  });
+
+  beforeEach(async () => {
+    await resetWaitlistRateLimits();
   });
 
     // Registration Validation & Duplicate Prevention
@@ -792,7 +798,7 @@ describe('Automatic Ticket Waitlist System', () => {
           currency: 'USD',
           totalCapacity: 2,
           reservedQuantity: 0,
-          soldQuantity: 0,
+          soldQuantity: 2,
           minPerOrder: 1,
           maxPerOrder: 2,
           status: 'ACTIVE',
@@ -803,8 +809,8 @@ describe('Automatic Ticket Waitlist System', () => {
     });
 
     it('protects in-progress checkout: does not expire an offer when an active checkout order is pending even if offer window elapsed', async () => {
-      // Join waitlist
-      await request(app)
+      // Join waitlist while tier is sold out
+      const joinRes = await request(app)
         .post(`/api/events/${testEventSlug}/waitlist`)
         .send({
           ticketTierId: testTierId,
@@ -812,6 +818,13 @@ describe('Automatic Ticket Waitlist System', () => {
           customerEmail: 'activebuyer@outside.vip',
           quantity: 2,
         });
+      expect(joinRes.status).toBe(201);
+
+      // Release 2 tickets so waitlist offer can be generated
+      await prisma.ticketTier.update({
+        where: { id: testTierId },
+        data: { totalCapacity: 4 },
+      });
 
       // Generate offer
       await processWaitlistForTier(testTierId);
@@ -878,7 +891,7 @@ describe('Automatic Ticket Waitlist System', () => {
     }, 15000);
 
     it('releases reservation holds and marks offers expired when checkout order expires, without double-decrementing', async () => {
-      // Create another tier with capacity 1
+      // Create another sold-out tier with capacity 1
       const tier = await prisma.ticketTier.create({
         data: {
           eventId: testEventId,
@@ -887,7 +900,7 @@ describe('Automatic Ticket Waitlist System', () => {
           currency: 'USD',
           totalCapacity: 1,
           reservedQuantity: 0,
-          soldQuantity: 0,
+          soldQuantity: 1,
           minPerOrder: 1,
           maxPerOrder: 1,
           status: 'ACTIVE',
@@ -895,8 +908,8 @@ describe('Automatic Ticket Waitlist System', () => {
         },
       });
 
-      // Join waitlist
-      await request(app)
+      // Join waitlist while sold out
+      const joinRes = await request(app)
         .post(`/api/events/${testEventSlug}/waitlist`)
         .send({
           ticketTierId: tier.id,
@@ -904,6 +917,13 @@ describe('Automatic Ticket Waitlist System', () => {
           customerEmail: 'abandon@outside.vip',
           quantity: 1,
         });
+      expect(joinRes.status).toBe(201);
+
+      // Free 1 ticket so offer is created
+      await prisma.ticketTier.update({
+        where: { id: tier.id },
+        data: { totalCapacity: 2 },
+      });
 
       await processWaitlistForTier(tier.id);
       const email = sentWaitlistEmails.find((e) => e.to === 'abandon@outside.vip')!;

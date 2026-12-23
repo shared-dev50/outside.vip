@@ -25,17 +25,18 @@ export const JoinWaitlistDialog: React.FC<JoinWaitlistDialogProps> = ({
   initialPhone = '',
   formatPrice,
 }) => {
+  const minAllowed = Math.max(1, tier.minPerOrder || 1);
+  const maxAllowed = Math.max(minAllowed, tier.maxPerOrder || 6);
+
   const [name, setName] = useState(initialName);
   const [email, setEmail] = useState(initialEmail);
   const [phone, setPhone] = useState(initialPhone);
-  const [quantity, setQuantity] = useState(1);
+  const [quantity, setQuantity] = useState(minAllowed);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<JoinWaitlistResult | null>(null);
 
   if (!isOpen) return null;
-
-  const maxAllowed = Math.max(1, tier.maxPerOrder || 6);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,7 +113,9 @@ export const JoinWaitlistDialog: React.FC<JoinWaitlistDialogProps> = ({
               </div>
               <div className="space-y-1.5">
                 <h4 className="font-display font-bold text-lg text-stone-900">
-                  You're on the waitlist!
+                  {result.entry.status === 'OFFERED'
+                    ? 'Ticket Offer Ready!'
+                    : "You're on the waitlist!"}
                 </h4>
                 <p className="text-xs text-stone-600 leading-relaxed font-sans max-w-xs mx-auto">
                   {result.message}
@@ -120,12 +123,21 @@ export const JoinWaitlistDialog: React.FC<JoinWaitlistDialogProps> = ({
               </div>
 
               <div className="p-4 rounded-xl bg-[#FAF8F5] border border-stone-200 space-y-2 text-left font-mono text-xs">
-                <div className="flex items-center justify-between text-stone-600">
-                  <span>Queue Position:</span>
-                  <span className="font-bold text-stone-900 text-sm">
-                    #{result.entry.position}
-                  </span>
-                </div>
+                {result.entry.status === 'OFFERED' ? (
+                  <div className="flex items-center justify-between text-stone-600">
+                    <span>Status:</span>
+                    <span className="font-bold text-emerald-700 text-sm">
+                      Offer Sent
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between text-stone-600">
+                    <span>Queue Position:</span>
+                    <span className="font-bold text-stone-900 text-sm">
+                      #{result.entry.position}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between text-stone-600">
                   <span>Ticket Tier:</span>
                   <span className="font-bold text-stone-900">{tier.name}</span>
@@ -220,13 +232,13 @@ export const JoinWaitlistDialog: React.FC<JoinWaitlistDialogProps> = ({
                 </label>
                 <div className="flex items-center justify-between p-2.5 rounded-lg border border-stone-300 bg-stone-50">
                   <span className="text-xs text-stone-700 font-sans">
-                    Quantity (Max {maxAllowed} per order)
+                    Quantity ({minAllowed > 1 ? `Min ${minAllowed}, ` : ''}Max {maxAllowed} per order)
                   </span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={quantity <= 1}
-                      onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                      disabled={quantity <= minAllowed}
+                      onClick={() => setQuantity((q) => Math.max(minAllowed, q - 1))}
                       className="w-6 h-6 rounded bg-white border border-stone-200 text-stone-700 font-bold flex items-center justify-center hover:bg-stone-100 disabled:opacity-30 cursor-pointer"
                     >
                       -

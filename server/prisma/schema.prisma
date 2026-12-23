@@ -724,6 +724,10 @@ model OrganizerPayoutDetails {
   @@index([userId])
 }
 
+/// Note: PostgreSQL-only partial unique index
+/// `TicketWaitlistEntry_ticketTierId_customerEmail_active_key` enforces at most one active
+/// (`WAITING` or `OFFERED`) registration per `(ticketTierId, LOWER(BTRIM(customerEmail)))`
+/// while preserving re-registration after `PURCHASED`, `EXPIRED`, `DECLINED`, or `CANCELLED`.
 model TicketWaitlistEntry {
   id            String              @id @default(uuid())
   eventId       String
@@ -1163,6 +1167,7 @@ enum EmailOutboxType {
   PASSWORD_RESET
   PRE_LAUNCH_CONFIRMATION
   PRE_LAUNCH_TICKETS_LIVE
+  WAITLIST_OFFER
 }
 
 enum PreLaunchWaitlistEntryStatus {

@@ -506,7 +506,7 @@ export async function initiateTicketRefundInTx(
  * canonical TicketTier lock order (`id ASC`).
  * Returns tier IDs eligible for post-commit waitlist advancement.
  */
-async function restoreTierInventoryForTicketsInTx(
+export async function restoreTierInventoryForTicketsInTx(
   tx: Prisma.TransactionClient,
   params: {
     eventId: string;
@@ -540,6 +540,7 @@ async function restoreTierInventoryForTicketsInTx(
       status: TicketTierStatus;
       isHidden: boolean;
       salesDisabled: boolean;
+      salesStartAt: Date | null;
       salesEndAt: Date | null;
       waitlistEnabled: boolean;
       totalCapacity: number;
@@ -552,6 +553,7 @@ async function restoreTierInventoryForTicketsInTx(
       status,
       "isHidden",
       "salesDisabled",
+      "salesStartAt",
       "salesEndAt",
       "waitlistEnabled",
       "totalCapacity",
@@ -573,6 +575,7 @@ async function restoreTierInventoryForTicketsInTx(
 
     const tierHidden = isTicketTierHidden(tier);
     const tierSalesDisabled = isTicketTierSalesDisabled(tier);
+    const tierSalesPending = Boolean(tier.salesStartAt && tier.salesStartAt > now);
     const tierSalesEnded = Boolean(tier.salesEndAt && tier.salesEndAt < now);
 
     // Do not restore capacity automatically when tier sales are disabled/closed,
@@ -587,7 +590,8 @@ async function restoreTierInventoryForTicketsInTx(
     const actualDecrement = Math.min(requestedRestore, Math.max(0, tier.soldQuantity));
     const newSold = Math.max(0, tier.soldQuantity - actualDecrement);
     const availableAfter = tier.totalCapacity - newSold - tier.reservedQuantity;
-    const tierOpenForPublicWaitlist = !tierHidden && !tierSalesDisabled && !tierSalesEnded;
+    const tierOpenForPublicWaitlist =
+      !tierHidden && !tierSalesDisabled && !tierSalesPending && !tierSalesEnded;
 
     await tx.ticketTier.update({
       where: { id: tier.id },

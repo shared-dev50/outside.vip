@@ -77,15 +77,23 @@ export const EventDetailPage: React.FC = () => {
   const [offerTokenParam] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
       const sp = new URLSearchParams(window.location.search);
-      return sp.get('offerToken') || sp.get('waitlistToken');
+      return sp.get('offerToken') || sp.get('waitlistToken') || sp.get('declineOffer');
     }
     return null;
+  });
+  const [showDeclineConfirmation, setShowDeclineConfirmation] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      return Boolean(sp.get('declineOffer') || sp.get('action') === 'decline');
+    }
+    return false;
   });
   const [offerInfo, setOfferInfo] = useState<WaitlistOfferInfo | null>(null);
   const [offerError, setOfferError] = useState<string | null>(null);
   const [offerSecondsRemaining, setOfferSecondsRemaining] = useState<number | null>(null);
   const [isDecliningOffer, setIsDecliningOffer] = useState(false);
   const [offerDeclinedMessage, setOfferDeclinedMessage] = useState<string | null>(null);
+  const hasActiveWaitlistOffer = Boolean(offerInfo && (offerSecondsRemaining ?? 0) > 0);
 
   // Fetch event details by slug (passing eventAccessToken header if authenticated)
   const { data, isLoading, error, refetch } = useQuery({
@@ -234,6 +242,7 @@ export const EventDetailPage: React.FC = () => {
     try {
       const res = await api.waitlist.declineOffer(offerTokenParam);
       setOfferDeclinedMessage(res.message || 'You have declined this waitlist offer. The tickets have been released to the next person.');
+      setShowDeclineConfirmation(false);
       setOfferInfo(null);
       setSelectedQuantities({});
       refetch();
@@ -344,7 +353,7 @@ export const EventDetailPage: React.FC = () => {
     e.preventDefault();
     setCheckoutError(null);
 
-    if (event?.isSoldOut) {
+    if (event?.isSoldOut && !hasActiveWaitlistOffer) {
       setCheckoutError('Tickets for this event are currently sold out.');
       return;
     }
@@ -1117,8 +1126,11 @@ export const EventDetailPage: React.FC = () => {
               </div>
             )}
 
-            {!isPreLaunch && offerInfo && !event.isSoldOut && (offerSecondsRemaining ?? 0) > 0 && (
-              <div className="p-4 rounded-xl bg-amber-500/10 border-2 border-amber-500 text-stone-900 space-y-3 shadow-xs">
+            {!isPreLaunch && hasActiveWaitlistOffer && offerInfo && (
+              <div
+                data-testid="waitlist-offer-banner"
+                className="p-4 rounded-xl bg-amber-500/10 border-2 border-amber-500 text-stone-900 space-y-3 shadow-xs"
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
                     <Sparkles className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
@@ -1136,29 +1148,68 @@ export const EventDetailPage: React.FC = () => {
                     <span>{formatCountdown(offerSecondsRemaining ?? 0)}</span>
                   </div>
                 </div>
-                <div className="flex items-center justify-between text-xs text-amber-950 pt-2 border-t border-amber-200">
-                  <span>
-                    Total: <strong>{formatPrice(offerInfo.totalInCents, offerInfo.currency)}</strong>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleDeclineOffer}
-                      disabled={isDecliningOffer}
-                      className="px-3 py-1.5 rounded-lg border border-amber-300 text-amber-900 hover:bg-amber-100 text-xs font-medium transition-colors cursor-pointer"
-                    >
-                      {isDecliningOffer ? 'Declining...' : 'Decline Offer'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleProceedToCheckout}
-                      disabled={isReserving}
-                      className="px-4 py-1.5 rounded-lg bg-stone-900 hover:bg-black text-white text-xs font-bold transition-colors cursor-pointer"
-                    >
-                      {isReserving ? 'Reserving...' : 'Claim & Checkout'}
-                    </button>
+                {showDeclineConfirmation ? (
+                  <div
+                    data-testid="waitlist-offer-decline-confirm"
+                    className="p-3 rounded-lg bg-white/90 border border-amber-300 space-y-2.5 text-xs text-stone-800"
+                  >
+                    <p className="font-semibold text-amber-950">
+                      Decline this waitlist offer?
+                    </p>
+                    <p className="text-stone-600 leading-relaxed">
+                      Confirming will immediately release your {offerInfo.quantity}x{' '}
+                      <strong>{offerInfo.tierName}</strong> reservation to the next person in line.
+                    </p>
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowDeclineConfirmation(false)}
+                        disabled={isDecliningOffer}
+                        className="px-3 py-1.5 rounded-lg border border-stone-300 text-stone-700 hover:bg-stone-100 text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        Keep Offer
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="waitlist-offer-confirm-decline-btn"
+                        onClick={handleDeclineOffer}
+                        disabled={isDecliningOffer}
+                        className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {isDecliningOffer ? 'Declining...' : 'Confirm Decline'}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="flex items-center justify-between text-xs text-amber-950 pt-2 border-t border-amber-200">
+                    <span>
+                      Total:{' '}
+                      <strong data-testid="waitlist-offer-total">
+                        {formatPrice(offerInfo.totalInCents, offerInfo.currency)}
+                      </strong>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="waitlist-offer-decline-btn"
+                        onClick={() => setShowDeclineConfirmation(true)}
+                        disabled={isDecliningOffer}
+                        className="px-3 py-1.5 rounded-lg border border-amber-300 text-amber-900 hover:bg-amber-100 text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        Decline Offer
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="waitlist-offer-claim-btn"
+                        onClick={handleProceedToCheckout}
+                        disabled={isReserving}
+                        className="px-4 py-1.5 rounded-lg bg-stone-900 hover:bg-black text-white text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        {isReserving ? 'Reserving...' : 'Claim & Checkout'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1394,7 +1445,7 @@ export const EventDetailPage: React.FC = () => {
               </div>
             )}
 
-            {!isPreLaunch && !event.isSoldOut && (
+            {!isPreLaunch && (!event.isSoldOut || hasActiveWaitlistOffer) && (
               <form onSubmit={handleProceedToCheckout} className="space-y-3 pt-3 border-t border-gray-100 text-xs" noValidate>
               <div className="space-y-2">
                 <div>

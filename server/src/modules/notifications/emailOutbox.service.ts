@@ -9,16 +9,22 @@ import {
   OrderStatus,
   PreLaunchWaitlistEntryStatus,
   Prisma,
+  TicketTierStatus,
+  WaitlistOfferStatus,
 } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
 import { env, normalizeEmail } from '../../config/env.js';
 import { getRedisClient } from '../../lib/redis.js';
+import { isTicketTierHidden, isTicketTierSalesDisabled } from '../../utils/ticketTierState.js';
+import { recordCapturedWaitlistEmailForTest } from '../waitlist/waitlistEmail.service.js';
 import {
   buildOrderTicketAccessUrl,
   buildPasswordResetUrl,
   buildPreLaunchUnsubscribeUrl,
   buildPublicEventUrl,
   buildSingleTicketAccessUrl,
+  buildWaitlistOfferClaimUrl,
+  buildWaitlistOfferDeclineUrl,
   BUYER_REFUND_TEMPLATE_VERSION,
   BuyerRefundContentSnapshot,
   BuyerRefundNotificationKind,
@@ -52,6 +58,9 @@ import {
   sendPasswordResetEmail,
   sendPreLaunchConfirmationEmail,
   sendPreLaunchTicketsLiveEmail,
+  sendWaitlistOfferResendEmail,
+  WAITLIST_OFFER_TEMPLATE_VERSION,
+  WaitlistOfferContentSnapshot,
 } from '../../lib/email.service.js';
 import { signPreLaunchUnsubscribeToken } from '../preLaunchWaitlist/preLaunchWaitlist.tokens.js';
 import {
@@ -197,6 +206,175 @@ export function buildPasswordResetDedupeKey(passwordResetTokenId: string): strin
 
 export function buildPasswordResetIdempotencyKey(passwordResetTokenId: string): string {
   return `password-reset:${passwordResetTokenId}`;
+}
+
+export const WAITLIST_OFFER_DELIVERY_SECRET_PREFIX = 'wlot_delivery:';
+
+function deriveWaitlistOfferDeliveryKey(): Buffer {
+  const secret =
+    process.env.SESSION_SECRET?.trim() ||
+    env.SESSION_SECRET.trim() ||
+    env.JWT_SECRET.trim();
+  return crypto
+    .createHash('sha256')
+    .update(`outside_waitlist_offer_delivery_v1:${secret}`, 'utf8')
+    .digest();
+}
+
+export function encryptWaitlistOfferDeliveryToken(rawToken: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deriveWaitlistOfferDeliveryKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(rawToken, 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptWaitlistOfferDeliveryToken(cipherPayload: string): string | null {
+  try {
+    const parts = cipherPayload.split(':');
+    if (parts.length !== 3) return null;
+    const [ivHex, authTagHex, encryptedHex] = parts;
+    const iv = Buffer.from(ivHex, 'hex');
+    const authTag = Buffer.from(authTagHex, 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', deriveWaitlistOfferDeliveryKey(), iv);
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(encryptedHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+export function buildWaitlistOfferDedupeKey(offerId: string): string {
+  return `waitlist_offer:${offerId}`;
+}
+
+export function buildWaitlistOfferIdempotencyKey(offerId: string): string {
+  return `waitlist-offer:${offerId}`;
+}
+
+/**
+ * Enqueues a durable WAITLIST_OFFER EmailOutbox record inside the caller's PostgreSQL
+ * transaction. Intentionally excludes raw offer tokens and token-bearing URLs from the snapshot.
+ */
+export async function enqueueWaitlistOfferEmail(
+  tx: Prisma.TransactionClient,
+  params: {
+    outboxId?: string;
+    offerId: string;
+    eventId: string;
+    eventTitle: string;
+    eventSlug: string;
+    tierName: string;
+    quantity: number;
+    recipientEmail: string;
+    customerName: string;
+    expiresInMinutes: number;
+    expiresAt: Date;
+    clientOrigin?: string | null;
+    fromEmail?: string | null;
+  }
+): Promise<{ outboxId: string; dedupeKey: string; idempotencyKey: string }> {
+  const dedupeKey = buildWaitlistOfferDedupeKey(params.offerId);
+  const idempotencyKey = buildWaitlistOfferIdempotencyKey(params.offerId);
+  const resolvedFromEmail =
+    (typeof params.fromEmail === 'string'
+      ? params.fromEmail.replace(/[\r\n]+/g, ' ').trim().replace(/^["']+|["']+$/g, '').trim()
+      : '') || resolveEmailFrom();
+
+  const snapshot: WaitlistOfferContentSnapshot = {
+    templateVersion: WAITLIST_OFFER_TEMPLATE_VERSION,
+    waitlistOfferId: params.offerId,
+    eventId: params.eventId,
+    clientOrigin: normalizeClientOrigin(params.clientOrigin),
+    fromEmail: resolvedFromEmail,
+    customerName: params.customerName,
+    eventTitle: params.eventTitle,
+    eventSlug: params.eventSlug,
+    tierName: params.tierName,
+    quantity: params.quantity,
+    expiresInMinutes: params.expiresInMinutes,
+    expiresAtIso: params.expiresAt.toISOString(),
+  };
+
+  const created = await tx.emailOutbox.create({
+    data: {
+      ...(params.outboxId ? { id: params.outboxId } : {}),
+      dedupeKey,
+      type: EmailOutboxType.WAITLIST_OFFER,
+      status: EmailOutboxStatus.PENDING,
+      orderId: null,
+      eventId: params.eventId,
+      recipientEmail: normalizeEmail(params.recipientEmail),
+      idempotencyKey,
+      templateVersion: snapshot.templateVersion,
+      contentSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+      attempts: 0,
+      maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+      nextAttemptAt: new Date(),
+    },
+    select: { id: true },
+  });
+
+  return {
+    outboxId: created.id,
+    dedupeKey,
+    idempotencyKey,
+  };
+}
+
+/**
+ * Cancels pending WAITLIST_OFFER outbox items for inactive/expired/declined/cancelled offers
+ * and best-effort deletes their staged Redis delivery secrets.
+ */
+export async function cancelPendingWaitlistOfferEmails(
+  offerIds: string[],
+  reasonCode: string,
+  reasonMessage: string,
+  tx?: Prisma.TransactionClient
+): Promise<string[]> {
+  if (offerIds.length === 0) return [];
+  const dedupeKeys = Array.from(new Set(offerIds)).map(buildWaitlistOfferDedupeKey);
+  const db = tx ?? prisma;
+
+  const pendingItems = await db.emailOutbox.findMany({
+    where: {
+      type: EmailOutboxType.WAITLIST_OFFER,
+      dedupeKey: { in: dedupeKeys },
+      status: EmailOutboxStatus.PENDING,
+    },
+    select: { id: true },
+  });
+
+  if (pendingItems.length === 0) {
+    return [];
+  }
+
+  const outboxIds = pendingItems.map((p) => p.id);
+  await db.emailOutbox.updateMany({
+    where: {
+      id: { in: outboxIds },
+      status: EmailOutboxStatus.PENDING,
+    },
+    data: {
+      status: EmailOutboxStatus.CANCELLED,
+      lastErrorCode: reasonCode,
+      lastErrorMessage: reasonMessage,
+    },
+  });
+
+  const deliveryKeys = outboxIds.map((id) => `${WAITLIST_OFFER_DELIVERY_SECRET_PREFIX}${id}`);
+  if (!tx) {
+    try {
+      await getRedisClient().del(...deliveryKeys);
+    } catch {
+      // Best-effort cleanup; Redis TTL bounds lifetime cleanly
+    }
+  }
+  return deliveryKeys;
 }
 
 /**
@@ -1215,6 +1393,41 @@ function isValidPasswordResetSnapshot(
   }
 }
 
+function isValidWaitlistOfferSnapshot(
+  raw: unknown
+): raw is WaitlistOfferContentSnapshot {
+  if (!raw || typeof raw !== 'object') return false;
+  const candidate = raw as Record<string, unknown>;
+  if (
+    candidate.templateVersion !== WAITLIST_OFFER_TEMPLATE_VERSION ||
+    typeof candidate.waitlistOfferId !== 'string' ||
+    candidate.waitlistOfferId.length === 0 ||
+    typeof candidate.eventId !== 'string' ||
+    candidate.eventId.length === 0 ||
+    typeof candidate.clientOrigin !== 'string' ||
+    candidate.clientOrigin.trim().length === 0 ||
+    typeof candidate.fromEmail !== 'string' ||
+    candidate.fromEmail.trim().length === 0 ||
+    typeof candidate.customerName !== 'string' ||
+    typeof candidate.eventTitle !== 'string' ||
+    typeof candidate.eventSlug !== 'string' ||
+    candidate.eventSlug.trim().length === 0 ||
+    typeof candidate.tierName !== 'string' ||
+    typeof candidate.quantity !== 'number' ||
+    candidate.quantity < 1 ||
+    typeof candidate.expiresInMinutes !== 'number' ||
+    typeof candidate.expiresAtIso !== 'string'
+  ) {
+    return false;
+  }
+  try {
+    normalizeClientOrigin(candidate.clientOrigin);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function emitOperationalAlert(
   severity: 'CRITICAL' | 'ERROR',
   category: string,
@@ -1274,13 +1487,18 @@ export async function reapExpiredExhaustedLeases(): Promise<number> {
     RETURNING id, type, "orderId", "recipientEmail", attempts, "maxAttempts", "lastErrorCode"
   `;
 
-  const passwordResetDeliveryKeys = reaped
-    .filter((row) => row.type === EmailOutboxType.PASSWORD_RESET)
-    .map((row) => `${PASSWORD_RESET_DELIVERY_SECRET_PREFIX}${row.id}`);
+  const deliveryKeysToClean = [
+    ...reaped
+      .filter((row) => row.type === EmailOutboxType.PASSWORD_RESET)
+      .map((row) => `${PASSWORD_RESET_DELIVERY_SECRET_PREFIX}${row.id}`),
+    ...reaped
+      .filter((row) => row.type === EmailOutboxType.WAITLIST_OFFER)
+      .map((row) => `${WAITLIST_OFFER_DELIVERY_SECRET_PREFIX}${row.id}`),
+  ];
 
-  if (passwordResetDeliveryKeys.length > 0) {
+  if (deliveryKeysToClean.length > 0) {
     try {
-      await getRedisClient().del(...passwordResetDeliveryKeys);
+      await getRedisClient().del(...deliveryKeysToClean);
     } catch {
       // Best-effort cleanup; Redis TTL bounds lifetime cleanly
     }
@@ -2002,6 +2220,7 @@ export async function processClaimedEmailOutboxItem(
       );
 
       if (item.attempts >= item.maxAttempts) {
+        await clearDeliverySecretBestEffort();
         return markPermanentGuarded(
           'REDIS_DELIVERY_READ_FAILED',
           safeErr,
@@ -2090,6 +2309,330 @@ export async function processClaimedEmailOutboxItem(
       }
 
       return scheduleRetryGuarded(classification.code, classification.message);
+    }
+  }
+
+  if (item.type === EmailOutboxType.WAITLIST_OFFER) {
+    const deliveryKey = `${WAITLIST_OFFER_DELIVERY_SECRET_PREFIX}${item.id}`;
+    const clearDeliverySecretBestEffort = async () => {
+      try {
+        await getRedisClient().del(deliveryKey);
+      } catch {
+        // Best-effort cleanup; Redis TTL is bounded by offer expiry
+      }
+    };
+
+    if (!isValidWaitlistOfferSnapshot(item.contentSnapshot)) {
+      await clearDeliverySecretBestEffort();
+      return markPermanentGuarded(
+        'INVALID_CONTENT_SNAPSHOT',
+        'Stored waitlist offer email content snapshot is invalid.',
+        'CRITICAL',
+        'SNAPSHOT_CORRUPT'
+      );
+    }
+
+    const snapshot = item.contentSnapshot;
+    const now = new Date();
+
+    const offer = await prisma.ticketWaitlistOffer.findUnique({
+      where: { id: snapshot.waitlistOfferId },
+      select: {
+        id: true,
+        status: true,
+        expiresAt: true,
+        event: {
+          select: {
+            id: true,
+            status: true,
+            endAt: true,
+            isManuallySoldOut: true,
+          },
+        },
+        ticketTier: {
+          select: {
+            id: true,
+            status: true,
+            isHidden: true,
+            salesDisabled: true,
+            waitlistEnabled: true,
+            salesStartAt: true,
+            salesEndAt: true,
+          },
+        },
+      },
+    });
+
+    const isTerminalIneligible =
+      !offer ||
+      offer.status !== WaitlistOfferStatus.PENDING ||
+      offer.expiresAt.getTime() <= now.getTime() ||
+      offer.event.status !== EventStatus.PUBLISHED ||
+      offer.event.endAt.getTime() < now.getTime() ||
+      !offer.ticketTier.waitlistEnabled ||
+      (offer.ticketTier.salesEndAt !== null &&
+        offer.ticketTier.salesEndAt.getTime() < now.getTime());
+
+    if (isTerminalIneligible) {
+      await clearDeliverySecretBestEffort();
+      return markCancelledGuarded(
+        'WAITLIST_OFFER_INACTIVE',
+        'Superseded waitlist offer notification because the offer, event, or tier is no longer eligible.'
+      );
+    }
+
+    const scheduleWaitlistRetryGuarded = async (
+      code: string,
+      message: string
+    ): Promise<'retried' | 'cancelled' | 'leaseLost'> => {
+      const delayMs = computeNextRetryDelayMs(item.attempts, options?.randomFn);
+      const nextAttemptAt = new Date(Date.now() + delayMs);
+
+      // Never retry past the offer's expiry timestamp
+      if (nextAttemptAt.getTime() >= offer.expiresAt.getTime()) {
+        await clearDeliverySecretBestEffort();
+        return markCancelledGuarded(
+          'WAITLIST_OFFER_RETRY_PAST_EXPIRY',
+          'Cancelled waitlist offer retry because the next retry window exceeds offer expiry.'
+        );
+      }
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.PENDING,
+          nextAttemptAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: code,
+          lastErrorMessage: message,
+        },
+      });
+
+      if (updated.count === 0) {
+        console.warn(
+          `[EmailOutbox] Lease lost before scheduling retry for waitlist-offer outbox=${item.id} (worker=${workerId})`
+        );
+        return 'leaseLost';
+      }
+
+      return 'retried';
+    };
+
+    // Temporary/reversible holds preserve the active offer, reservation, and Redis delivery secret
+    // while deferring dispatch within the offer's remaining expiry window and attempt cap.
+    const reversibleHold = offer.event.isManuallySoldOut
+      ? {
+          code: 'WAITLIST_OFFER_DEFERRED_MANUAL_SOLD_OUT',
+          message:
+            'Deferred waitlist offer notification while event is temporarily manually marked sold out.',
+        }
+      : offer.ticketTier.salesStartAt !== null &&
+          offer.ticketTier.salesStartAt.getTime() > now.getTime()
+        ? {
+            code: 'WAITLIST_OFFER_DEFERRED_SALES_NOT_STARTED',
+            message:
+              'Deferred waitlist offer notification because tier salesStartAt is temporarily in the future.',
+          }
+        : isTicketTierHidden(offer.ticketTier)
+          ? {
+              code: 'WAITLIST_OFFER_DEFERRED_TIER_HIDDEN',
+              message:
+                'Deferred waitlist offer notification while ticket tier is temporarily hidden.',
+            }
+          : isTicketTierSalesDisabled(offer.ticketTier)
+            ? {
+                code: 'WAITLIST_OFFER_DEFERRED_SALES_DISABLED',
+                message:
+                  'Deferred waitlist offer notification while ticket tier sales are temporarily disabled.',
+              }
+            : offer.ticketTier.status !== TicketTierStatus.ACTIVE &&
+                offer.ticketTier.status !== TicketTierStatus.SOLD_OUT
+              ? {
+                  code: 'WAITLIST_OFFER_DEFERRED_TIER_UNAVAILABLE',
+                  message:
+                    'Deferred waitlist offer notification while ticket tier is temporarily unavailable.',
+                }
+              : null;
+
+    if (reversibleHold) {
+      if (item.attempts >= item.maxAttempts) {
+        await clearDeliverySecretBestEffort();
+        return markCancelledGuarded(
+          'WAITLIST_OFFER_HOLD_EXHAUSTED',
+          'Cancelled waitlist offer notification after maximum deferral attempts during a temporary hold.'
+        );
+      }
+      return scheduleWaitlistRetryGuarded(reversibleHold.code, reversibleHold.message);
+    }
+
+    let encryptedToken: string | null = null;
+    try {
+      encryptedToken = await getRedisClient().get(deliveryKey);
+    } catch (redisErr) {
+      const safeErr = sanitizeEmailLogMessage(
+        redisErr instanceof Error ? redisErr.message : String(redisErr ?? 'Redis read failure')
+      );
+
+      await prisma.ticketWaitlistOffer
+        .update({
+          where: { id: offer.id },
+          data: {
+            notificationAttempts: { increment: 1 },
+            notificationError: safeErr,
+          },
+        })
+        .catch(() => {});
+
+      if (item.attempts >= item.maxAttempts) {
+        await clearDeliverySecretBestEffort();
+        return markPermanentGuarded(
+          'REDIS_DELIVERY_READ_FAILED',
+          safeErr,
+          'ERROR',
+          'RETRIES_EXHAUSTED'
+        );
+      }
+
+      return scheduleWaitlistRetryGuarded('REDIS_DELIVERY_READ_FAILED', safeErr);
+    }
+
+    const rawToken = encryptedToken ? decryptWaitlistOfferDeliveryToken(encryptedToken) : null;
+    if (!rawToken) {
+      await clearDeliverySecretBestEffort();
+      await prisma.ticketWaitlistOffer
+        .update({
+          where: { id: offer.id },
+          data: {
+            notificationAttempts: { increment: 1 },
+            notificationError: 'Ephemeral waitlist offer delivery secret expired or is unavailable.',
+          },
+        })
+        .catch(() => {});
+      return markPermanentGuarded(
+        'WAITLIST_OFFER_DELIVERY_SECRET_UNAVAILABLE',
+        'Ephemeral waitlist offer delivery secret expired or is unavailable for dispatch.',
+        'ERROR',
+        'WAITLIST_OFFER_DELIVERY_UNAVAILABLE'
+      );
+    }
+
+    const claimUrl = buildWaitlistOfferClaimUrl(
+      snapshot.eventSlug,
+      rawToken,
+      snapshot.clientOrigin
+    );
+    const declineUrl = buildWaitlistOfferDeclineUrl(
+      snapshot.eventSlug,
+      rawToken,
+      snapshot.clientOrigin
+    );
+
+    try {
+      const result = await sendWaitlistOfferResendEmail({
+        to: item.recipientEmail,
+        snapshot,
+        claimUrl,
+        declineUrl,
+        offerToken: rawToken,
+        idempotencyKey: item.idempotencyKey,
+      });
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.SENT,
+          provider: result.provider,
+          providerMessageId: result.messageId,
+          sentAt: result.sentAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        },
+      });
+
+      if (updated.count === 0) {
+        console.warn(
+          `[EmailOutbox] Lease lost before marking SENT for waitlist-offer outbox=${item.id} (worker=${workerId})`
+        );
+        return 'leaseLost';
+      }
+
+      if (result.provider === 'test-recorder') {
+        recordCapturedWaitlistEmailForTest({
+          id: result.messageId,
+          to: item.recipientEmail,
+          customerName: snapshot.customerName,
+          eventTitle: snapshot.eventTitle,
+          tierName: snapshot.tierName,
+          quantity: snapshot.quantity,
+          claimUrl,
+          declineUrl,
+          expiresAt: new Date(snapshot.expiresAtIso),
+          sentAt: result.sentAt,
+        });
+      }
+
+      await prisma.ticketWaitlistOffer
+        .update({
+          where: { id: offer.id },
+          data: {
+            notificationSentAt: result.sentAt,
+            notificationAttempts: { increment: 1 },
+            notificationError: null,
+          },
+        })
+        .catch(() => {});
+
+      await clearDeliverySecretBestEffort();
+      return 'accepted';
+    } catch (err) {
+      const classification = classifyOutboxFailure(err, [rawToken, claimUrl, declineUrl]);
+
+      await prisma.ticketWaitlistOffer
+        .update({
+          where: { id: offer.id },
+          data: {
+            notificationAttempts: { increment: 1 },
+            notificationError: classification.message,
+          },
+        })
+        .catch(() => {});
+
+      if (
+        classification.disposition === 'CONFIG_FAILURE' ||
+        classification.disposition === 'PAYLOAD_CONFLICT' ||
+        classification.disposition === 'PERMANENT' ||
+        item.attempts >= item.maxAttempts
+      ) {
+        await clearDeliverySecretBestEffort();
+        return markPermanentGuarded(
+          classification.code,
+          classification.message,
+          classification.disposition === 'CONFIG_FAILURE' ||
+            classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'CRITICAL'
+            : 'ERROR',
+          classification.disposition === 'CONFIG_FAILURE'
+            ? 'EMAIL_CONFIG_FAILURE'
+            : classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'RESEND_IDEMPOTENCY_PAYLOAD_CONFLICT'
+            : item.attempts >= item.maxAttempts
+            ? 'RETRIES_EXHAUSTED'
+            : 'PERMANENT_DELIVERY_FAILURE'
+        );
+      }
+
+      return scheduleWaitlistRetryGuarded(classification.code, classification.message);
     }
   }
 
