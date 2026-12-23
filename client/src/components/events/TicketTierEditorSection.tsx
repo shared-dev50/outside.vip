@@ -127,11 +127,15 @@ export const TicketTierEditorSection: React.FC<TicketTierEditorSectionProps> = (
                         {tier.soldQuantity} Sold
                       </span>
                     ) : null}
-                    {tier.status === 'SOLD_OUT' && (
+                    {tier.isManuallySoldOut ? (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-rose-50 text-rose-700 border border-rose-300 font-bold">
+                        Manually Sold Out
+                      </span>
+                    ) : tier.status === 'SOLD_OUT' ? (
                       <span className="px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-stone-900 text-white font-bold">
                         Sold Out
                       </span>
-                    )}
+                    ) : null}
                     {tier.isHidden && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono uppercase bg-stone-200 text-stone-800 border border-stone-300 font-bold">
                         <EyeOff className="w-3 h-3" />

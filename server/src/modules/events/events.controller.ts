@@ -110,6 +110,9 @@ function sanitizePublicDiscoveryEvent<
       status: TicketTierStatus | string;
       isHidden: boolean;
       salesDisabled: boolean;
+      isManuallySoldOut?: boolean;
+      manuallySoldOutAt?: Date | null;
+      manuallySoldOutByUserId?: string | null;
     }>;
   },
 >(event: T, options?: { includeTierCount?: boolean }) {
@@ -159,6 +162,7 @@ function sanitizePublicDiscoveryEvent<
   const isSoldOut = isPreLaunch
     ? false
     : computeEffectiveSoldOut({
+        status: clean.status,
         isManuallySoldOut: rawManualSoldOut,
         ticketTiers: clean.ticketTiers.map((t) => ({
           ...t,
@@ -168,13 +172,22 @@ function sanitizePublicDiscoveryEvent<
       });
 
   const tiersWithDisplay = clean.ticketTiers.map((t) => {
+    const {
+      isManuallySoldOut: rawTierManualSoldOut,
+      manuallySoldOutAt: _tierManuallySoldOutAt,
+      manuallySoldOutByUserId: _tierManuallySoldOutByUserId,
+      ...publicTierBase
+    } = t;
     const salesDisabled = isTicketTierSalesDisabled(t);
     const grossPriceInCents = t.priceInCents;
     const displayPriceInCents = calculateDisplayPriceFromGross(t.priceInCents);
     const tierRemaining = Math.max(0, t.totalCapacity - t.soldQuantity - (t.reservedQuantity ?? 0));
     const tierSoldOut = isPreLaunch
       ? false
-      : Boolean(rawManualSoldOut) || t.status === TicketTierStatus.SOLD_OUT || tierRemaining <= 0;
+      : Boolean(rawManualSoldOut) ||
+        Boolean(rawTierManualSoldOut) ||
+        t.status === TicketTierStatus.SOLD_OUT ||
+        tierRemaining <= 0;
 
     if (hideCounts) {
       const {
@@ -182,7 +195,7 @@ function sanitizePublicDiscoveryEvent<
         soldQuantity: _soldQuantity,
         reservedQuantity: _reservedQuantity,
         ...tierWithoutCounts
-      } = t;
+      } = publicTierBase;
       return {
         ...tierWithoutCounts,
         isHidden: false,
@@ -194,7 +207,7 @@ function sanitizePublicDiscoveryEvent<
     }
 
     return {
-      ...t,
+      ...publicTierBase,
       isHidden: false,
       salesDisabled,
       isSoldOut: tierSoldOut,
@@ -378,6 +391,7 @@ export async function listEvents(req: Request, res: Response, next: NextFunction
               status: true,
               isHidden: true,
               salesDisabled: true,
+              isManuallySoldOut: true,
             },
           },
         },
@@ -474,6 +488,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
             isHidden: true,
             salesDisabled: true,
             waitlistEnabled: true,
+            isManuallySoldOut: true,
           },
         },
         galleryImages: {
@@ -582,18 +597,27 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
     const isManuallySoldOut = isPreLaunch ? false : Boolean(event.isManuallySoldOut);
     const shouldHideGuestCounts = Boolean(event.hideGuestCount) && !isOwner;
     const tiersWithAvailability = event.ticketTiers.map((tier) => {
+      const {
+        isManuallySoldOut: rawTierManuallySoldOut,
+        ...publicTierFields
+      } = tier;
+      const isTierManuallySoldOut = isPreLaunch ? false : Boolean(rawTierManuallySoldOut);
       const rawRemaining = Math.max(0, tier.totalCapacity - tier.soldQuantity - tier.reservedQuantity);
-      const remaining = isManuallySoldOut ? 0 : rawRemaining;
+      const remaining = isManuallySoldOut || isTierManuallySoldOut ? 0 : rawRemaining;
       const displayPriceInCents = calculateDisplayPriceFromGross(tier.priceInCents);
       const isSalesPending = Boolean(tier.salesStartAt && new Date(tier.salesStartAt) > now);
       const isSalesEnded = Boolean(tier.salesEndAt && new Date(tier.salesEndAt) < now);
       const salesDisabled = isTicketTierSalesDisabled(tier);
       const isTierSoldOut = isPreLaunch
         ? false
-        : isManuallySoldOut || tier.status === TicketTierStatus.SOLD_OUT || remaining <= 0;
+        : isManuallySoldOut ||
+          isTierManuallySoldOut ||
+          tier.status === TicketTierStatus.SOLD_OUT ||
+          remaining <= 0;
       const isAvailable =
         !isPreLaunch &&
         !isManuallySoldOut &&
+        !isTierManuallySoldOut &&
         !salesDisabled &&
         tier.status === 'ACTIVE' &&
         remaining > 0 &&
@@ -606,7 +630,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
           soldQuantity: _soldQuantity,
           reservedQuantity: _reservedQuantity,
           ...safeTier
-        } = tier;
+        } = publicTierFields;
         return {
           ...safeTier,
           isHidden: false,
@@ -621,7 +645,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
       }
 
       return {
-        ...tier,
+        ...publicTierFields,
         isHidden: false,
         salesDisabled,
         isSoldOut: isTierSoldOut,
@@ -637,6 +661,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
     const isSoldOut = isPreLaunch
       ? false
       : computeEffectiveSoldOut({
+          status: event.status,
           isManuallySoldOut,
           ticketTiers: event.ticketTiers,
         });
@@ -800,6 +825,7 @@ export async function getFeaturedEvents(_req: Request, res: Response, next: Next
             status: true,
             isHidden: true,
             salesDisabled: true,
+            isManuallySoldOut: true,
           },
         },
       },

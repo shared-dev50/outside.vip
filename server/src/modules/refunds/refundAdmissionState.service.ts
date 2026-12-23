@@ -545,6 +545,7 @@ export async function restoreTierInventoryForTicketsInTx(
       status: TicketTierStatus;
       isHidden: boolean;
       salesDisabled: boolean;
+      isManuallySoldOut: boolean;
       salesStartAt: Date | null;
       salesEndAt: Date | null;
       waitlistEnabled: boolean;
@@ -558,6 +559,7 @@ export async function restoreTierInventoryForTicketsInTx(
       status,
       "isHidden",
       "salesDisabled",
+      "isManuallySoldOut",
       "salesStartAt",
       "salesEndAt",
       "waitlistEnabled",
@@ -596,7 +598,11 @@ export async function restoreTierInventoryForTicketsInTx(
     const newSold = Math.max(0, tier.soldQuantity - actualDecrement);
     const availableAfter = tier.totalCapacity - newSold - tier.reservedQuantity;
     const tierOpenForPublicWaitlist =
-      !tierHidden && !tierSalesDisabled && !tierSalesPending && !tierSalesEnded;
+      !tier.isManuallySoldOut &&
+      !tierHidden &&
+      !tierSalesDisabled &&
+      !tierSalesPending &&
+      !tierSalesEnded;
 
     await tx.ticketTier.update({
       where: { id: tier.id },

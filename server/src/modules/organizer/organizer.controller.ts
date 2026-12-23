@@ -592,9 +592,13 @@ export async function listOrganizerEvents(req: Request, res: Response, next: Nex
             totalCapacity: true,
             soldQuantity: true,
             reservedQuantity: true,
+            salesStartAt: true,
+            salesEndAt: true,
             status: true,
             isHidden: true,
             salesDisabled: true,
+            isManuallySoldOut: true,
+            manuallySoldOutAt: true,
           },
         },
         orders: {
@@ -2645,6 +2649,7 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
       for (const tier of updatedEvent.ticketTiers) {
         if (
           tier.waitlistEnabled &&
+          !tier.isManuallySoldOut &&
           !isTicketTierHidden(tier) &&
           !isTicketTierSalesDisabled(tier) &&
           !(tier.salesStartAt && tier.salesStartAt > waitlistNow) &&
@@ -3585,6 +3590,7 @@ export async function setEventManualSoldOut(
         if (
           available > 0 &&
           tier.waitlistEnabled &&
+          !tier.isManuallySoldOut &&
           !isTicketTierHidden(tier) &&
           !isTicketTierSalesDisabled(tier) &&
           !(tier.salesStartAt && tier.salesStartAt > reopenNow) &&
@@ -3612,6 +3618,255 @@ export async function setEventManualSoldOut(
         event: {
           ...cleanEvent,
           isSoldOut,
+          isManuallySoldOut: Boolean(updatedEvent.isManuallySoldOut),
+          ticketTiers: updatedEvent.ticketTiers.map((tier) => normalizeTicketTierFlags(tier)),
+        },
+        message,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function setTicketTierManualSoldOut(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const actorUserId = req.user!.userId;
+    const { id, tierId } = req.params;
+    const { isManuallySoldOut } = manualSoldOutBodySchema.parse(req.body ?? {});
+
+    const existingEvent = await prisma.event.findUnique({
+      where: { id },
+      include: {
+        ticketTiers: {
+          where: { id: tierId },
+        },
+      },
+    });
+
+    if (!existingEvent) {
+      throw new NotFoundError('Event not found');
+    }
+
+    const isOwner = existingEvent.organizerId === actorUserId;
+    const isPlatformAdmin = req.user!.role === Role.ADMIN;
+
+    if (!isOwner && !isPlatformAdmin) {
+      await resolveEventAuthorization(id, req.user!, 'canManageTickets');
+    }
+
+    const existingTier = existingEvent.ticketTiers[0];
+    if (!existingTier) {
+      throw new NotFoundError('Ticket tier not found for this event');
+    }
+
+    if (existingEvent.status === EventStatus.CANCELLED) {
+      throw new ConflictError(
+        'Ticket availability cannot be modified for a cancelled event.',
+        'EVENT_CANCELLED'
+      );
+    }
+
+    if (existingEvent.status === EventStatus.PRE_LAUNCH) {
+      throw new ConflictError(
+        'Pre-launch events do not have active ticket sales and cannot be marked as sold out.',
+        'EVENT_IN_PRE_LAUNCH'
+      );
+    }
+
+    if (isManuallySoldOut && existingEvent.status !== EventStatus.PUBLISHED) {
+      throw new ConflictError(
+        'Only published events can have ticket tiers manually marked as sold out.',
+        'EVENT_NOT_PUBLISHED'
+      );
+    }
+
+    if (!isOwner && isPlatformAdmin) {
+      await recordAdminAuditLog({
+        actorUserId,
+        actorEmail: req.user!.email,
+        action: 'ADMIN_TIER_MANUAL_SOLD_OUT_OVERRIDE',
+        targetType: 'TicketTier',
+        targetId: existingTier.id,
+        metadata: {
+          eventId: existingEvent.id,
+          eventOrganizerId: existingEvent.organizerId,
+          tierName: existingTier.name,
+          previousIsManuallySoldOut: Boolean(existingTier.isManuallySoldOut),
+          nextIsManuallySoldOut: isManuallySoldOut,
+        },
+        ipAddress: req.ip,
+      });
+    }
+
+    const { updatedEvent, updatedTier, previouslyManualSoldOut } = await prisma.$transaction(
+      async (tx) => {
+        // Canonical Lock Step 1: Lock parent Event FOR SHARE before TicketTier FOR UPDATE.
+        const lockedEvents = await tx.$queryRaw<
+          Array<{ id: string; status: EventStatus; isManuallySoldOut: boolean }>
+        >`
+          SELECT id, status, "isManuallySoldOut"
+          FROM "Event"
+          WHERE id = ${id}
+          FOR SHARE
+        `;
+        const lockedEvent = lockedEvents[0];
+        if (!lockedEvent) {
+          throw new NotFoundError('Event not found');
+        }
+        if (lockedEvent.status === EventStatus.CANCELLED) {
+          throw new ConflictError(
+            'Ticket availability cannot be modified for a cancelled event.',
+            'EVENT_CANCELLED'
+          );
+        }
+        if (lockedEvent.status === EventStatus.PRE_LAUNCH) {
+          throw new ConflictError(
+            'Pre-launch events do not have active ticket sales and cannot be marked as sold out.',
+            'EVENT_IN_PRE_LAUNCH'
+          );
+        }
+        if (isManuallySoldOut && lockedEvent.status !== EventStatus.PUBLISHED) {
+          throw new ConflictError(
+            'Only published events can have ticket tiers manually marked as sold out.',
+            'EVENT_NOT_PUBLISHED'
+          );
+        }
+
+        // Canonical Lock Step 2: Lock target TicketTier FOR UPDATE.
+        const lockedTiers = await tx.$queryRaw<
+          Array<{
+            id: string;
+            eventId: string;
+            status: TicketTierStatus;
+            isHidden: boolean;
+            salesDisabled: boolean;
+            isManuallySoldOut: boolean;
+            totalCapacity: number;
+            soldQuantity: number;
+            reservedQuantity: number;
+            salesStartAt: Date | null;
+            salesEndAt: Date | null;
+          }>
+        >`
+          SELECT
+            id,
+            "eventId",
+            status,
+            "isHidden",
+            "salesDisabled",
+            "isManuallySoldOut",
+            "totalCapacity",
+            "soldQuantity",
+            "reservedQuantity",
+            "salesStartAt",
+            "salesEndAt"
+          FROM "TicketTier"
+          WHERE id = ${tierId} AND "eventId" = ${id}
+          FOR UPDATE
+        `;
+        const lockedTier = lockedTiers[0];
+        if (!lockedTier) {
+          throw new NotFoundError('Ticket tier not found for this event');
+        }
+
+        const txNow = new Date();
+        const availableAfter =
+          lockedTier.totalCapacity - lockedTier.soldQuantity - lockedTier.reservedQuantity;
+
+        // If reopening a tier whose status stayed SOLD_OUT while an offer/hold released
+        // under manual sold-out, restore SOLD_OUT -> ACTIVE only when genuine capacity
+        // remains and no other tier restriction blocks sales.
+        const restoreActive =
+          !isManuallySoldOut &&
+          lockedTier.status === TicketTierStatus.SOLD_OUT &&
+          !isTicketTierHidden(lockedTier) &&
+          !isTicketTierSalesDisabled(lockedTier) &&
+          !(lockedTier.salesEndAt && lockedTier.salesEndAt < txNow) &&
+          availableAfter > 0;
+
+        const savedTier = await tx.ticketTier.update({
+          where: { id: tierId },
+          data: {
+            isManuallySoldOut,
+            manuallySoldOutAt: isManuallySoldOut ? txNow : null,
+            manuallySoldOutByUserId: isManuallySoldOut ? actorUserId : null,
+            ...(restoreActive ? { status: TicketTierStatus.ACTIVE } : {}),
+          },
+        });
+
+        const refreshedEvent = await tx.event.findUniqueOrThrow({
+          where: { id },
+          include: {
+            ticketTiers: {
+              orderBy: { priceInCents: 'asc' },
+            },
+          },
+        });
+
+        return {
+          updatedEvent: refreshedEvent,
+          updatedTier: savedTier,
+          previouslyManualSoldOut: Boolean(lockedTier.isManuallySoldOut),
+        };
+      }
+    );
+
+    // When reopening a manually sold-out tier, resume waitlist processing only if the event
+    // and tier are genuinely open for sales with available inventory.
+    if (
+      previouslyManualSoldOut &&
+      !isManuallySoldOut &&
+      updatedEvent.status === EventStatus.PUBLISHED &&
+      !updatedEvent.isManuallySoldOut
+    ) {
+      const reopenNow = new Date();
+      const available =
+        updatedTier.totalCapacity - updatedTier.soldQuantity - updatedTier.reservedQuantity;
+      if (
+        available > 0 &&
+        updatedTier.waitlistEnabled &&
+        !isTicketTierHidden(updatedTier) &&
+        !isTicketTierSalesDisabled(updatedTier) &&
+        !(updatedTier.salesStartAt && updatedTier.salesStartAt > reopenNow) &&
+        !(updatedTier.salesEndAt && updatedTier.salesEndAt < reopenNow)
+      ) {
+        await processWaitlistForTier(updatedTier.id).catch((err) => {
+          console.error(
+            `Error advancing waitlist after reopening tier ${updatedTier.id} on event ${id}:`,
+            err
+          );
+        });
+      }
+    }
+
+    const isEventSoldOut = computeEffectiveSoldOut(updatedEvent);
+    const tierRemaining = Math.max(
+      0,
+      updatedTier.totalCapacity - updatedTier.soldQuantity - updatedTier.reservedQuantity
+    );
+    const tierStillExhausted =
+      !isManuallySoldOut &&
+      (updatedTier.status === TicketTierStatus.SOLD_OUT || tierRemaining <= 0);
+    const { passwordHash: _, ...cleanEvent } = updatedEvent;
+
+    const message = isManuallySoldOut
+      ? `"${updatedTier.name}" marked as Sold Out. New purchases for this tier are now blocked.`
+      : tierStillExhausted
+        ? `Manual sold-out override removed for "${updatedTier.name}", but it remains Sold Out because all ticket inventory is exhausted.`
+        : `Sales reopened for "${updatedTier.name}".`;
+
+    res.json({
+      success: true,
+      data: {
+        tier: normalizeTicketTierFlags(updatedTier),
+        event: {
+          ...cleanEvent,
+          isSoldOut: isEventSoldOut,
           isManuallySoldOut: Boolean(updatedEvent.isManuallySoldOut),
           ticketTiers: updatedEvent.ticketTiers.map((tier) => normalizeTicketTierFlags(tier)),
         },

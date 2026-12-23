@@ -62,6 +62,7 @@ function shouldRestoreSoldOutTierToActive(
     status: TicketTierStatus;
     isHidden: boolean;
     salesDisabled: boolean;
+    isManuallySoldOut?: boolean | null;
     totalCapacity: number;
     soldQuantity: number;
     salesStartAt: Date | null;
@@ -72,6 +73,7 @@ function shouldRestoreSoldOutTierToActive(
 ): boolean {
   return (
     tier.status === TicketTierStatus.SOLD_OUT &&
+    !tier.isManuallySoldOut &&
     !isTicketTierHidden(tier) &&
     !isTicketTierSalesDisabled(tier) &&
     !(tier.salesStartAt && tier.salesStartAt > now) &&
@@ -180,6 +182,13 @@ export async function joinWaitlist(input: JoinWaitlistInput) {
     throw new ConflictError(
       'Tickets for this event are currently sold out.',
       'EVENT_SOLD_OUT'
+    );
+  }
+
+  if (tier.isManuallySoldOut) {
+    throw new ConflictError(
+      `Ticket tier '${tier.name}' is currently sold out.`,
+      'TIER_SOLD_OUT'
     );
   }
 
@@ -405,6 +414,7 @@ export async function processWaitlistForTier(
             status: TicketTierStatus;
             isHidden: boolean;
             salesDisabled: boolean;
+            isManuallySoldOut: boolean;
             waitlistEnabled: boolean;
             salesStartAt: Date | null;
             salesEndAt: Date | null;
@@ -420,6 +430,7 @@ export async function processWaitlistForTier(
             status,
             "isHidden",
             "salesDisabled",
+            "isManuallySoldOut",
             "waitlistEnabled",
             "salesStartAt",
             "salesEndAt"
@@ -433,6 +444,7 @@ export async function processWaitlistForTier(
           !tier ||
           tier.eventId !== event.id ||
           !tier.waitlistEnabled ||
+          tier.isManuallySoldOut ||
           isTicketTierHidden(tier) ||
           isTicketTierSalesDisabled(tier) ||
           (tier.status !== TicketTierStatus.ACTIVE && tier.status !== TicketTierStatus.SOLD_OUT) ||
@@ -713,6 +725,7 @@ export async function lookupWaitlistOffer(rawToken: string) {
           status: TicketTierStatus;
           isHidden: boolean;
           salesDisabled: boolean;
+          isManuallySoldOut: boolean;
           salesStartAt: Date | null;
           salesEndAt: Date | null;
         }>
@@ -725,6 +738,7 @@ export async function lookupWaitlistOffer(rawToken: string) {
           status,
           "isHidden",
           "salesDisabled",
+          "isManuallySoldOut",
           "salesStartAt",
           "salesEndAt"
         FROM "TicketTier"
@@ -967,6 +981,7 @@ export async function declineWaitlistOffer(rawToken: string) {
         status: TicketTierStatus;
         isHidden: boolean;
         salesDisabled: boolean;
+        isManuallySoldOut: boolean;
         salesStartAt: Date | null;
         salesEndAt: Date | null;
       }>
@@ -979,6 +994,7 @@ export async function declineWaitlistOffer(rawToken: string) {
         status,
         "isHidden",
         "salesDisabled",
+        "isManuallySoldOut",
         "salesStartAt",
         "salesEndAt"
       FROM "TicketTier"
@@ -1111,6 +1127,7 @@ export async function sweepExpiredOffers(options?: {
               status: TicketTierStatus;
               isHidden: boolean;
               salesDisabled: boolean;
+              isManuallySoldOut: boolean;
               salesStartAt: Date | null;
               salesEndAt: Date | null;
             }>
@@ -1123,6 +1140,7 @@ export async function sweepExpiredOffers(options?: {
               status,
               "isHidden",
               "salesDisabled",
+              "isManuallySoldOut",
               "salesStartAt",
               "salesEndAt"
             FROM "TicketTier"

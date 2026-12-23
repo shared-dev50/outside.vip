@@ -482,10 +482,13 @@ model TicketTier {
   salesEndAt       DateTime?
   validityStartAt  DateTime?
   validityEndAt    DateTime?
-  status           TicketTierStatus @default(ACTIVE)
-  isHidden         Boolean          @default(false)
-  salesDisabled    Boolean          @default(false)
-  waitlistEnabled  Boolean          @default(false)
+  status                  TicketTierStatus @default(ACTIVE)
+  isHidden                Boolean          @default(false)
+  salesDisabled           Boolean          @default(false)
+  waitlistEnabled         Boolean          @default(false)
+  isManuallySoldOut       Boolean          @default(false)
+  manuallySoldOutAt       DateTime?
+  manuallySoldOutByUserId String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

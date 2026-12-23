@@ -118,6 +118,8 @@ export interface TicketTier {
   status: TicketTierStatus;
   isHidden?: boolean;
   salesDisabled?: boolean;
+  isManuallySoldOut?: boolean;
+  manuallySoldOutAt?: string | null;
   isAvailable?: boolean;
   isSalesPending?: boolean;
   isSalesEnded?: boolean;

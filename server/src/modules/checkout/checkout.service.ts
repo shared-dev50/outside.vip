@@ -447,6 +447,7 @@ async function releaseExpiredReservationBatch(
         status: TicketTierStatus;
         isHidden: boolean;
         salesDisabled: boolean;
+        isManuallySoldOut: boolean;
         salesStartAt: Date | null;
         salesEndAt: Date | null;
       }>
@@ -459,6 +460,7 @@ async function releaseExpiredReservationBatch(
         status,
         "isHidden",
         "salesDisabled",
+        "isManuallySoldOut",
         "salesStartAt",
         "salesEndAt"
       FROM "TicketTier"
@@ -482,6 +484,7 @@ async function releaseExpiredReservationBatch(
 
       const restoreActive =
         lockedTier.status === TicketTierStatus.SOLD_OUT &&
+        !lockedTier.isManuallySoldOut &&
         !isTicketTierHidden(lockedTier) &&
         !isTicketTierSalesDisabled(lockedTier) &&
         !(lockedTier.salesStartAt && lockedTier.salesStartAt > now) &&
@@ -811,6 +814,13 @@ export async function createCheckoutSession(
       throw new BadRequestError(`Sales for '${tier.name}' are currently disabled`);
     }
 
+    if (tier.isManuallySoldOut && !isVerifiedOfferTier) {
+      throw new ConflictError(
+        `Ticket tier '${tier.name}' is currently sold out.`,
+        'TIER_SOLD_OUT'
+      );
+    }
+
     if (
       tier.status !== TicketTierStatus.ACTIVE &&
       !(isVerifiedOfferTier && tier.status === TicketTierStatus.SOLD_OUT)
@@ -1053,6 +1063,7 @@ export async function createCheckoutSession(
             status: TicketTierStatus;
             isHidden: boolean;
             salesDisabled: boolean;
+            isManuallySoldOut: boolean;
             salesStartAt: Date | null;
             salesEndAt: Date | null;
           }>
@@ -1068,6 +1079,7 @@ export async function createCheckoutSession(
             status,
             "isHidden",
             "salesDisabled",
+            "isManuallySoldOut",
             "salesStartAt",
             "salesEndAt"
           FROM "TicketTier"
@@ -1109,6 +1121,13 @@ export async function createCheckoutSession(
           }
 
           const isOfferItem = Boolean(verifiedOffer && verifiedOffer.ticketTierId === item.ticketTierId);
+          if (locked.isManuallySoldOut && !isOfferItem) {
+            throw new ConflictError(
+              `Ticket tier '${locked.name}' is currently sold out.`,
+              'TIER_SOLD_OUT'
+            );
+          }
+
           if (
             locked.status !== TicketTierStatus.ACTIVE &&
             !(isOfferItem && locked.status === TicketTierStatus.SOLD_OUT)
@@ -1222,6 +1241,7 @@ export async function createCheckoutSession(
               const restoreActive =
                 item.quantity < verifiedOffer.quantity &&
                 locked.status === TicketTierStatus.SOLD_OUT &&
+                !locked.isManuallySoldOut &&
                 !isTicketTierHidden(locked) &&
                 !isTicketTierSalesDisabled(locked) &&
                 !(locked.salesStartAt && locked.salesStartAt > txNow) &&
@@ -1646,6 +1666,7 @@ export async function createCheckoutSession(
             status: TicketTierStatus;
             isHidden: boolean;
             salesDisabled: boolean;
+            isManuallySoldOut: boolean;
             salesStartAt: Date | null;
             salesEndAt: Date | null;
           }>
@@ -1658,6 +1679,7 @@ export async function createCheckoutSession(
             status,
             "isHidden",
             "salesDisabled",
+            "isManuallySoldOut",
             "salesStartAt",
             "salesEndAt"
           FROM "TicketTier"
@@ -1691,6 +1713,7 @@ export async function createCheckoutSession(
           const restoreActive =
             delta < 0 &&
             lockedTier.status === TicketTierStatus.SOLD_OUT &&
+            !lockedTier.isManuallySoldOut &&
             !isTicketTierHidden(lockedTier) &&
             !isTicketTierSalesDisabled(lockedTier) &&
             !(lockedTier.salesStartAt && lockedTier.salesStartAt > rollbackNow) &&
@@ -1804,6 +1827,7 @@ export async function createCheckoutSession(
               status: TicketTierStatus;
               isHidden: boolean;
               salesDisabled: boolean;
+              isManuallySoldOut: boolean;
               salesStartAt: Date | null;
               salesEndAt: Date | null;
             }>
@@ -1816,6 +1840,7 @@ export async function createCheckoutSession(
               status,
               "isHidden",
               "salesDisabled",
+              "isManuallySoldOut",
               "salesStartAt",
               "salesEndAt"
             FROM "TicketTier"
@@ -1831,6 +1856,7 @@ export async function createCheckoutSession(
           const nextReserved = Math.max(0, lockedTier.reservedQuantity - diff);
           const restoreActive =
             lockedTier.status === TicketTierStatus.SOLD_OUT &&
+            !lockedTier.isManuallySoldOut &&
             !isTicketTierHidden(lockedTier) &&
             !isTicketTierSalesDisabled(lockedTier) &&
             !(lockedTier.salesStartAt && lockedTier.salesStartAt > releaseNow) &&

@@ -2,6 +2,7 @@ import {
   ApiResponse,
   EventListResponse,
   Event,
+  TicketTier,
   User,
   OrganizerDashboardStats,
   OrganizerEventItem,
@@ -620,6 +621,18 @@ export const api = {
     setManualSoldOut: (id: string, isManuallySoldOut: boolean) =>
       request<{ event: OrganizerEventItem; message: string }>(
         `/organizer/events/${id}/sold-out`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ isManuallySoldOut }),
+        }
+      ),
+    setTierManualSoldOut: (
+      eventId: string,
+      tierId: string,
+      isManuallySoldOut: boolean
+    ) =>
+      request<{ tier: TicketTier; event: OrganizerEventItem; message: string }>(
+        `/organizer/events/${eventId}/tiers/${tierId}/sold-out`,
         {
           method: 'POST',
           body: JSON.stringify({ isManuallySoldOut }),

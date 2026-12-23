@@ -9,6 +9,7 @@ import { OrganizerDashboardStats, OrganizerEventItem, User } from '../types';
 import { OrganizerWaitlistModal } from '../components/organizer/OrganizerWaitlistModal';
 import { OrganizerPreLaunchWaitlistModal } from '../components/organizer/OrganizerPreLaunchWaitlistModal';
 import { OpenTicketSalesModal } from '../components/organizer/OpenTicketSalesModal';
+import { ManageTierAvailabilityModal } from '../components/organizer/ManageTierAvailabilityModal';
 import { IssueComplimentaryTicketModal } from '../components/organizer/IssueComplimentaryTicketModal';
 import { EventTeamModal } from '../components/team/EventTeamModal';
 import { EventPromotionsModal } from '../components/promotions/EventPromotionsModal';
@@ -81,6 +82,9 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
     event: OrganizerEventItem;
     nextManuallySoldOut: boolean;
   } | null>(null);
+  const [tierAvailabilityEvent, setTierAvailabilityEvent] = useState<OrganizerEventItem | null>(
+    null
+  );
   const [openSalesTarget, setOpenSalesTarget] = useState<OrganizerEventItem | null>(null);
   const [waitlistEvent, setWaitlistEvent] = useState<OrganizerEventItem | null>(null);
   const [preLaunchWaitlistEvent, setPreLaunchWaitlistEvent] = useState<OrganizerEventItem | null>(null);
@@ -941,6 +945,20 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                               </button>
                             )}
 
+                            {uiPerms.canManageSoldOut &&
+                              (isPublished || Boolean(evt.isManuallySoldOut)) &&
+                              (evt.ticketTiers?.length ?? 0) > 0 && (
+                                <button
+                                  type="button"
+                                  data-testid={`manage-tier-availability-${evt.id}`}
+                                  onClick={() => setTierAvailabilityEvent(evt)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-stone-100 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-700 hover:text-stone-900 dark:text-[#F3F1EC] dark:hover:text-white border border-stone-300 dark:border-[#3A4154] text-[11px] font-mono uppercase font-semibold tracking-wider transition-colors shadow-2xs cursor-pointer"
+                                  title="Mark individual ticket tiers as Sold Out or Reopen Sales"
+                                >
+                                  Tier Availability
+                                </button>
+                              )}
+
                             {uiPerms.canManageSoldOut && (isPublished || Boolean(evt.isManuallySoldOut)) && (
                               evt.isManuallySoldOut ? (
                                 <button
@@ -1245,6 +1263,21 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
           </div>
         </div>
       )}
+
+      <ManageTierAvailabilityModal
+        isOpen={Boolean(tierAvailabilityEvent)}
+        onClose={() => setTierAvailabilityEvent(null)}
+        event={tierAvailabilityEvent}
+        onUpdated={({ event: updatedEvent, message }) => {
+          setTierAvailabilityEvent((prev) =>
+            prev && prev.id === updatedEvent.id
+              ? { ...prev, ...updatedEvent }
+              : prev
+          );
+          showNotification('success', message);
+        }}
+        onError={(msg) => showNotification('error', msg)}
+      />
 
       <OpenTicketSalesModal
         isOpen={Boolean(openSalesTarget)}
