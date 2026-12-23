@@ -441,6 +441,30 @@ export const manualSoldOutBodySchema = z.object({
 
 export type ManualSoldOutBodyInput = z.infer<typeof manualSoldOutBodySchema>;
 
+export const publishTierOverrideSchema = z.object({
+  tierId: z.string().trim().min(1, 'Ticket tier ID is required').max(128, 'Ticket tier ID is invalid'),
+  totalCapacity: z.number().int().min(1, 'Capacity must be at least 1').optional(),
+  salesDisabled: z.boolean().optional(),
+});
+
+export type PublishTierOverrideInput = z.infer<typeof publishTierOverrideSchema>;
+
+export const publishEventBodySchema = z.object({
+  publishSeries: z.boolean().optional(),
+  tierOverrides: boundedArray(publishTierOverrideSchema, {
+    max: 50,
+    maxMessage: 'Maximum 50 ticket tier overrides allowed',
+  }).optional(),
+});
+
+export type PublishEventBodyInput = z.infer<typeof publishEventBodySchema>;
+
+export const preLaunchEventBodySchema = z.object({
+  preLaunchSeries: z.boolean().optional(),
+});
+
+export type PreLaunchEventBodyInput = z.infer<typeof preLaunchEventBodySchema>;
+
 export const organizerOrderParamsSchema = z.object({
   orderId: z.string().trim().min(1, 'Order ID is required').max(128, 'Order ID is invalid'),
 });

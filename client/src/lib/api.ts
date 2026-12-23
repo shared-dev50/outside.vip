@@ -46,6 +46,12 @@ import {
   InitiateOrderRefundResult,
   ContactSubmissionInput,
   ContactSubmissionResult,
+  JoinPreLaunchWaitlistInput,
+  JoinPreLaunchWaitlistResult,
+  InspectPreLaunchUnsubscribeResult,
+  ConfirmPreLaunchUnsubscribeResult,
+  OrganizerPreLaunchWaitlistResponse,
+  TriggerPreLaunchBroadcastResponse,
 } from '../types';
 import type {
   AdminActivityCategory,
@@ -518,13 +524,34 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(payload),
       }),
-    publishEvent: (id: string, publishSeries?: boolean) =>
+    preLaunchEvent: (id: string, preLaunchSeries?: boolean) =>
       request<{ event: Event; message: string }>(
-        `/organizer/events/${id}/publish${publishSeries ? '?publishSeries=true' : ''}`,
+        `/organizer/events/${id}/pre-launch${preLaunchSeries ? '?preLaunchSeries=true' : ''}`,
         {
           method: 'POST',
+          ...(preLaunchSeries ? { body: JSON.stringify({ preLaunchSeries: true }) } : {}),
         }
       ),
+    publishEvent: (
+      id: string,
+      publishSeriesOrOptions?: boolean | import('../types').PublishEventOptions
+    ) => {
+      const options =
+        typeof publishSeriesOrOptions === 'boolean'
+          ? { publishSeries: publishSeriesOrOptions }
+          : publishSeriesOrOptions || {};
+      const query = options.publishSeries ? '?publishSeries=true' : '';
+      const hasBody =
+        Boolean(options.publishSeries) ||
+        Boolean(options.tierOverrides && options.tierOverrides.length > 0);
+      return request<{ event: Event; message: string }>(
+        `/organizer/events/${id}/publish${query}`,
+        {
+          method: 'POST',
+          ...(hasBody ? { body: JSON.stringify(options) } : {}),
+        }
+      );
+    },
     unpublishEvent: (id: string, unpublishSeries?: boolean) =>
       request<{ event: Event; message: string }>(
         `/organizer/events/${id}/unpublish${unpublishSeries ? '?unpublishSeries=true' : ''}`,
@@ -561,6 +588,26 @@ export const api = {
       }),
     getWaitlist: (eventId: string) =>
       request<OrganizerWaitlistResponse>(`/organizer/events/${eventId}/waitlist`),
+    getPreLaunchWaitlist: (eventId: string) =>
+      request<OrganizerPreLaunchWaitlistResponse>(
+        `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist`
+      ),
+    notifyPreLaunchWaitlist: (eventId: string) =>
+      request<TriggerPreLaunchBroadcastResponse>(
+        `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist/notify`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      ),
+    recoverPreLaunchWaitlist: (eventId: string) =>
+      request<TriggerPreLaunchBroadcastResponse>(
+        `/organizer/events/${encodeURIComponent(eventId)}/pre-launch-waitlist/notify/recover`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      ),
     issueComplimentaryTickets: (
       eventId: string,
       payload: import('../types').IssueComplimentaryTicketsPayload
@@ -990,6 +1037,32 @@ export const api = {
     declineOffer: (token: string) =>
       request<{ success: boolean; message: string }>(`/waitlist/offers/${token}/decline`, {
         method: 'POST',
+      }),
+  },
+  preLaunchWaitlist: {
+    join: (
+      eventSlug: string,
+      payload: JoinPreLaunchWaitlistInput,
+      eventAccessToken?: string
+    ) =>
+      request<JoinPreLaunchWaitlistResult>(
+        `/events/${encodeURIComponent(eventSlug)}/pre-launch-waitlist`,
+        {
+          method: 'POST',
+          headers: eventAccessToken
+            ? { 'x-event-access-token': eventAccessToken }
+            : undefined,
+          body: JSON.stringify(payload),
+        }
+      ),
+    inspectUnsubscribe: (token: string) =>
+      request<InspectPreLaunchUnsubscribeResult>(
+        `/pre-launch-waitlist/unsubscribe?token=${encodeURIComponent(token)}`
+      ),
+    confirmUnsubscribe: (token: string) =>
+      request<ConfirmPreLaunchUnsubscribeResult>('/pre-launch-waitlist/unsubscribe', {
+        method: 'POST',
+        body: JSON.stringify({ token }),
       }),
   },
   finance: {

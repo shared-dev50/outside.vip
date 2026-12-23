@@ -65,6 +65,14 @@ export const EventDetailPage: React.FC = () => {
   const pendingIdempotencyRef = useRef<{ snapshotKey: string; key: string } | null>(null);
 
   const [waitlistModalTier, setWaitlistModalTier] = useState<TicketTier | null>(null);
+  const [preLaunchName, setPreLaunchName] = useState('');
+  const [preLaunchEmail, setPreLaunchEmail] = useState('');
+  const [preLaunchSubmitting, setPreLaunchSubmitting] = useState(false);
+  const [preLaunchError, setPreLaunchError] = useState<string | null>(null);
+  const [preLaunchSuccess, setPreLaunchSuccess] = useState<{
+    alreadyRegistered: boolean;
+    message: string;
+  } | null>(null);
 
   const [offerTokenParam] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
@@ -87,6 +95,47 @@ export const EventDetailPage: React.FC = () => {
   });
 
   const event = data?.event;
+  const isPreLaunch = event?.status === 'PRE_LAUNCH' || Boolean(event?.isPreLaunch);
+
+  const handleJoinPreLaunchWaitlist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!event || !slug || preLaunchSubmitting) return;
+
+    const cleanName = preLaunchName.trim();
+    const cleanEmail = preLaunchEmail.trim();
+    if (cleanName.length < 2) {
+      setPreLaunchError('Please enter your full name (at least 2 characters).');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setPreLaunchError('Please enter a valid email address.');
+      return;
+    }
+
+    setPreLaunchSubmitting(true);
+    setPreLaunchError(null);
+    try {
+      const res = await api.preLaunchWaitlist.join(
+        slug,
+        { fullName: cleanName, email: cleanEmail },
+        eventAccessToken || undefined
+      );
+      setPreLaunchSuccess({
+        alreadyRegistered: Boolean(res.alreadyRegistered),
+        message:
+          res.message ||
+          (res.alreadyRegistered
+            ? 'You are already registered to be notified when tickets go on sale.'
+            : 'You are on the pre-launch notification list! Check your email for confirmation.'),
+      });
+    } catch (err: any) {
+      setPreLaunchError(
+        err?.message || 'Could not complete pre-launch registration. Please try again.'
+      );
+    } finally {
+      setPreLaunchSubmitting(false);
+    }
+  };
 
   // Clear stale token if event is password protected and access is denied
   useEffect(() => {
@@ -683,13 +732,19 @@ export const EventDetailPage: React.FC = () => {
             fallbackSrc="https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=1600&q=85"
             containerClassName="rounded-lg border border-gray-200 bg-stone-100"
           >
-            {event.isSoldOut && (
+            {isPreLaunch ? (
+              <div className="absolute top-3 right-3 z-10">
+                <span className="px-2.5 py-1 rounded bg-indigo-600 text-white font-mono font-bold text-xs uppercase">
+                  Pre-launch
+                </span>
+              </div>
+            ) : event.isSoldOut ? (
               <div className="absolute top-3 right-3 z-10">
                 <span className="px-2.5 py-1 rounded bg-black text-white font-mono font-bold text-xs uppercase">
                   Sold Out
                 </span>
               </div>
-            )}
+            ) : null}
           </EventCoverImage>
 
           <div className="space-y-2">
@@ -915,7 +970,11 @@ export const EventDetailPage: React.FC = () => {
           <div className="border border-gray-200 rounded-lg p-5 sm:p-6 space-y-5 sticky top-20 bg-white">
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
               <h2 className="font-bold text-lg text-gray-900">Tickets</h2>
-              {event.isSoldOut ? (
+              {isPreLaunch ? (
+                <span className="px-2 py-0.5 rounded bg-indigo-600 text-white font-mono font-bold text-[10px] uppercase tracking-wider">
+                  Pre-launch
+                </span>
+              ) : event.isSoldOut ? (
                 <span className="px-2 py-0.5 rounded bg-black text-white font-mono font-bold text-[10px] uppercase tracking-wider">
                   Sold Out
                 </span>
@@ -924,7 +983,124 @@ export const EventDetailPage: React.FC = () => {
               )}
             </div>
 
-            {event.isSoldOut && (
+            {isPreLaunch && (
+              <>
+                <div
+                  data-testid="event-pre-launch-banner"
+                  className="p-3.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs flex items-start gap-2"
+                >
+                  <Clock className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold uppercase font-mono tracking-wider text-[11px]">
+                      Tickets Coming Soon
+                    </div>
+                    <p className="leading-relaxed text-indigo-800">
+                      Ticket sales are not open yet. Ticket pricing and availability shown below are previews and may change before sales open.
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  data-testid="pre-launch-registration-box"
+                  className="p-4 rounded-lg bg-stone-50 border border-stone-200 space-y-3"
+                >
+                  <div className="space-y-0.5">
+                    <h3 className="font-bold text-sm text-gray-900">
+                      Get Notified When Tickets Go Live
+                    </h3>
+                    <p className="text-[11px] text-gray-600 leading-relaxed">
+                      Join the event notification list for an email alert when ticket sales open. Signing up does not reserve a ticket or guarantee availability.
+                    </p>
+                  </div>
+
+                  {preLaunchSuccess ? (
+                    <div
+                      data-testid="pre-launch-registration-success"
+                      className="p-3 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs flex items-start gap-2"
+                    >
+                      <Check className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="font-semibold">
+                          {preLaunchSuccess.alreadyRegistered
+                            ? 'Already Registered'
+                            : "You're on the list!"}
+                        </div>
+                        <p className="text-[11px] text-emerald-800 leading-relaxed">
+                          {preLaunchSuccess.message}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={handleJoinPreLaunchWaitlist}
+                      data-testid="pre-launch-registration-form"
+                      className="space-y-2.5 text-xs"
+                      noValidate
+                    >
+                      <div>
+                        <label
+                          htmlFor="pre-launch-full-name"
+                          className="font-semibold text-gray-900 block text-xs mb-1"
+                        >
+                          Full name <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          id="pre-launch-full-name"
+                          data-testid="pre-launch-name-input"
+                          type="text"
+                          placeholder="e.g. Jane Doe"
+                          value={preLaunchName}
+                          onChange={(e) => {
+                            setPreLaunchName(e.target.value);
+                            if (preLaunchError) setPreLaunchError(null);
+                          }}
+                          className="w-full px-3 py-2 rounded-md bg-white border border-gray-300 text-gray-900 placeholder-gray-400 text-xs focus:outline-none focus:border-gray-900"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="pre-launch-email"
+                          className="font-semibold text-gray-900 block text-xs mb-1"
+                        >
+                          Email address <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          id="pre-launch-email"
+                          data-testid="pre-launch-email-input"
+                          type="email"
+                          placeholder="e.g. jane@example.com"
+                          value={preLaunchEmail}
+                          onChange={(e) => {
+                            setPreLaunchEmail(e.target.value);
+                            if (preLaunchError) setPreLaunchError(null);
+                          }}
+                          className="w-full px-3 py-2 rounded-md bg-white border border-gray-300 text-gray-900 placeholder-gray-400 text-xs focus:outline-none focus:border-gray-900"
+                        />
+                      </div>
+
+                      {preLaunchError && (
+                        <div className="p-2.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 text-[11px] flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-600" />
+                          <span>{preLaunchError}</span>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        data-testid="pre-launch-submit-btn"
+                        disabled={preLaunchSubmitting}
+                        className="w-full py-2.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition-colors disabled:opacity-50 cursor-pointer"
+                      >
+                        {preLaunchSubmitting ? 'Joining list...' : 'Notify Me When Tickets Drop'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </>
+            )}
+
+            {!isPreLaunch && event.isSoldOut && (
               <div
                 data-testid="event-sold-out-banner"
                 className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2"
@@ -941,7 +1117,7 @@ export const EventDetailPage: React.FC = () => {
               </div>
             )}
 
-            {offerInfo && !event.isSoldOut && (offerSecondsRemaining ?? 0) > 0 && (
+            {!isPreLaunch && offerInfo && !event.isSoldOut && (offerSecondsRemaining ?? 0) > 0 && (
               <div className="p-4 rounded-xl bg-amber-500/10 border-2 border-amber-500 text-stone-900 space-y-3 shadow-xs">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5">
@@ -1027,6 +1203,7 @@ export const EventDetailPage: React.FC = () => {
                     (tier.remainingCapacity !== undefined && tier.remainingCapacity <= 0) ||
                     (tier.isAvailable === false && !isSalesDisabled && !isSalesPending && !isSalesEnded);
                   const isPurchasable =
+                    !isPreLaunch &&
                     !isSalesDisabled &&
                     !isSoldOut &&
                     !isSalesPending &&
@@ -1047,6 +1224,55 @@ export const EventDetailPage: React.FC = () => {
                       return new Date(dateString).toLocaleString();
                     }
                   };
+
+                  if (isPreLaunch) {
+                    return (
+                      <div
+                        key={tier.id}
+                        data-testid={`public-ticket-tier-${tier.id}`}
+                        className="p-3.5 rounded-lg border border-indigo-200/80 bg-indigo-50/20"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="space-y-0.5 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-gray-900 text-sm">
+                                {tier.name}
+                              </span>
+                              <span className="text-[10px] text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded font-mono font-bold uppercase tracking-wider">
+                                Preview
+                              </span>
+                            </div>
+
+                            {tier.description && (
+                              <p className="text-xs text-gray-500 leading-snug">
+                                {tier.description}
+                              </p>
+                            )}
+
+                            {(tier.validityStartAt || tier.validityEndAt) && (
+                              <div className="text-[11px] font-mono text-indigo-800 bg-indigo-50/80 border border-indigo-200/80 rounded px-2 py-0.5 mt-1 inline-flex items-center gap-1">
+                                <span>Entry validity:</span>
+                                <span className="font-semibold">
+                                  {tier.validityStartAt && tier.validityEndAt
+                                    ? `${formatTimeInEventTz(tier.validityStartAt)} – ${formatTimeInEventTz(tier.validityEndAt)}`
+                                    : tier.validityStartAt
+                                    ? `From ${formatTimeInEventTz(tier.validityStartAt)}`
+                                    : `Until ${formatTimeInEventTz(tier.validityEndAt)}`}
+                                </span>
+                              </div>
+                            )}
+
+                            <div className="pt-1 font-semibold text-gray-900 text-xs">
+                              {formatPrice(
+                                tier.displayPriceInCents ?? calculateDisplayPriceFromGross(tier.priceInCents),
+                                tier.currency
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
 
                   return (
                     <div
@@ -1168,7 +1394,7 @@ export const EventDetailPage: React.FC = () => {
               </div>
             )}
 
-            {!event.isSoldOut && (
+            {!isPreLaunch && !event.isSoldOut && (
               <form onSubmit={handleProceedToCheckout} className="space-y-3 pt-3 border-t border-gray-100 text-xs" noValidate>
               <div className="space-y-2">
                 <div>
@@ -1330,14 +1556,18 @@ export const EventDetailPage: React.FC = () => {
         <div className="flex items-center justify-between gap-4 max-w-md mx-auto">
           <div>
             <div className="text-[10px] text-gray-500">
-              {event.isSoldOut
+              {isPreLaunch
+                ? 'Pre-launch'
+                : event.isSoldOut
                 ? 'Availability'
                 : totalTickets > 0
                 ? `${totalTickets} ticket(s) selected`
                 : 'Price'}
             </div>
             <div className="text-sm font-bold text-gray-900">
-              {event.isSoldOut
+              {isPreLaunch
+                ? 'Coming Soon'
+                : event.isSoldOut
                 ? 'Sold Out'
                 : totalTickets > 0
                 ? formatPrice(totalInCents, event.currency)
@@ -1347,9 +1577,9 @@ export const EventDetailPage: React.FC = () => {
 
           <button
             type="button"
-            disabled={Boolean(event.isSoldOut)}
+            disabled={isPreLaunch || Boolean(event.isSoldOut)}
             onClick={() => {
-              if (event.isSoldOut) return;
+              if (isPreLaunch || event.isSoldOut) return;
               const el = document.getElementById('tickets-panel');
               if (el) {
                 el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1357,7 +1587,9 @@ export const EventDetailPage: React.FC = () => {
             }}
             className="px-4 py-2 rounded-md bg-gray-900 text-white font-semibold text-xs hover:bg-black disabled:opacity-50 disabled:pointer-events-none"
           >
-            {event.isSoldOut
+            {isPreLaunch
+              ? 'Coming Soon'
+              : event.isSoldOut
               ? 'Sold Out'
               : totalTickets > 0
               ? isFreeCheckout
@@ -1368,7 +1600,7 @@ export const EventDetailPage: React.FC = () => {
         </div>
       </div>
 
-      {event && (
+      {event && !isPreLaunch && (
         <CheckoutDialog
           isOpen={isCheckoutOpen}
           onClose={handleCloseCheckout}
@@ -1386,7 +1618,7 @@ export const EventDetailPage: React.FC = () => {
         />
       )}
 
-      {waitlistModalTier && event && (
+      {waitlistModalTier && event && !isPreLaunch && (
         <JoinWaitlistDialog
           isOpen={Boolean(waitlistModalTier)}
           onClose={() => setWaitlistModalTier(null)}

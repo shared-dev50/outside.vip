@@ -282,9 +282,13 @@ export const TicketTierEditorSection: React.FC<TicketTierEditorSectionProps> = (
                           : 'border-stone-300 focus:border-stone-900'
                       }`}
                     />
-                    {errors.totalCapacity && (
+                    {errors.totalCapacity ? (
                       <p className="text-[11px] text-rose-600 font-medium mt-1">
                         {errors.totalCapacity}
+                      </p>
+                    ) : (
+                      <p className="text-[10px] text-stone-500 mt-1 leading-tight">
+                        Current maximum sellable capacity for this tier. You can increase it anytime after sales open.
                       </p>
                     )}
                   </div>

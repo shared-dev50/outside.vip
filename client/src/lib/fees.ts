@@ -261,12 +261,17 @@ export function formatPrice(
  * password-protected events labeled as 'Private' instead of 'Free' or crashing.
  */
 export function formatDiscoveryPriceLabel(event: {
+  status?: string | null;
+  isPreLaunch?: boolean | null;
   isSoldOut?: boolean | null;
   isLocked?: boolean;
   isPasswordProtected?: boolean;
   minPriceInCents?: number | null;
   currency?: string | null;
 }): string {
+  if (event.status === 'PRE_LAUNCH' || event.isPreLaunch) {
+    return 'Coming Soon';
+  }
   if (event.isSoldOut) {
     return 'SOLD OUT';
   }

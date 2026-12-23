@@ -95,6 +95,8 @@ export const sentBuyerRefundEmails: BuyerRefundEmailMessage[] = [];
 export const sentEventCancelledBuyerEmails: EventCancelledBuyerEmailMessage[] = [];
 export const sentEventCancelledOrganizerEmails: EventCancelledOrganizerEmailMessage[] = [];
 export const sentPasswordResetEmails: PasswordResetEmailMessage[] = [];
+export const sentPreLaunchConfirmationEmails: PreLaunchConfirmationEmailMessage[] = [];
+export const sentPreLaunchTicketsLiveEmails: PreLaunchTicketsLiveEmailMessage[] = [];
 
 export interface ContactFormEmailMessage {
   to: string;
@@ -116,6 +118,69 @@ export const LATE_PAYMENT_REFUND_TEMPLATE_VERSION = 1;
 export const BUYER_REFUND_TEMPLATE_VERSION = 1;
 export const EVENT_CANCELLED_TEMPLATE_VERSION = 1;
 export const PASSWORD_RESET_TEMPLATE_VERSION = 1;
+export const PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION = 1;
+export const PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION = 1;
+
+export interface PreLaunchConfirmationContentSnapshot {
+  templateVersion: 1;
+  eventId: string;
+  entryId: string;
+  clientOrigin: string;
+  fromEmail: string;
+  recipientName: string;
+  eventTitle: string;
+  eventSlug: string;
+  eventStartAtIso: string | null;
+  eventTimezone: string;
+  venueName: string;
+  city: string;
+  organizerName: string;
+}
+
+export interface PreLaunchConfirmationEmailMessage {
+  to: string;
+  from: string;
+  subject: string;
+  text: string;
+  html: string;
+  eventId: string;
+  entryId: string;
+  unsubscribeUrl: string;
+  idempotencyKey: string;
+  templateVersion: number;
+  sentAt: Date;
+}
+
+export interface PreLaunchTicketsLiveContentSnapshot {
+  templateVersion: 1;
+  eventId: string;
+  entryId: string;
+  clientOrigin: string;
+  fromEmail: string;
+  recipientName: string;
+  eventTitle: string;
+  eventSlug: string;
+  eventStartAtIso: string | null;
+  eventTimezone: string;
+  venueName: string;
+  city: string;
+  organizerName: string;
+}
+
+export interface PreLaunchTicketsLiveEmailMessage {
+  to: string;
+  from: string;
+  subject: string;
+  text: string;
+  html: string;
+  eventId: string;
+  entryId: string;
+  eventUrl: string;
+  unsubscribeUrl: string;
+  idempotencyKey: string;
+  templateVersion: number;
+  sentAt: Date;
+}
 
 export interface EventCancelledBuyerContentSnapshot {
   templateVersion: 1;
@@ -427,6 +492,11 @@ export function resetSentPasswordResetEmails(): void {
 
 export function resetSentContactFormEmails(): void {
   sentContactFormEmails.length = 0;
+}
+
+export function resetSentPreLaunchEmails(): void {
+  sentPreLaunchConfirmationEmails.length = 0;
+  sentPreLaunchTicketsLiveEmails.length = 0;
 }
 
 export function getLatestPasswordResetEmail(
@@ -3464,4 +3534,401 @@ export async function sendContactFormEmail(params: {
     lastError ??
     new EmailDeliveryError('Unable to deliver your message right now. Please try again later.')
   );
+}
+
+export function buildPreLaunchUnsubscribeUrl(
+  token: string,
+  clientOrigin?: string | null
+): string {
+  const origin = normalizeClientOrigin(clientOrigin);
+  return `${origin}/pre-launch/unsubscribe?token=${encodeURIComponent(token)}`;
+}
+
+export function buildPublicEventUrl(
+  eventSlug: string,
+  clientOrigin?: string | null
+): string {
+  const origin = normalizeClientOrigin(clientOrigin);
+  return `${origin}/events/${encodeURIComponent(eventSlug)}`;
+}
+
+function formatPreLaunchEventDate(startAtIso: string | null, timezone: string): string | null {
+  if (!startAtIso) return null;
+  const d = new Date(startAtIso);
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone || 'UTC',
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(d);
+  } catch {
+    return d.toUTCString();
+  }
+}
+
+export async function sendPreLaunchConfirmationEmail(params: {
+  to: string;
+  snapshot: PreLaunchConfirmationContentSnapshot;
+  unsubscribeUrl: string;
+  unsubscribeToken?: string;
+  idempotencyKey: string;
+}): Promise<EmailDeliveryResult> {
+  const from = sanitizeHeaderField(params.snapshot.fromEmail || resolveEmailFrom());
+  const to = sanitizeHeaderField(normalizeEmail(params.to));
+  const cleanName = sanitizeHeaderField(params.snapshot.recipientName || 'there') || 'there';
+  const cleanTitle = sanitizeHeaderField(params.snapshot.eventTitle);
+  const cleanOrganizer = sanitizeHeaderField(params.snapshot.organizerName || 'Outside.vip');
+  const cleanVenue = sanitizeHeaderField(params.snapshot.venueName || '');
+  const cleanCity = sanitizeHeaderField(params.snapshot.city || '');
+  const formattedDate = formatPreLaunchEventDate(
+    params.snapshot.eventStartAtIso,
+    params.snapshot.eventTimezone
+  );
+  const locationLine = [cleanVenue, cleanCity].filter(Boolean).join(', ');
+  const subject = `You're on the pre-launch list for ${cleanTitle}`;
+
+  const textLines = [
+    `Hi ${cleanName},`,
+    '',
+    `You're registered to be notified when tickets go on sale for "${cleanTitle}" hosted by ${cleanOrganizer}.`,
+    ...(formattedDate ? [`Date: ${formattedDate}`] : []),
+    ...(locationLine ? [`Location: ${locationLine}`] : []),
+    '',
+    'We will send you an email as soon as ticket sales open. Joining this list does not reserve a ticket or guarantee availability—tickets will be available through standard public checkout once sales go live.',
+    '',
+    'No longer interested? Unsubscribe from this event notification list:',
+    params.unsubscribeUrl,
+  ];
+  const text = textLines.join('\n');
+
+  const escapedName = escapeHtml(cleanName);
+  const escapedTitle = escapeHtml(cleanTitle);
+  const escapedOrganizer = escapeHtml(cleanOrganizer);
+  const escapedDate = formattedDate ? escapeHtml(formattedDate) : '';
+  const escapedLocation = locationLine ? escapeHtml(locationLine) : '';
+  const escapedUnsubscribeUrl = escapeHtml(params.unsubscribeUrl);
+
+  const html = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${escapedTitle} - Pre-launch Notification List</title>
+  </head>
+  <body style="margin: 0; padding: 24px; background-color: #FAF8F5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1C1917;">
+    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 560px; margin: 0 auto; background: #FFFFFF; border: 1px solid #E7E5E4; border-radius: 16px; overflow: hidden;">
+      <tr>
+        <td style="padding: 32px;">
+          <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.16em; color: #4F46E5; font-weight: 700; margin: 0 0 10px 0;">Outside.vip Pre-launch</p>
+          <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 14px 0; color: #1C1917; line-height: 1.3;">You're on the notification list</h1>
+          <p style="font-size: 15px; line-height: 1.6; color: #44403C; margin: 0 0 16px 0;">
+            Hi ${escapedName}, you're signed up to receive an email when tickets become available for <strong style="color: #1C1917;">${escapedTitle}</strong> by ${escapedOrganizer}.
+          </p>
+          ${
+            escapedDate || escapedLocation
+              ? `<div style="background: #FAF8F5; border: 1px solid #E7E5E4; border-radius: 12px; padding: 14px 16px; margin: 0 0 18px 0; font-size: 13px; color: #44403C;">
+                  ${escapedDate ? `<p style="margin: 0 0 4px 0;"><strong>Date:</strong> ${escapedDate}</p>` : ''}
+                  ${escapedLocation ? `<p style="margin: 0;"><strong>Location:</strong> ${escapedLocation}</p>` : ''}
+                </div>`
+              : ''
+          }
+          <p style="font-size: 13px; line-height: 1.6; color: #57534E; margin: 0 0 22px 0;">
+            Please note: joining this pre-launch notification list does not reserve a ticket or grant priority access. Once sales open, tickets are purchased through standard public checkout subject to remaining availability.
+          </p>
+          <p style="font-size: 12px; line-height: 1.5; color: #78716C; margin: 0; border-top: 1px solid #E7E5E4; padding-top: 18px;">
+            Changed your mind? You can <a href="${escapedUnsubscribeUrl}" target="_blank" rel="noopener noreferrer" style="color: #4F46E5; text-decoration: underline;">unsubscribe from notifications for this event</a> at any time.
+          </p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`.trim();
+
+  const sentAt = new Date();
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentPreLaunchConfirmationEmails, {
+      to,
+      from,
+      subject,
+      text,
+      html,
+      eventId: params.snapshot.eventId,
+      entryId: params.snapshot.entryId,
+      unsubscribeUrl: params.unsubscribeUrl,
+      idempotencyKey: params.idempotencyKey,
+      templateVersion: params.snapshot.templateVersion,
+      sentAt,
+    });
+    return {
+      sent: true,
+      status: 'recorded',
+      provider: 'test-recorder',
+      messageId: `test_pl_conf_${crypto.randomUUID()}`,
+      from,
+      to,
+      expiresInMinutes: 0,
+      sentAt,
+    };
+  }
+
+  const resendApiKey = resolveResendApiKey();
+  if (!resendApiKey) {
+    throw new EmailDeliveryError(
+      'Email delivery service is not configured. RESEND_API_KEY is missing.',
+      {
+        code: 'EMAIL_SERVICE_UNCONFIGURED',
+        providerStatusCode: null,
+        retryable: false,
+      }
+    );
+  }
+
+  const resend = new Resend(resendApiKey);
+  const timeoutMs = getEffectiveTimeoutMs();
+  const sensitiveValues = [
+    resendApiKey,
+    ...(params.unsubscribeToken ? [params.unsubscribeToken] : []),
+    params.unsubscribeUrl,
+  ];
+
+  try {
+    const { messageId } = await sendSingleResendAttempt({
+      resend,
+      from,
+      to,
+      subject,
+      text,
+      html,
+      idempotencyKey: params.idempotencyKey,
+      timeoutMs,
+    });
+
+    return {
+      sent: true,
+      status: 'sent',
+      provider: 'resend',
+      messageId,
+      from,
+      to,
+      expiresInMinutes: 0,
+      sentAt,
+    };
+  } catch (err) {
+    const deliveryError =
+      err instanceof EmailDeliveryError
+        ? err
+        : classifyProviderError({ message: err instanceof Error ? err.message : undefined });
+
+    const safeDetail = sanitizeEmailLogMessage(
+      deliveryError.providerDetail || deliveryError.message,
+      sensitiveValues
+    );
+
+    console.error(
+      `[EmailService] Pre-launch confirmation dispatch failed for ${maskEmailForLog(to)} (code=${deliveryError.code}, status=${deliveryError.providerStatusCode ?? 'network'}): ${safeDetail}`
+    );
+
+    throw new EmailDeliveryError(deliveryError.message, {
+      code: deliveryError.code,
+      providerStatusCode: deliveryError.providerStatusCode,
+      providerErrorName: deliveryError.providerErrorName,
+      retryable: deliveryError.retryable,
+      timedOut: deliveryError.timedOut,
+      providerDetail: safeDetail,
+    });
+  }
+}
+
+export async function sendPreLaunchTicketsLiveEmail(params: {
+  to: string;
+  snapshot: PreLaunchTicketsLiveContentSnapshot;
+  eventUrl: string;
+  unsubscribeUrl: string;
+  unsubscribeToken?: string;
+  idempotencyKey: string;
+}): Promise<EmailDeliveryResult> {
+  const from = sanitizeHeaderField(params.snapshot.fromEmail || resolveEmailFrom());
+  const to = sanitizeHeaderField(normalizeEmail(params.to));
+  const cleanName = sanitizeHeaderField(params.snapshot.recipientName || 'there') || 'there';
+  const cleanTitle = sanitizeHeaderField(params.snapshot.eventTitle);
+  const cleanOrganizer = sanitizeHeaderField(params.snapshot.organizerName || 'Outside.vip');
+  const cleanVenue = sanitizeHeaderField(params.snapshot.venueName || '');
+  const cleanCity = sanitizeHeaderField(params.snapshot.city || '');
+  const formattedDate = formatPreLaunchEventDate(
+    params.snapshot.eventStartAtIso,
+    params.snapshot.eventTimezone
+  );
+  const locationLine = [cleanVenue, cleanCity].filter(Boolean).join(', ');
+  const subject = `Tickets are now available for ${cleanTitle}`;
+
+  const textLines = [
+    `Hi ${cleanName},`,
+    '',
+    `Ticket sales are now open for "${cleanTitle}" hosted by ${cleanOrganizer}!`,
+    ...(formattedDate ? [`Date: ${formattedDate}`] : []),
+    ...(locationLine ? [`Location: ${locationLine}`] : []),
+    '',
+    'View available ticket tiers and complete your purchase here:',
+    params.eventUrl,
+    '',
+    'Tickets are sold through standard public checkout on a first-come, first-served basis while supplies last.',
+    '',
+    'Unsubscribe from pre-launch notifications for this event:',
+    params.unsubscribeUrl,
+  ];
+  const text = textLines.join('\n');
+
+  const escapedName = escapeHtml(cleanName);
+  const escapedTitle = escapeHtml(cleanTitle);
+  const escapedOrganizer = escapeHtml(cleanOrganizer);
+  const escapedDate = formattedDate ? escapeHtml(formattedDate) : '';
+  const escapedLocation = locationLine ? escapeHtml(locationLine) : '';
+  const escapedEventUrl = escapeHtml(params.eventUrl);
+  const escapedUnsubscribeUrl = escapeHtml(params.unsubscribeUrl);
+
+  const html = `<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tickets Now Available - ${escapedTitle}</title>
+  </head>
+  <body style="margin: 0; padding: 24px; background-color: #FAF8F5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1C1917;">
+    <table role="presentation" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 560px; margin: 0 auto; background: #FFFFFF; border: 1px solid #E7E5E4; border-radius: 16px; overflow: hidden;">
+      <tr>
+        <td style="padding: 32px;">
+          <p style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.16em; color: #059669; font-weight: 700; margin: 0 0 10px 0;">Tickets Now Available</p>
+          <h1 style="font-size: 22px; font-weight: 700; margin: 0 0 14px 0; color: #1C1917; line-height: 1.3;">${escapedTitle}</h1>
+          <p style="font-size: 15px; line-height: 1.6; color: #44403C; margin: 0 0 18px 0;">
+            Hi ${escapedName}, tickets are now live for <strong style="color: #1C1917;">${escapedTitle}</strong> by ${escapedOrganizer}. Visit the event page to choose your ticket tier.
+          </p>
+          ${
+            escapedDate || escapedLocation
+              ? `<div style="background: #FAF8F5; border: 1px solid #E7E5E4; border-radius: 12px; padding: 14px 16px; margin: 0 0 22px 0; font-size: 13px; color: #44403C;">
+                  ${escapedDate ? `<p style="margin: 0 0 4px 0;"><strong>Date:</strong> ${escapedDate}</p>` : ''}
+                  ${escapedLocation ? `<p style="margin: 0;"><strong>Location:</strong> ${escapedLocation}</p>` : ''}
+                </div>`
+              : ''
+          }
+          <table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin: 0 auto 22px auto;">
+            <tr>
+              <td align="center" bgcolor="#1C1917" style="border-radius: 10px;">
+                <a href="${escapedEventUrl}" target="_blank" rel="noopener noreferrer" style="font-size: 15px; font-weight: 600; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #FFFFFF; text-decoration: none; padding: 14px 32px; border-radius: 10px; display: inline-block;">
+                  View Tickets
+                </a>
+              </td>
+            </tr>
+          </table>
+          <p style="font-size: 12px; line-height: 1.6; color: #57534E; margin: 0 0 18px 0;">
+            Tickets are available through normal public checkout subject to remaining availability.
+          </p>
+          <p style="font-size: 12px; line-height: 1.5; color: #78716C; margin: 0; border-top: 1px solid #E7E5E4; padding-top: 16px;">
+            If the button does not work, copy this link: <a href="${escapedEventUrl}" target="_blank" rel="noopener noreferrer" style="color: #1C1917; word-break: break-all;">${escapedEventUrl}</a><br /><br />
+            <a href="${escapedUnsubscribeUrl}" target="_blank" rel="noopener noreferrer" style="color: #78716C; text-decoration: underline;">Unsubscribe from this event's pre-launch list</a>
+          </p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`.trim();
+
+  const sentAt = new Date();
+  if (isTestCaptureActive()) {
+    recordCapturedEmail(sentPreLaunchTicketsLiveEmails, {
+      to,
+      from,
+      subject,
+      text,
+      html,
+      eventId: params.snapshot.eventId,
+      entryId: params.snapshot.entryId,
+      eventUrl: params.eventUrl,
+      unsubscribeUrl: params.unsubscribeUrl,
+      idempotencyKey: params.idempotencyKey,
+      templateVersion: params.snapshot.templateVersion,
+      sentAt,
+    });
+    return {
+      sent: true,
+      status: 'recorded',
+      provider: 'test-recorder',
+      messageId: `test_pl_live_${crypto.randomUUID()}`,
+      from,
+      to,
+      expiresInMinutes: 0,
+      sentAt,
+    };
+  }
+
+  const resendApiKey = resolveResendApiKey();
+  if (!resendApiKey) {
+    throw new EmailDeliveryError(
+      'Email delivery service is not configured. RESEND_API_KEY is missing.',
+      {
+        code: 'EMAIL_SERVICE_UNCONFIGURED',
+        providerStatusCode: null,
+        retryable: false,
+      }
+    );
+  }
+
+  const resend = new Resend(resendApiKey);
+  const timeoutMs = getEffectiveTimeoutMs();
+  const sensitiveValues = [
+    resendApiKey,
+    ...(params.unsubscribeToken ? [params.unsubscribeToken] : []),
+    params.unsubscribeUrl,
+  ];
+
+  try {
+    const { messageId } = await sendSingleResendAttempt({
+      resend,
+      from,
+      to,
+      subject,
+      text,
+      html,
+      idempotencyKey: params.idempotencyKey,
+      timeoutMs,
+    });
+
+    return {
+      sent: true,
+      status: 'sent',
+      provider: 'resend',
+      messageId,
+      from,
+      to,
+      expiresInMinutes: 0,
+      sentAt,
+    };
+  } catch (err) {
+    const deliveryError =
+      err instanceof EmailDeliveryError
+        ? err
+        : classifyProviderError({ message: err instanceof Error ? err.message : undefined });
+
+    const safeDetail = sanitizeEmailLogMessage(
+      deliveryError.providerDetail || deliveryError.message,
+      sensitiveValues
+    );
+
+    console.error(
+      `[EmailService] Pre-launch tickets-live dispatch failed for ${maskEmailForLog(to)} (code=${deliveryError.code}, status=${deliveryError.providerStatusCode ?? 'network'}): ${safeDetail}`
+    );
+
+    throw new EmailDeliveryError(deliveryError.message, {
+      code: deliveryError.code,
+      providerStatusCode: deliveryError.providerStatusCode,
+      providerErrorName: deliveryError.providerErrorName,
+      retryable: deliveryError.retryable,
+      timedOut: deliveryError.timedOut,
+      providerDetail: safeDetail,
+    });
+  }
 }

@@ -28,6 +28,7 @@ export const EventCard: React.FC<EventCardProps> = ({
     };
   }, []);
 
+  const isPreLaunch = event.status === 'PRE_LAUNCH' || Boolean(event.isPreLaunch);
   const eventPath = buildPublicEventPath(event.slug);
 
   const handleShare = async () => {
@@ -85,13 +86,19 @@ export const EventCard: React.FC<EventCardProps> = ({
           }
           imgClassName="group-hover:scale-[1.03] transition-transform duration-500 ease-out"
         >
-          {event.isSoldOut && (
+          {isPreLaunch ? (
+            <div className="absolute top-2.5 right-2.5 z-10">
+              <span className="px-2 py-0.5 rounded bg-indigo-950/90 text-indigo-100 border border-indigo-400/40 font-mono text-[10px] font-bold uppercase tracking-wider backdrop-blur-xs">
+                Pre-launch
+              </span>
+            </div>
+          ) : event.isSoldOut ? (
             <div className="absolute top-2.5 right-2.5 z-10">
               <span className="px-2 py-0.5 rounded bg-black/90 text-white font-mono text-[10px] font-bold uppercase tracking-wider backdrop-blur-xs">
                 Sold Out
               </span>
             </div>
-          )}
+          ) : null}
 
           <div className="absolute inset-0 pointer-events-none border border-black/10 rounded-md z-10" />
         </EventCoverImage>
@@ -136,7 +143,7 @@ export const EventCard: React.FC<EventCardProps> = ({
               to={eventPath}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#1C1F28] hover:bg-stone-900 dark:hover:bg-[#F3F1EC] hover:text-white dark:hover:text-[#121318] hover:border-stone-900 dark:hover:border-[#F3F1EC] text-stone-900 dark:text-[#F3F1EC] text-xs font-mono uppercase font-bold tracking-wider transition-all duration-200 shadow-2xs focus:outline-none focus-visible:ring-2 focus-visible:ring-stone-900 dark:focus-visible:ring-[#F3F1EC]"
             >
-              <span>Find Tickets</span>
+              <span>{isPreLaunch ? 'Preview Event' : 'Find Tickets'}</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
             </Link>
 

@@ -1185,7 +1185,9 @@ describe('Stage 4 P0-04 — Event Cancellation Financial and Admission Safety', 
       );
       expect(seriesUpdateSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.objectContaining({ status: EventStatus.PUBLISHED }),
+          where: expect.objectContaining({
+            status: { in: [EventStatus.PUBLISHED, EventStatus.PRE_LAUNCH] },
+          }),
           data: { status: EventStatus.DRAFT },
         })
       );

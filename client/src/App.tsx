@@ -4,6 +4,7 @@ import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
 import { DiscoverPage } from './pages/DiscoverPage';
 import { EventDetailPage } from './pages/EventDetailPage';
+import { PreLaunchUnsubscribePage } from './pages/PreLaunchUnsubscribePage';
 import { OrdersPage } from './pages/OrdersPage';
 import { TeamsPage } from './pages/TeamsPage';
 import { OrganizerDashboardPage } from './pages/OrganizerDashboardPage';
@@ -51,6 +52,7 @@ export const App: React.FC = () => {
     location.pathname.startsWith('/reset-password') ||
     location.pathname.startsWith('/teams') ||
     location.pathname.startsWith('/terms') ||
+    location.pathname.startsWith('/pre-launch') ||
     location.pathname.startsWith('/staff/invitations');
 
   return (
@@ -73,6 +75,7 @@ export const App: React.FC = () => {
           <Route path="/reset-password" element={<ResetPasswordPage />} />
           <Route path="/events" element={<DiscoverPage />} />
           <Route path="/events/:slug" element={<EventDetailPage />} />
+          <Route path="/pre-launch/unsubscribe" element={<PreLaunchUnsubscribePage />} />
           <Route path="/terms/refund-policy" element={<RefundPolicyPage />} />
           <Route path="/terms/privacy-policy" element={<PrivacyPolicyPage />} />
           <Route path="/terms/terms-of-service" element={<TermsOfServicePage />} />

@@ -121,7 +121,10 @@ export function resolveOrganizerEventUiPermissions(
           perms?.canViewOrders
       ),
     canPublishOrUnpublish: hasFullAuthority,
-    canManageSoldOut: canManageTickets && event.status !== 'CANCELLED',
+    canManageSoldOut:
+      canManageTickets &&
+      event.status !== 'CANCELLED' &&
+      event.status !== 'PRE_LAUNCH',
     canDeleteEvent,
     canViewOrders,
     canAccessFinance: isEventOwner,

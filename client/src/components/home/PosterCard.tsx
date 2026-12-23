@@ -28,6 +28,7 @@ export const PosterCard: React.FC<PosterCardProps> = ({
     return `${day} ${month} || ${year}`;
   };
 
+  const isPreLaunch = event.status === 'PRE_LAUNCH' || Boolean(event.isPreLaunch);
   const venueLabel = event.venueName ? event.venueName.split(',')[0].toUpperCase() : event.city.toUpperCase();
 
   return (
@@ -57,13 +58,19 @@ export const PosterCard: React.FC<PosterCardProps> = ({
           containerClassName="border border-stone-200/80 dark:border-[#2E3446] shadow-inner"
           imgClassName="group-hover:scale-[1.04] transition-transform duration-700 ease-out"
         >
-          {event.isSoldOut && (
+          {isPreLaunch ? (
+            <div className="absolute top-2.5 right-2.5 z-10">
+              <span className="px-2 py-0.5 rounded bg-indigo-950/90 text-indigo-100 border border-indigo-400/40 font-mono text-[10px] font-bold uppercase tracking-wider">
+                Pre-launch
+              </span>
+            </div>
+          ) : event.isSoldOut ? (
             <div className="absolute top-2.5 right-2.5 z-10">
               <span className="px-2 py-0.5 rounded bg-black/90 text-white font-mono text-[10px] font-bold uppercase tracking-wider">
                 Sold Out
               </span>
             </div>
-          )}
+          ) : null}
 
           <div className="absolute inset-0 pointer-events-none border border-black/10 z-10" />
         </EventCoverImage>

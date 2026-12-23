@@ -128,6 +128,7 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
   }
 
   const isPublished = event.status === 'PUBLISHED';
+  const isPreLaunch = event.status === 'PRE_LAUNCH';
   const uiPerms = resolveOrganizerEventUiPermissions(event, user);
   const canManageTicketsOnly = uiPerms.canManageTickets && !uiPerms.canEditDetails;
   const canEditDetailsOnly = uiPerms.canEditDetails && !uiPerms.canManageTickets;
@@ -157,15 +158,27 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2">
-              <span className={`w-2.5 h-2.5 rounded-full ${isPublished ? 'bg-[#D2FF00] animate-pulse' : 'bg-amber-400'}`} />
+              <span
+                className={`w-2.5 h-2.5 rounded-full ${
+                  isPublished
+                    ? 'bg-[#D2FF00] animate-pulse'
+                    : isPreLaunch
+                    ? 'bg-indigo-400 animate-pulse'
+                    : 'bg-amber-400'
+                }`}
+              />
               <span className="font-mono text-xs uppercase tracking-wider font-bold text-white">
-                {isPublished ? 'Live Published Event' : 'Draft Event Preview'}
+                {isPublished
+                  ? 'Live Published Event'
+                  : isPreLaunch
+                  ? 'Pre-launch Event Preview'
+                  : 'Draft Event Preview'}
               </span>
-              {event.isManuallySoldOut ? (
+              {!isPreLaunch && event.isManuallySoldOut ? (
                 <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 font-mono text-[10px] font-bold uppercase tracking-wider">
                   Manually Sold Out
                 </span>
-              ) : event.isSoldOut ? (
+              ) : !isPreLaunch && event.isSoldOut ? (
                 <span className="px-2 py-0.5 rounded-full bg-white/15 border border-white/25 text-gray-100 font-mono text-[10px] font-bold uppercase tracking-wider">
                   Sold Out
                 </span>
@@ -173,7 +186,11 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
             </div>
             <span className="text-gray-600 hidden sm:inline">•</span>
             <span className="text-xs text-gray-400 font-mono hidden md:inline">
-              {isPublished ? 'Live on Outside.vip Catalogue' : 'Hidden from public attendees'}
+              {isPublished
+                ? 'Live on Outside.vip Catalogue'
+                : isPreLaunch
+                ? 'Public preview link active • Ticket sales disabled'
+                : 'Hidden from public attendees'}
             </span>
           </div>
 
@@ -214,6 +231,26 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                 >
                   Unpublish
                 </button>
+              ) : isPreLaunch ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => unpublishMutation.mutate(event.id)}
+                    disabled={unpublishMutation.isPending}
+                    className="px-3 py-1.5 rounded-lg bg-amber-400/10 hover:bg-amber-400/20 text-amber-300 border border-amber-400/30 text-xs font-mono font-semibold uppercase tracking-wider transition-colors disabled:opacity-50"
+                  >
+                    Unpublish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => publishMutation.mutate(event.id)}
+                    disabled={publishMutation.isPending}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#D2FF00] hover:bg-[#BEF200] text-black text-xs font-mono font-bold uppercase tracking-wider transition-all duration-200 shadow-[0_0_15px_rgba(210,255,0,0.3)] disabled:opacity-50"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    {publishMutation.isPending ? 'Publishing...' : 'Publish & Open Sales'}
+                  </button>
+                </>
               ) : (
                 <button
                   type="button"
@@ -227,7 +264,7 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
               )
             )}
 
-            {isPublished && (
+            {(isPublished || isPreLaunch) && (
               <Link
                 to={`/events/${event.slug}`}
                 target="_blank"
@@ -281,13 +318,19 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                   {event.category}
                 </span>
               </div>
-              {event.isSoldOut && (
+              {isPreLaunch ? (
+                <div className="absolute top-3 right-3 z-10">
+                  <span className="px-2.5 py-1 rounded bg-indigo-600 text-white font-mono font-bold text-xs uppercase">
+                    Pre-launch
+                  </span>
+                </div>
+              ) : event.isSoldOut ? (
                 <div className="absolute top-3 right-3 z-10">
                   <span className="px-2.5 py-1 rounded bg-black text-white font-mono font-bold text-xs uppercase">
                     Sold Out
                   </span>
                 </div>
-              )}
+              ) : null}
             </EventCoverImage>
 
             <div className="space-y-2">
@@ -413,6 +456,17 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                 </span>
               </div>
 
+              {isPreLaunch && (
+                <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs">
+                  <span className="font-bold uppercase font-mono text-[11px] block">
+                    Pre-launch Preview Active
+                  </span>
+                  <span className="text-indigo-800">
+                    Attendees can view ticket tiers and prices via the public link, while ticket checkout remains disabled until you publish live.
+                  </span>
+                </div>
+              )}
+
               {event.ticketTiers.length === 0 ? (
                 <div className="p-6 text-center text-xs text-gray-500 border border-dashed border-gray-200 rounded-xl space-y-2">
                   <p>No ticket tiers configured for this event yet.</p>
@@ -432,6 +486,7 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                     const isHidden = Boolean(tier.isHidden) || tier.status === 'HIDDEN';
                     const isSalesDisabled = Boolean(tier.salesDisabled) || tier.status === 'PAUSED';
                     const isSelectable =
+                      !isPreLaunch &&
                       !event.isSoldOut &&
                       !isHidden &&
                       !isSalesDisabled &&

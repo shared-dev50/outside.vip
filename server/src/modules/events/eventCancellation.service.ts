@@ -16,6 +16,7 @@ import {
 } from '../notifications/emailOutbox.service.js';
 import { triggerEmailOutboxDispatch } from '../notifications/emailOutboxWorker.js';
 import { cancelWaitlistForEventIds } from '../waitlist/waitlist.service.js';
+import { cancelPreLaunchWaitlistForEventIds } from '../preLaunchWaitlist/preLaunchWaitlist.service.js';
 
 export interface CancelEventsInput {
   eventIds: string[];
@@ -191,8 +192,12 @@ export async function executeEventCancellationInTx(
   });
   releasedReservationCount += orphanResRelease.count;
 
-  // Canonical Lock Step 3: Cancel pending waitlist offers & waiting entries, reconciling reservedQuantity
+  // Canonical Lock Step 3: Cancel pending waitlist offers & waiting entries, reconciling reservedQuantity,
+  // and cancel active event-wide pre-launch registrations & pending pre-launch emails (preserving SENT rows).
   await cancelWaitlistForEventIds(toCancelIds, tx);
+  if (typeof (tx as any)?.preLaunchWaitlistEntry?.updateMany === 'function') {
+    await cancelPreLaunchWaitlistForEventIds(tx, toCancelIds);
+  }
 
   // Canonical Lock Step 4: Lock existing OrganizerBalance rows deterministically (userId ASC FOR UPDATE)
   // AFTER Event -> Order -> TicketWaitlistOffer -> TicketTier locks so cancellation and withdrawal

@@ -4,8 +4,10 @@ import {
   EmailOutbox,
   EmailOutboxStatus,
   EmailOutboxType,
+  EventStatus,
   OrderRefundStatus,
   OrderStatus,
+  PreLaunchWaitlistEntryStatus,
   Prisma,
 } from '@prisma/client';
 import { prisma } from '../../db/prisma.js';
@@ -14,6 +16,8 @@ import { getRedisClient } from '../../lib/redis.js';
 import {
   buildOrderTicketAccessUrl,
   buildPasswordResetUrl,
+  buildPreLaunchUnsubscribeUrl,
+  buildPublicEventUrl,
   buildSingleTicketAccessUrl,
   BUYER_REFUND_TEMPLATE_VERSION,
   BuyerRefundContentSnapshot,
@@ -34,6 +38,10 @@ import {
   OrderConfirmationSnapshotItem,
   PASSWORD_RESET_TEMPLATE_VERSION,
   PasswordResetContentSnapshot,
+  PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION,
+  PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION,
+  PreLaunchConfirmationContentSnapshot,
+  PreLaunchTicketsLiveContentSnapshot,
   resolveEmailFrom,
   sanitizeEmailLogMessage,
   sendBuyerRefundEmail,
@@ -42,7 +50,10 @@ import {
   sendLatePaymentRefundEmail,
   sendOrderConfirmationEmail,
   sendPasswordResetEmail,
+  sendPreLaunchConfirmationEmail,
+  sendPreLaunchTicketsLiveEmail,
 } from '../../lib/email.service.js';
+import { signPreLaunchUnsubscribeToken } from '../preLaunchWaitlist/preLaunchWaitlist.tokens.js';
 import {
   filterEligiblePdfTickets,
   generateTicketsPdf,
@@ -911,6 +922,259 @@ function isValidBuyerRefundSnapshot(
     typeof candidate.eventTitle === 'string' &&
     typeof candidate.ticketCount === 'number' &&
     typeof candidate.reasonSummary === 'string'
+  );
+}
+
+export function buildPreLaunchConfirmationDedupeKey(entryId: string): string {
+  return `pre_launch_confirmation:${entryId}`;
+}
+
+export function buildPreLaunchConfirmationIdempotencyKey(entryId: string): string {
+  return `pre-launch-confirmation:${entryId}`;
+}
+
+export function buildPreLaunchTicketsLiveDedupeKey(eventId: string, entryId: string): string {
+  return `pre_launch_tickets_live:${eventId}:${entryId}`;
+}
+
+export function buildPreLaunchTicketsLiveIdempotencyKey(
+  eventId: string,
+  entryId: string
+): string {
+  return `pre-launch-tickets-live:${eventId}:${entryId}`;
+}
+
+export async function enqueuePreLaunchConfirmationEmail(
+  tx: Prisma.TransactionClient,
+  params: {
+    eventId: string;
+    entryId: string;
+    recipientEmail: string;
+    recipientName: string;
+    eventTitle: string;
+    eventSlug: string;
+    eventStartAtIso: string | null;
+    eventTimezone: string;
+    venueName: string;
+    city: string;
+    organizerName: string;
+    clientOrigin?: string | null;
+    fromEmail?: string | null;
+  }
+): Promise<{ enqueued: boolean; dedupeKey: string; idempotencyKey: string }> {
+  const dedupeKey = buildPreLaunchConfirmationDedupeKey(params.entryId);
+  const idempotencyKey = buildPreLaunchConfirmationIdempotencyKey(params.entryId);
+  const resolvedFromEmail =
+    (typeof params.fromEmail === 'string'
+      ? params.fromEmail.replace(/[\r\n]+/g, ' ').trim().replace(/^["']+|["']+$/g, '').trim()
+      : '') || resolveEmailFrom();
+
+  const snapshot: PreLaunchConfirmationContentSnapshot = {
+    templateVersion: PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION,
+    eventId: params.eventId,
+    entryId: params.entryId,
+    clientOrigin: normalizeClientOrigin(params.clientOrigin),
+    fromEmail: resolvedFromEmail,
+    recipientName: params.recipientName,
+    eventTitle: params.eventTitle,
+    eventSlug: params.eventSlug,
+    eventStartAtIso: params.eventStartAtIso,
+    eventTimezone: params.eventTimezone || 'UTC',
+    venueName: params.venueName,
+    city: params.city,
+    organizerName: params.organizerName,
+  };
+
+  const result = await tx.emailOutbox.createMany({
+    data: [
+      {
+        dedupeKey,
+        type: EmailOutboxType.PRE_LAUNCH_CONFIRMATION,
+        status: EmailOutboxStatus.PENDING,
+        orderId: null,
+        eventId: params.eventId,
+        preLaunchEntryId: params.entryId,
+        recipientEmail: normalizeEmail(params.recipientEmail),
+        idempotencyKey,
+        templateVersion: snapshot.templateVersion,
+        contentSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+        attempts: 0,
+        maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+        nextAttemptAt: new Date(),
+      },
+    ],
+    skipDuplicates: true,
+  });
+
+  return {
+    enqueued: result.count > 0,
+    dedupeKey,
+    idempotencyKey,
+  };
+}
+
+export async function enqueuePreLaunchTicketsLiveEmails(
+  tx: Prisma.TransactionClient,
+  params: {
+    eventId: string;
+    eventTitle: string;
+    eventSlug: string;
+    eventStartAtIso: string | null;
+    eventTimezone: string;
+    venueName: string;
+    city: string;
+    organizerName: string;
+    clientOrigin?: string | null;
+    fromEmail?: string | null;
+    entries: Array<{
+      id: string;
+      fullName: string;
+      email: string;
+    }>;
+  }
+): Promise<{ enqueuedCount: number }> {
+  if (params.entries.length === 0) {
+    return { enqueuedCount: 0 };
+  }
+
+  const normalizedOrigin = normalizeClientOrigin(params.clientOrigin);
+  const resolvedFromEmail =
+    (typeof params.fromEmail === 'string'
+      ? params.fromEmail.replace(/[\r\n]+/g, ' ').trim().replace(/^["']+|["']+$/g, '').trim()
+      : '') || resolveEmailFrom();
+  const now = new Date();
+
+  const rows = params.entries.map((entry) => {
+    const snapshot: PreLaunchTicketsLiveContentSnapshot = {
+      templateVersion: PRE_LAUNCH_TICKETS_LIVE_TEMPLATE_VERSION,
+      eventId: params.eventId,
+      entryId: entry.id,
+      clientOrigin: normalizedOrigin,
+      fromEmail: resolvedFromEmail,
+      recipientName: entry.fullName,
+      eventTitle: params.eventTitle,
+      eventSlug: params.eventSlug,
+      eventStartAtIso: params.eventStartAtIso,
+      eventTimezone: params.eventTimezone || 'UTC',
+      venueName: params.venueName,
+      city: params.city,
+      organizerName: params.organizerName,
+    };
+
+    return {
+      dedupeKey: buildPreLaunchTicketsLiveDedupeKey(params.eventId, entry.id),
+      type: EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
+      status: EmailOutboxStatus.PENDING,
+      orderId: null,
+      eventId: params.eventId,
+      preLaunchEntryId: entry.id,
+      recipientEmail: normalizeEmail(entry.email),
+      idempotencyKey: buildPreLaunchTicketsLiveIdempotencyKey(params.eventId, entry.id),
+      templateVersion: snapshot.templateVersion,
+      contentSnapshot: snapshot as unknown as Prisma.InputJsonValue,
+      attempts: 0,
+      maxAttempts: EMAIL_OUTBOX_MAX_ATTEMPTS,
+      nextAttemptAt: now,
+    };
+  });
+
+  const result = await tx.emailOutbox.createMany({
+    data: rows,
+    skipDuplicates: true,
+  });
+
+  return { enqueuedCount: result.count };
+}
+
+/**
+ * Cancels PENDING pre-launch outbox emails for the specified event IDs.
+ * Never alters SENT records so previously delivered emails remain recorded as SENT.
+ */
+export async function cancelPendingPreLaunchEmailsForEventIds(
+  tx: Prisma.TransactionClient,
+  eventIds: string[],
+  options?: {
+    types?: EmailOutboxType[];
+    code?: string;
+    message?: string;
+  }
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(eventIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const types = options?.types ?? [EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE];
+  const result = await tx.emailOutbox.updateMany({
+    where: {
+      eventId: { in: uniqueIds },
+      type: { in: types },
+      status: EmailOutboxStatus.PENDING,
+    },
+    data: {
+      status: EmailOutboxStatus.CANCELLED,
+      lockedBy: null,
+      lockedUntil: null,
+      lastErrorCode: options?.code ?? 'EVENT_STATE_CHANGED',
+      lastErrorMessage:
+        options?.message ??
+        'Cancelled pending pre-launch notification because event state changed.',
+    },
+  });
+
+  return result.count;
+}
+
+/**
+ * Cancels PENDING pre-launch outbox emails for a specific registration entry (e.g. on unsubscribe).
+ * Preserves previously SENT records untouched.
+ */
+export async function cancelPendingPreLaunchEmailsForEntryId(
+  tx: Prisma.TransactionClient,
+  entryId: string,
+  reason = 'Registration was unsubscribed before email dispatch.'
+): Promise<number> {
+  const result = await tx.emailOutbox.updateMany({
+    where: {
+      preLaunchEntryId: entryId,
+      type: {
+        in: [
+          EmailOutboxType.PRE_LAUNCH_CONFIRMATION,
+          EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE,
+        ],
+      },
+      status: EmailOutboxStatus.PENDING,
+    },
+    data: {
+      status: EmailOutboxStatus.CANCELLED,
+      lockedBy: null,
+      lockedUntil: null,
+      lastErrorCode: 'ENTRY_UNSUBSCRIBED',
+      lastErrorMessage: reason,
+    },
+  });
+
+  return result.count;
+}
+
+function isValidPreLaunchContentSnapshot(
+  raw: unknown
+): raw is PreLaunchConfirmationContentSnapshot {
+  if (!raw || typeof raw !== 'object') return false;
+  const c = raw as Record<string, unknown>;
+  return (
+    c.templateVersion === PRE_LAUNCH_CONFIRMATION_TEMPLATE_VERSION &&
+    typeof c.eventId === 'string' &&
+    c.eventId.length > 0 &&
+    typeof c.entryId === 'string' &&
+    c.entryId.length > 0 &&
+    typeof c.clientOrigin === 'string' &&
+    c.clientOrigin.length > 0 &&
+    typeof c.fromEmail === 'string' &&
+    c.fromEmail.length > 0 &&
+    typeof c.recipientName === 'string' &&
+    typeof c.eventTitle === 'string' &&
+    c.eventTitle.length > 0 &&
+    typeof c.eventSlug === 'string' &&
+    c.eventSlug.length > 0
   );
 }
 
@@ -1810,6 +2074,250 @@ export async function processClaimedEmailOutboxItem(
       }
 
       return scheduleRetryGuarded(classification.code, classification.message);
+    }
+  }
+
+  if (item.type === EmailOutboxType.PRE_LAUNCH_CONFIRMATION) {
+    if (!isValidPreLaunchContentSnapshot(item.contentSnapshot)) {
+      return markPermanentGuarded(
+        'INVALID_CONTENT_SNAPSHOT',
+        'Stored pre-launch confirmation email content snapshot is invalid.',
+        'CRITICAL',
+        'SNAPSHOT_CORRUPT'
+      );
+    }
+
+    const snapshot = item.contentSnapshot;
+    const entry = await prisma.preLaunchWaitlistEntry.findUnique({
+      where: { id: snapshot.entryId },
+      select: {
+        id: true,
+        status: true,
+        event: {
+          select: {
+            id: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    // Valid ACTIVE registrations remain valid even if an event is temporarily unpublished
+    // back to DRAFT; only cancel confirmation emails if the registration itself is inactive
+    // (UNSUBSCRIBED / CANCELLED) or the event has been CANCELLED.
+    if (
+      !entry ||
+      entry.status !== PreLaunchWaitlistEntryStatus.ACTIVE ||
+      entry.event.status === EventStatus.CANCELLED
+    ) {
+      return markCancelledGuarded(
+        'PRE_LAUNCH_CONFIRMATION_SUPERSEDED',
+        'Superseded pre-launch confirmation email because registration is inactive or event was cancelled.'
+      );
+    }
+
+    const unsubscribeToken = signPreLaunchUnsubscribeToken(entry.id);
+    const unsubscribeUrl = buildPreLaunchUnsubscribeUrl(
+      unsubscribeToken,
+      snapshot.clientOrigin
+    );
+
+    try {
+      const result = await sendPreLaunchConfirmationEmail({
+        to: item.recipientEmail,
+        snapshot,
+        unsubscribeUrl,
+        unsubscribeToken,
+        idempotencyKey: item.idempotencyKey,
+      });
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.SENT,
+          provider: result.provider,
+          providerMessageId: result.messageId,
+          sentAt: result.sentAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        },
+      });
+
+      return updated.count === 0 ? 'leaseLost' : 'accepted';
+    } catch (err) {
+      const classification = classifyOutboxFailure(err, [unsubscribeToken, unsubscribeUrl]);
+      if (
+        classification.disposition === 'CONFIG_FAILURE' ||
+        classification.disposition === 'PAYLOAD_CONFLICT' ||
+        classification.disposition === 'PERMANENT' ||
+        item.attempts >= item.maxAttempts
+      ) {
+        return markPermanentGuarded(
+          classification.code,
+          classification.message,
+          classification.disposition === 'CONFIG_FAILURE' ||
+            classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'CRITICAL'
+            : 'ERROR',
+          classification.disposition === 'CONFIG_FAILURE'
+            ? 'EMAIL_CONFIG_FAILURE'
+            : classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'RESEND_IDEMPOTENCY_PAYLOAD_CONFLICT'
+            : item.attempts >= item.maxAttempts
+            ? 'RETRIES_EXHAUSTED'
+            : 'PERMANENT_DELIVERY_FAILURE'
+        );
+      }
+
+      const delayMs = computeNextRetryDelayMs(item.attempts, options?.randomFn);
+      const nextAttemptAt = new Date(Date.now() + delayMs);
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.PENDING,
+          nextAttemptAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: classification.code,
+          lastErrorMessage: classification.message,
+        },
+      });
+      return updated.count === 0 ? 'leaseLost' : 'retried';
+    }
+  }
+
+  if (item.type === EmailOutboxType.PRE_LAUNCH_TICKETS_LIVE) {
+    if (!isValidPreLaunchContentSnapshot(item.contentSnapshot)) {
+      return markPermanentGuarded(
+        'INVALID_CONTENT_SNAPSHOT',
+        'Stored pre-launch tickets-live email content snapshot is invalid.',
+        'CRITICAL',
+        'SNAPSHOT_CORRUPT'
+      );
+    }
+
+    const snapshot = item.contentSnapshot;
+    const entry = await prisma.preLaunchWaitlistEntry.findUnique({
+      where: { id: snapshot.entryId },
+      select: {
+        id: true,
+        status: true,
+        event: {
+          select: {
+            id: true,
+            slug: true,
+            status: true,
+          },
+        },
+      },
+    });
+
+    if (!entry || entry.status !== PreLaunchWaitlistEntryStatus.ACTIVE) {
+      return markCancelledGuarded(
+        'ENTRY_INACTIVE',
+        'Cancelled pre-launch tickets-live email because the registration is no longer active.'
+      );
+    }
+
+    if (entry.event.status !== EventStatus.PUBLISHED) {
+      return markCancelledGuarded(
+        'EVENT_NOT_PUBLISHED',
+        `Cancelled pre-launch tickets-live email because event status is ${entry.event.status}.`
+      );
+    }
+
+    const unsubscribeToken = signPreLaunchUnsubscribeToken(entry.id);
+    const unsubscribeUrl = buildPreLaunchUnsubscribeUrl(
+      unsubscribeToken,
+      snapshot.clientOrigin
+    );
+    const eventUrl = buildPublicEventUrl(
+      entry.event.slug || snapshot.eventSlug,
+      snapshot.clientOrigin
+    );
+
+    try {
+      const result = await sendPreLaunchTicketsLiveEmail({
+        to: item.recipientEmail,
+        snapshot,
+        eventUrl,
+        unsubscribeUrl,
+        unsubscribeToken,
+        idempotencyKey: item.idempotencyKey,
+      });
+
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.SENT,
+          provider: result.provider,
+          providerMessageId: result.messageId,
+          sentAt: result.sentAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        },
+      });
+
+      return updated.count === 0 ? 'leaseLost' : 'accepted';
+    } catch (err) {
+      const classification = classifyOutboxFailure(err, [unsubscribeToken, unsubscribeUrl]);
+      if (
+        classification.disposition === 'CONFIG_FAILURE' ||
+        classification.disposition === 'PAYLOAD_CONFLICT' ||
+        classification.disposition === 'PERMANENT' ||
+        item.attempts >= item.maxAttempts
+      ) {
+        return markPermanentGuarded(
+          classification.code,
+          classification.message,
+          classification.disposition === 'CONFIG_FAILURE' ||
+            classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'CRITICAL'
+            : 'ERROR',
+          classification.disposition === 'CONFIG_FAILURE'
+            ? 'EMAIL_CONFIG_FAILURE'
+            : classification.disposition === 'PAYLOAD_CONFLICT'
+            ? 'RESEND_IDEMPOTENCY_PAYLOAD_CONFLICT'
+            : item.attempts >= item.maxAttempts
+            ? 'RETRIES_EXHAUSTED'
+            : 'PERMANENT_DELIVERY_FAILURE'
+        );
+      }
+
+      const delayMs = computeNextRetryDelayMs(item.attempts, options?.randomFn);
+      const nextAttemptAt = new Date(Date.now() + delayMs);
+      const updated = await prisma.emailOutbox.updateMany({
+        where: {
+          id: item.id,
+          status: EmailOutboxStatus.PROCESSING,
+          lockedBy: workerId,
+        },
+        data: {
+          status: EmailOutboxStatus.PENDING,
+          nextAttemptAt,
+          lockedBy: null,
+          lockedUntil: null,
+          lastErrorCode: classification.code,
+          lastErrorMessage: classification.message,
+        },
+      });
+      return updated.count === 0 ? 'leaseLost' : 'retried';
     }
   }
 

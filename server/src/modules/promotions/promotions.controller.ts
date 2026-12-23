@@ -20,7 +20,7 @@ import {
 import { extractClientIpForRateLimit } from '../../lib/session.service.js';
 import {
   buildEventSocialMetadata,
-  isEventPubliclyPublished,
+  isEventPubliclyVisible,
   renderCrawlerHtml,
 } from '../events/eventMetadata.service.js';
 
@@ -41,7 +41,7 @@ export async function handleShortLinkRedirect(
 
   // 1. Resolve slug from PromotionSlugRegistry
   const resolved = await resolvePromotionSlug(rawSlug);
-  if (!resolved || !isEventPubliclyPublished(resolved.event)) {
+  if (!resolved || !isEventPubliclyVisible(resolved.event)) {
     // Do not record clicks, set cookies, or redirect to DRAFT/ARCHIVED/CANCELLED event slugs
     res.status(404).json({ error: 'Promotion link not found' });
     return;
@@ -141,8 +141,8 @@ export async function handleShortLinkRedirect(
   const queryString = searchParams.toString();
   const redirectUrl = queryString ? `${targetPath}?${queryString}` : targetPath;
 
-  // 8. If bot crawler and event is PUBLISHED, respond with 302 Location AND crawler-readable HTML metadata body
-  if (isBot && event.status === 'PUBLISHED') {
+  // 8. If bot crawler and event is publicly visible (PUBLISHED or PRE_LAUNCH), respond with 302 Location AND crawler-readable HTML metadata body
+  if (isBot && isEventPubliclyVisible(event)) {
     const metadata = buildEventSocialMetadata(
       {
         title: event.title,

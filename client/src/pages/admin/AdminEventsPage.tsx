@@ -109,6 +109,7 @@ export const AdminEventsPage: React.FC = () => {
         >
           <option value="">All statuses</option>
           <option value="PUBLISHED">PUBLISHED</option>
+          <option value="PRE_LAUNCH">PRE_LAUNCH</option>
           <option value="DRAFT">DRAFT</option>
           <option value="CANCELLED">CANCELLED</option>
           <option value="ARCHIVED">ARCHIVED</option>
@@ -223,7 +224,7 @@ export const AdminEventsPage: React.FC = () => {
                         <span>
                           {ev.city}, {ev.country}
                         </span>
-                        {ev.status === 'PUBLISHED' && (
+                        {(ev.status === 'PUBLISHED' || ev.status === 'PRE_LAUNCH') && (
                           <Link
                             to={`/events/${encodeURIComponent(ev.slug)}`}
                             className="inline-flex items-center gap-0.5 text-[11px] font-medium hover:underline"

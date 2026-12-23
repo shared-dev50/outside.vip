@@ -92,8 +92,9 @@ export function toneForAccountStatus(status: string): 'success' | 'warning' | 'd
   return 'neutral';
 }
 
-export function toneForEventStatus(status: string): 'success' | 'warning' | 'danger' | 'neutral' {
+export function toneForEventStatus(status: string): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
   if (status === 'PUBLISHED') return 'success';
+  if (status === 'PRE_LAUNCH') return 'info';
   if (status === 'DRAFT') return 'warning';
   if (status === 'CANCELLED') return 'danger';
   return 'neutral';

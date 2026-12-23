@@ -13,8 +13,23 @@ export interface EventSocialMetadata {
 }
 
 /**
- * Single authoritative publication-eligibility check for crawler HTML and public social metadata.
- * Only events with status === PUBLISHED may expose public metadata.
+ * Authoritative visibility check for public event pages, Discover listings,
+ * social preview metadata, crawlers, and promotion link redirects.
+ * Both PUBLISHED and PRE_LAUNCH events are publicly visible; DRAFT, ARCHIVED,
+ * and CANCELLED events remain strictly non-public.
+ */
+export function isEventPubliclyVisible(
+  event: { status?: EventStatus | string | null } | null | undefined
+): boolean {
+  return Boolean(
+    event &&
+      (event.status === EventStatus.PUBLISHED || event.status === EventStatus.PRE_LAUNCH)
+  );
+}
+
+/**
+ * Single authoritative publication-eligibility check for active ticket sales
+ * and published-only flows. Only events with status === PUBLISHED are open for ticket sales.
  */
 export function isEventPubliclyPublished(
   event: { status?: EventStatus | string | null } | null | undefined
