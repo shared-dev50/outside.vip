@@ -1,7 +1,13 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { QueryClientContext } from '@tanstack/react-query';
 import { User } from '../types';
-import { api, setActiveCsrfToken } from '../lib/api';
+import {
+  api,
+  setActiveCsrfToken,
+  setSessionExpiredHandler,
+  clearSessionExpiredHandler,
+  SessionExpiredHandler,
+} from '../lib/api';
 import { clearAuthenticatedQueries } from '../lib/queryCache';
 
 interface AuthContextType {
@@ -34,6 +40,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const queryClient = useContext(QueryClientContext);
+  const hasAuthenticatedUserRef = useRef<boolean>(false);
 
   const refreshUser = useCallback(async (): Promise<User | null> => {
     try {
@@ -41,6 +48,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (csrfToken) {
         setActiveCsrfToken(csrfToken);
       }
+      hasAuthenticatedUserRef.current = true;
       setUser((prev) => {
         if (prev && prev.id !== fetchedUser.id) {
           clearAuthenticatedQueries(queryClient);
@@ -49,9 +57,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       return fetchedUser;
     } catch {
+      const wasAuthenticated = hasAuthenticatedUserRef.current;
+      hasAuthenticatedUserRef.current = false;
       setActiveCsrfToken(null);
       setUser(null);
-      clearAuthenticatedQueries(queryClient);
+      if (wasAuthenticated) {
+        clearAuthenticatedQueries(queryClient);
+      }
       return null;
     }
   }, [queryClient]);
@@ -66,9 +78,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (csrfToken) {
           setActiveCsrfToken(csrfToken);
         }
+        hasAuthenticatedUserRef.current = true;
         setUser(fetchedUser);
       } catch {
         if (!isMounted) return;
+        hasAuthenticatedUserRef.current = false;
         setActiveCsrfToken(null);
         setUser(null);
       } finally {
@@ -90,6 +104,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (data.csrfToken) {
       setActiveCsrfToken(data.csrfToken);
     }
+    hasAuthenticatedUserRef.current = true;
     setUser(data.user);
   }, [queryClient]);
 
@@ -108,15 +123,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (data.csrfToken) {
       setActiveCsrfToken(data.csrfToken);
     }
+    hasAuthenticatedUserRef.current = true;
     setUser(data.user);
     return data.user;
   }, [queryClient]);
 
   const clearSessionState = useCallback(() => {
     setActiveCsrfToken(null);
+    if (!hasAuthenticatedUserRef.current) {
+      return;
+    }
+    hasAuthenticatedUserRef.current = false;
     setUser(null);
     clearAuthenticatedQueries(queryClient);
   }, [queryClient]);
+
+  useEffect(() => {
+    const handler: SessionExpiredHandler = () => {
+      clearSessionState();
+    };
+    setSessionExpiredHandler(handler);
+    return () => {
+      clearSessionExpiredHandler(handler);
+    };
+  }, [clearSessionState]);
 
   const register = useCallback(async (input: {
     email: string;
@@ -130,6 +160,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (data.csrfToken) {
       setActiveCsrfToken(data.csrfToken);
     }
+    hasAuthenticatedUserRef.current = true;
     setUser(data.user);
   }, [queryClient]);
 
@@ -138,6 +169,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (data.csrfToken) {
       setActiveCsrfToken(data.csrfToken);
     }
+    hasAuthenticatedUserRef.current = true;
     setUser(data.user);
     return data.user;
   }, []);
@@ -156,6 +188,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Ensure client state clears even if network is offline
     } finally {
+      hasAuthenticatedUserRef.current = false;
       setActiveCsrfToken(null);
       setUser(null);
       clearAuthenticatedQueries(queryClient);

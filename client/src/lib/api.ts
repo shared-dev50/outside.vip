@@ -235,6 +235,129 @@ export function setActiveCsrfToken(token: string | null): void {
   activeCsrfToken = token;
 }
 
+export interface SessionExpiredEvent {
+  endpoint: string;
+  statusCode: number;
+  code?: string;
+  message: string;
+}
+
+export type SessionExpiredHandler = (event: SessionExpiredEvent) => void;
+
+let sessionExpiredHandler: SessionExpiredHandler | null = null;
+
+export function setSessionExpiredHandler(handler: SessionExpiredHandler | null): void {
+  sessionExpiredHandler = handler;
+}
+
+export function clearSessionExpiredHandler(handler: SessionExpiredHandler): void {
+  if (sessionExpiredHandler === handler) {
+    sessionExpiredHandler = null;
+  }
+}
+
+const GENERIC_AUTH_401_CODES = new Set([
+  'UNAUTHORIZED',
+  'UNAUTHENTICATED',
+  'AUTH_REQUIRED',
+  'AUTHENTICATION_REQUIRED',
+  'SESSION_EXPIRED',
+  'SESSION_INVALIDATED',
+]);
+
+const NON_SESSION_EXPIRY_ENDPOINTS = new Set([
+  '/auth/login',
+  '/auth/register',
+  '/auth/otp/request',
+  '/auth/otp/verify',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+  '/auth/reset-password/validate',
+  '/auth/verify-email',
+  '/auth/resend-verification',
+  '/auth/logout',
+  '/auth/csrf',
+]);
+
+const NON_SESSION_EXPIRY_PATH_PATTERNS = [
+  /^\/events\/[^/]+\/verify-password$/i,
+];
+
+const NON_SESSION_EXPIRY_MESSAGE_PATTERNS = [
+  /incorrect password/i,
+  /invalid email or password/i,
+  /current password is incorrect/i,
+  /invalid password/i,
+  /invalid or missing maintenance secret/i,
+];
+
+function normalizeEndpointPath(endpoint: string): string {
+  const withoutQuery = (endpoint || '').split('?')[0].split('#')[0].trim();
+  let path = withoutQuery;
+  if (/^https?:\/\//i.test(path)) {
+    try {
+      path = new URL(path).pathname;
+    } catch {
+      // Keep raw path when URL parsing fails
+    }
+  }
+  if (!path.startsWith('/')) {
+    path = `/${path}`;
+  }
+  if (path === '/api') {
+    return '/';
+  }
+  if (path.startsWith('/api/')) {
+    path = path.slice(4);
+  }
+  return path.replace(/\/+$/, '') || '/';
+}
+
+/**
+ * Distinguishes genuine session-expiry / authentication-required HTTP 401 responses
+ * from business-level or credential-validation 401 responses (such as invalid login
+ * credentials, wrong current password on change-password, or wrong event password).
+ * Never treats 403 Forbidden or any non-401 status as session expiry.
+ */
+export function isSessionExpiredUnauthorizedError(params: {
+  endpoint: string;
+  statusCode: number;
+  code?: string;
+  message?: string;
+}): boolean {
+  if (params.statusCode !== 401) {
+    return false;
+  }
+
+  const normalizedCode = (params.code || '').trim().toUpperCase();
+  if (normalizedCode && !GENERIC_AUTH_401_CODES.has(normalizedCode)) {
+    return false;
+  }
+
+  const path = normalizeEndpointPath(params.endpoint);
+  if (
+    NON_SESSION_EXPIRY_ENDPOINTS.has(path) ||
+    NON_SESSION_EXPIRY_PATH_PATTERNS.some((pattern) => pattern.test(path))
+  ) {
+    return false;
+  }
+
+  const msg = (params.message || '').trim();
+  if (msg && NON_SESSION_EXPIRY_MESSAGE_PATTERNS.some((pattern) => pattern.test(msg))) {
+    return false;
+  }
+
+  return true;
+}
+
+function notifyIfSessionExpired(params: SessionExpiredEvent): void {
+  if (!isSessionExpiredUnauthorizedError(params)) {
+    return;
+  }
+  activeCsrfToken = null;
+  sessionExpiredHandler?.(params);
+}
+
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 async function hydrateCsrfTokenFromSession(): Promise<string | null> {
@@ -349,6 +472,13 @@ async function request<T>(
           ? parsedHeaderRetryAfter
           : undefined;
 
+    notifyIfSessionExpired({
+      endpoint,
+      statusCode,
+      code,
+      message,
+    });
+
     throw new ApiError(message, statusCode, json.error?.details, json.data, code, retryAfter);
   }
 
@@ -438,7 +568,17 @@ function xhrPost<T>(
           parsed?.error?.message ||
           parsed?.message ||
           `Upload failed with status code ${xhr.status}`;
-        reject(new Error(errorMsg));
+        const statusCode = parsed?.error?.statusCode || xhr.status;
+        const code = parsed?.error?.code;
+        if (withCredentials) {
+          notifyIfSessionExpired({
+            endpoint: url,
+            statusCode,
+            code,
+            message: errorMsg,
+          });
+        }
+        reject(new ApiError(errorMsg, statusCode, parsed?.error?.details, parsed?.data, code));
       }
     };
 
@@ -918,9 +1058,22 @@ export const api = {
         const serverJson = await serverRes.json().catch(() => null);
 
         if (!serverRes.ok || !serverJson?.success) {
+          const uploadStatusCode = serverJson?.error?.statusCode || serverRes.status;
+          const uploadErrorMsg =
+            serverJson?.error?.message || directUploadErr?.message || 'Failed to upload cover image';
+          const uploadErrorCode = serverJson?.error?.code;
+          notifyIfSessionExpired({
+            endpoint: '/organizer/upload',
+            statusCode: uploadStatusCode,
+            code: uploadErrorCode,
+            message: uploadErrorMsg,
+          });
           throw new ApiError(
-            serverJson?.error?.message || directUploadErr?.message || 'Failed to upload cover image',
-            serverJson?.error?.statusCode || serverRes.status
+            uploadErrorMsg,
+            uploadStatusCode,
+            serverJson?.error?.details,
+            serverJson?.data,
+            uploadErrorCode
           );
         }
 
