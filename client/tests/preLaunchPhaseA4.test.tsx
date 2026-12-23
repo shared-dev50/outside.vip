@@ -363,12 +363,12 @@ describe('Workstream A Phase A4: Frontend Hardening (C-3 CSRF, C-4 Show on Explo
     vi.restoreAllMocks();
   });
 
-  it('1. C-4: CreateEventPage DRAFT -> PRE_LAUNCH toggle is visually OFF and submits showOnExplore=false', async () => {
+  it('1. C-4 + UX Refinement: CreateEventPage Show on Explore toggle matches Announce submission (default true, keeps Save Draft private)', async () => {
     const owner = makeOwnerUser();
-    const draft = makeDraftEvent();
+    const draft = makeDraftEvent({ showOnExplore: false });
     vi.spyOn(api.organizer, 'getEvent').mockResolvedValue({ event: draft });
     const updateSpy = vi.spyOn(api.organizer, 'updateEvent').mockResolvedValue({
-      event: { ...draft, status: 'PRE_LAUNCH', isPreLaunch: true, showOnExplore: false },
+      event: { ...draft, status: 'PRE_LAUNCH', isPreLaunch: true, showOnExplore: true },
     } as any);
 
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -403,7 +403,7 @@ describe('Workstream A Phase A4: Frontend Hardening (C-3 CSRF, C-4 Show on Explo
       await new Promise((r) => setTimeout(r, 30));
     });
 
-    // Navigate to Step 4 to inspect Show on Explore toggle
+    // Navigate to Step 4 to inspect Show on Explore toggle (defaults ON for Announce)
     const step4Btn = container.findAll(
       (el) => el.tagName === 'BUTTON' && el.textContent.includes('Discovery Preview')
     )[0];
@@ -412,13 +412,14 @@ describe('Workstream A Phase A4: Frontend Hardening (C-3 CSRF, C-4 Show on Explo
     });
 
     const toggle = container.findByTestId('show-on-explore-toggle')!;
-    expect(toggle.disabled).toBe(true);
-    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(true);
 
-    // Click Launch Pre-launch -> submitted showOnExplore MUST be false (matching toggle!)
-    const preLaunchBtn = container.findByTestId('header-pre-launch-btn')!;
+    // Click Announce Event -> submitted showOnExplore MUST match toggle (true)!
+    const announceBtn = container.findByTestId('header-pre-launch-btn')!;
+    expect(announceBtn.textContent).toContain('Announce Event');
     await act(async () => {
-      preLaunchBtn.click();
+      announceBtn.click();
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 30));
@@ -427,7 +428,7 @@ describe('Workstream A Phase A4: Frontend Hardening (C-3 CSRF, C-4 Show on Explo
     expect(updateSpy).toHaveBeenCalledTimes(1);
     const submittedPayload = updateSpy.mock.calls[0][1] as any;
     expect(submittedPayload.status).toBe('PRE_LAUNCH');
-    expect(submittedPayload.showOnExplore).toBe(false);
+    expect(submittedPayload.showOnExplore).toBe(true);
   });
 
   it('2. C-3: Direct-link PreLaunchUnsubscribePage auto-hydrates CSRF on 403 CSRF_TOKEN_MISSING and retries once cleanly', async () => {

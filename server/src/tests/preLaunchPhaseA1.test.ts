@@ -248,11 +248,11 @@ describe('Workstream A Phase A1: PRE_LAUNCH Event Lifecycle, Discover Visibility
       .send({});
     expect(adminPreLaunchRes.status).toBe(403);
 
-    // Owner transitions DRAFT -> PRE_LAUNCH (succeeds even with paid tiers & no Stripe Connect!)
+    // Owner transitions DRAFT -> PRE_LAUNCH with explicit showOnExplore=false (direct link only; succeeds without Stripe Connect!)
     const preLaunchRes = await request(app)
       .post(`/api/organizer/events/${ev.id}/pre-launch`)
       .set('Authorization', ownerAuth)
-      .send({});
+      .send({ showOnExplore: false });
     expect(preLaunchRes.status).toBe(200);
     expect(preLaunchRes.body.data.event.status).toBe(EventStatus.PRE_LAUNCH);
     const lockedSlug = preLaunchRes.body.data.event.slug;

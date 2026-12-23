@@ -842,6 +842,30 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
       ...eventWithoutSecret
     } = event;
     const canSeePreLaunchBroadcast = isOwner || req.user!.role === 'ADMIN';
+    let preLaunchWaitlistActiveCount = 0;
+    let preLaunchWaitlistTotalCount = 0;
+    if (
+      canSeePreLaunchBroadcast &&
+      prisma.preLaunchWaitlistEntry &&
+      typeof prisma.preLaunchWaitlistEntry.groupBy === 'function'
+    ) {
+      try {
+        const preLaunchGrouped = await prisma.preLaunchWaitlistEntry.groupBy({
+          by: ['status'],
+          where: { eventId: event.id },
+          _count: { id: true },
+        });
+        for (const row of preLaunchGrouped) {
+          preLaunchWaitlistTotalCount += row._count.id;
+          if (row.status === 'ACTIVE') {
+            preLaunchWaitlistActiveCount += row._count.id;
+          }
+        }
+      } catch {
+        // Ignore in isolated unit test mocks without preLaunchWaitlistEntry
+      }
+    }
+
     const sanitizedEvent = {
       ...eventWithoutSecret,
       coverImageUrl: sanitizePersistedHttpUrl(event.coverImageUrl) ?? '',
@@ -870,6 +894,8 @@ export async function getOrganizerEventById(req: Request, res: Response, next: N
             preLaunchBroadcastEnqueuedAt: rawPreLaunchBroadcastEnqueuedAt,
             preLaunchBroadcastRecipientCount: rawPreLaunchBroadcastRecipientCount,
             preLaunchBroadcastError: rawPreLaunchBroadcastError,
+            preLaunchWaitlistActiveCount,
+            preLaunchWaitlistTotalCount,
           }
         : {}),
     };
@@ -1154,10 +1180,11 @@ export async function createOrganizerEvent(req: Request, res: Response, next: Ne
       }
     }
 
-    // C-4: New Draft and Pre-launch events default to private visibility (showOnExplore=false)
-    // unless explicitly opted in; directly created Published events preserve the existing default (true).
+    // Drafts default to private visibility (false); explicitly creating or announcing
+    // into PRE_LAUNCH or PUBLISHED defaults showOnExplore to true unless opted out.
     const resolvedShowOnExplore =
-      input.showOnExplore ?? (input.status === EventStatus.PUBLISHED);
+      input.showOnExplore ??
+      (input.status === EventStatus.PUBLISHED || input.status === EventStatus.PRE_LAUNCH);
 
     const baseSlug = generateEventBaseSlug(input.title);
 
@@ -2155,6 +2182,13 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
                 })
               : undefined;
 
+          const resolvedOccShowOnExplore =
+            input.showOnExplore !== undefined
+              ? input.showOnExplore
+              : occ.status === EventStatus.DRAFT && occNextStatus === EventStatus.PRE_LAUNCH
+                ? true
+                : undefined;
+
           const occData = {
             ...(input.title !== undefined && { title: input.title }),
             ...(occNextSlug !== undefined && { slug: occNextSlug }),
@@ -2181,7 +2215,7 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
             ...(input.status !== undefined &&
               input.status !== EventStatus.CANCELLED &&
               occ.status !== EventStatus.CANCELLED && { status: input.status }),
-            ...(input.showOnExplore !== undefined && { showOnExplore: input.showOnExplore }),
+            ...(resolvedOccShowOnExplore !== undefined && { showOnExplore: resolvedOccShowOnExplore }),
             ...(input.hideGuestCount !== undefined && { hideGuestCount: input.hideGuestCount }),
             ...(isPasswordProtected !== undefined && { isPasswordProtected }),
             ...(passwordHash !== undefined && { passwordHash }),
@@ -2282,6 +2316,13 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
         timezone: input.timezone ?? existingEvent.timezone,
       });
 
+      const resolvedPrimaryShowOnExplore =
+        input.showOnExplore !== undefined
+          ? input.showOnExplore
+          : lockedPrimary.status === EventStatus.DRAFT && input.status === EventStatus.PRE_LAUNCH
+            ? true
+            : undefined;
+
       const primaryData = {
         ...(input.title !== undefined && { title: input.title }),
         ...(primaryNextSlug !== undefined && { slug: primaryNextSlug }),
@@ -2311,7 +2352,9 @@ export async function updateOrganizerEvent(req: Request, res: Response, next: Ne
         ...(input.dressCode !== undefined && { dressCode: input.dressCode }),
         ...(input.status !== undefined &&
           input.status !== EventStatus.CANCELLED && { status: input.status }),
-        ...(input.showOnExplore !== undefined && { showOnExplore: input.showOnExplore }),
+        ...(resolvedPrimaryShowOnExplore !== undefined && {
+          showOnExplore: resolvedPrimaryShowOnExplore,
+        }),
         ...(input.hideGuestCount !== undefined && { hideGuestCount: input.hideGuestCount }),
         ...(isPasswordProtected !== undefined && { isPasswordProtected }),
         ...(passwordHash !== undefined && { passwordHash }),
@@ -2759,9 +2802,18 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
               timezone: occ.timezone,
             });
 
+            const resolvedSeriesPreLaunchShowOnExplore =
+              body.showOnExplore !== undefined
+                ? body.showOnExplore
+                : occ.status === EventStatus.DRAFT
+                  ? true
+                  : undefined;
+
             const preLaunchData: Prisma.EventUpdateManyMutationInput = {
               status: EventStatus.PRE_LAUNCH,
-              ...(body.showOnExplore !== undefined ? { showOnExplore: body.showOnExplore } : {}),
+              ...(resolvedSeriesPreLaunchShowOnExplore !== undefined
+                ? { showOnExplore: resolvedSeriesPreLaunchShowOnExplore }
+                : {}),
             };
 
             if (repairedSlug) {
@@ -2800,7 +2852,7 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
             ...updated,
             ticketTiers: updated?.ticketTiers?.map(normalizeTicketTierFlags) ?? [],
           }),
-          message: `All ${seriesOccurrences.length} series occurrences are now live in Pre-launch mode.`,
+          message: `All ${seriesOccurrences.length} series occurrences announced! Public pre-launch previews are now live.`,
         },
       });
       return;
@@ -2849,9 +2901,18 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
           timezone: fresh.timezone,
         });
 
+        const resolvedPreLaunchShowOnExplore =
+          body.showOnExplore !== undefined
+            ? body.showOnExplore
+            : fresh.status === EventStatus.DRAFT
+              ? true
+              : undefined;
+
         const preLaunchData: Prisma.EventUpdateManyMutationInput = {
           status: EventStatus.PRE_LAUNCH,
-          ...(body.showOnExplore !== undefined ? { showOnExplore: body.showOnExplore } : {}),
+          ...(resolvedPreLaunchShowOnExplore !== undefined
+            ? { showOnExplore: resolvedPreLaunchShowOnExplore }
+            : {}),
         };
 
         if (repairedSlug) {
@@ -2903,7 +2964,7 @@ export async function preLaunchEvent(req: Request, res: Response, next: NextFunc
           ...updated,
           ticketTiers: updated?.ticketTiers?.map(normalizeTicketTierFlags) ?? [],
         }),
-        message: 'Event is now live in Pre-launch mode!',
+        message: 'Event announced! Your public pre-launch preview page is now live.',
       },
     });
   } catch (error) {

@@ -480,7 +480,7 @@ describe('Workstream A Phase A4: Pre-deployment Hardening', () => {
     expect(okUnsub.body.data.status).toBe(PreLaunchWaitlistEntryStatus.UNSUBSCRIBED);
   });
 
-  it('5. C-4: New Draft events default to private (showOnExplore=false) and stay private on DRAFT -> PRE_LAUNCH until explicitly opted in', async () => {
+  it('5. C-4 + UX Refinement: New Draft defaults private (showOnExplore=false), announcing defaults true unless opted out, and editing PRE_LAUNCH preserves visibility', async () => {
     const createDraftRes = await request(app)
       .post('/api/organizer/events')
       .set('Authorization', ownerAuth)
@@ -505,28 +505,59 @@ describe('Workstream A Phase A4: Pre-deployment Hardening', () => {
     createdEventIds.push(createdEv.id);
     expect(createdEv.showOnExplore).toBe(false);
 
-    // Move DRAFT -> PRE_LAUNCH without enabling Discover: remains private on Discover, works via direct link
-    const preLaunchRes = await request(app)
+    // Move DRAFT -> PRE_LAUNCH (Announce Event) with default payload -> defaults showOnExplore=true
+    const announceDefaultRes = await request(app)
       .post(`/api/organizer/events/${createdEv.id}/pre-launch`)
       .set('Authorization', ownerAuth)
       .send({});
-    expect(preLaunchRes.status).toBe(200);
-    expect(preLaunchRes.body.data.event.status).toBe(EventStatus.PRE_LAUNCH);
-    expect(preLaunchRes.body.data.event.showOnExplore).toBe(false);
+    expect(announceDefaultRes.status).toBe(200);
+    expect(announceDefaultRes.body.data.event.status).toBe(EventStatus.PRE_LAUNCH);
+    expect(announceDefaultRes.body.data.event.showOnExplore).toBe(true);
 
-    const discoverBefore = await request(app).get('/api/events?limit=100');
-    expect(discoverBefore.body.data.events.some((e: any) => e.id === createdEv.id)).toBe(false);
+    const discoverVisible = await request(app).get('/api/events?limit=100');
+    expect(discoverVisible.body.data.events.some((e: any) => e.id === createdEv.id)).toBe(true);
 
-    // Explicit organizer opt-in exposes on Discover
-    const optInRes = await request(app)
-      .patch(`/api/organizer/events/${createdEv.id}`)
+    // Explicit opt-out (showOnExplore=false) when announcing a DRAFT is respected
+    const optOutDraftRes = await request(app)
+      .post('/api/organizer/events')
       .set('Authorization', ownerAuth)
-      .send({ showOnExplore: true });
-    expect(optInRes.status).toBe(200);
-    expect(optInRes.body.data.event.showOnExplore).toBe(true);
+      .send({
+        title: `Direct Link Only Draft ${runId}`,
+        description: 'Announced as direct-link-only',
+        category: EventCategory.MUSIC,
+        coverImageUrl: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819',
+        venueName: 'Secret Loft',
+        venueAddress: '20 Loft Lane',
+        city: `DirectCity-${runId}`,
+        country: 'United States',
+        startAt: futureStart.toISOString(),
+        endAt: futureEnd.toISOString(),
+        status: 'DRAFT',
+        ticketTiers: [{ name: 'GA', priceInCents: 0, totalCapacity: 50, maxPerOrder: 4 }],
+      });
+    expect(optOutDraftRes.status).toBe(201);
+    const optOutEv = optOutDraftRes.body.data.event;
+    createdEventIds.push(optOutEv.id);
+    expect(optOutEv.showOnExplore).toBe(false);
 
-    const discoverAfter = await request(app).get('/api/events?limit=100');
-    expect(discoverAfter.body.data.events.some((e: any) => e.id === createdEv.id)).toBe(true);
+    const announceDirectRes = await request(app)
+      .post(`/api/organizer/events/${optOutEv.id}/pre-launch`)
+      .set('Authorization', ownerAuth)
+      .send({ showOnExplore: false });
+    expect(announceDirectRes.status).toBe(200);
+    expect(announceDirectRes.body.data.event.status).toBe(EventStatus.PRE_LAUNCH);
+    expect(announceDirectRes.body.data.event.showOnExplore).toBe(false);
+
+    // Editing PRE_LAUNCH event without showOnExplore preserves existing false visibility
+    const editPreLaunchRes = await request(app)
+      .put(`/api/organizer/events/${optOutEv.id}`)
+      .set('Authorization', ownerAuth)
+      .send({ title: `Direct Link Updated ${runId}` });
+    expect(editPreLaunchRes.status).toBe(200);
+    expect(editPreLaunchRes.body.data.event.showOnExplore).toBe(false);
+
+    const discoverStillHidden = await request(app).get('/api/events?limit=100');
+    expect(discoverStillHidden.body.data.events.some((e: any) => e.id === optOutEv.id)).toBe(false);
   });
 
   it('6. S-1: Outbound confirmation & launch email URLs always use canonical env.CLIENT_URL and reject invalid snapshots', async () => {
@@ -618,6 +649,25 @@ describe('Workstream A Phase A4: Pre-deployment Hardening', () => {
       },
     });
 
+    await prisma.preLaunchWaitlistEntry.createMany({
+      data: [
+        {
+          eventId: ev.id,
+          fullName: 'Active Subscriber',
+          email: `active_count_${runId}@example.com`,
+          normalizedEmail: `active_count_${runId}@example.com`,
+          status: PreLaunchWaitlistEntryStatus.ACTIVE,
+        },
+        {
+          eventId: ev.id,
+          fullName: 'Unsubscribed Subscriber',
+          email: `unsub_count_${runId}@example.com`,
+          normalizedEmail: `unsub_count_${runId}@example.com`,
+          status: PreLaunchWaitlistEntryStatus.UNSUBSCRIBED,
+        },
+      ],
+    });
+
     await prisma.eventTeamMember.create({
       data: {
         eventId: ev.id,
@@ -644,7 +694,7 @@ describe('Workstream A Phase A4: Pre-deployment Hardening', () => {
     });
     expect(auditRow).not.toBeNull();
 
-    // Event Admin GET /api/organizer/events/:id strips ALL owner-only preLaunch broadcast fields
+    // Event Admin GET /api/organizer/events/:id strips ALL owner-only preLaunch broadcast & subscriber count fields
     const evAdminGet = await request(app)
       .get(`/api/organizer/events/${ev.id}`)
       .set('Authorization', eventAdminAuth);
@@ -657,8 +707,10 @@ describe('Workstream A Phase A4: Pre-deployment Hardening', () => {
     expect(evAdminData.preLaunchBroadcastLeaseUntil).toBeUndefined();
     expect(evAdminData.preLaunchBroadcastRecipientCount).toBeUndefined();
     expect(evAdminData.preLaunchBroadcastError).toBeUndefined();
+    expect(evAdminData.preLaunchWaitlistActiveCount).toBeUndefined();
+    expect(evAdminData.preLaunchWaitlistTotalCount).toBeUndefined();
 
-    // Owner GET /api/organizer/events/:id receives owner-only broadcast fields (never leaseUntil or notifiedByUserId)
+    // Owner and Platform Admin GET /api/organizer/events/:id receive broadcast & subscriber counts (never PII or leaseUntil)
     const ownerGet = await request(app)
       .get(`/api/organizer/events/${ev.id}`)
       .set('Authorization', ownerAuth);
@@ -667,6 +719,15 @@ describe('Workstream A Phase A4: Pre-deployment Hardening', () => {
       PreLaunchBroadcastStatus.ENQUEUE_FAILED
     );
     expect(ownerGet.body.data.event.preLaunchBroadcastLeaseUntil).toBeUndefined();
+    expect(ownerGet.body.data.event.preLaunchWaitlistActiveCount).toBe(1);
+    expect(ownerGet.body.data.event.preLaunchWaitlistTotalCount).toBe(2);
+
+    const adminGet = await request(app)
+      .get(`/api/organizer/events/${ev.id}`)
+      .set('Authorization', platformAdminAuth);
+    expect(adminGet.status).toBe(200);
+    expect(adminGet.body.data.event.preLaunchWaitlistActiveCount).toBe(1);
+    expect(adminGet.body.data.event.preLaunchWaitlistTotalCount).toBe(2);
 
     // GET /api/pre-launch-waitlist/unsubscribe enforces Redis IP rate limit
     const dummyToken = signPreLaunchUnsubscribeToken('00000000-0000-0000-0000-000000000000');

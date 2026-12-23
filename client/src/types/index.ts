@@ -209,6 +209,12 @@ export interface Event {
   isManuallySoldOut?: boolean;
   manuallySoldOutAt?: string | null;
   preLaunchNotifiedAt?: string | null;
+  preLaunchBroadcastStatus?: PreLaunchBroadcastStatus;
+  preLaunchBroadcastEnqueuedAt?: string | null;
+  preLaunchBroadcastRecipientCount?: number | null;
+  preLaunchBroadcastError?: string | null;
+  preLaunchWaitlistActiveCount?: number;
+  preLaunchWaitlistTotalCount?: number;
   createdAt?: string;
   updatedAt?: string;
 }

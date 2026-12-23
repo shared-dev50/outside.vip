@@ -618,13 +618,13 @@ describe('Workstream A Phase A1: Frontend Pre-launch UI & Controls', () => {
     });
   });
 
-  it('5. CreateEventPage disables Show on Explore in DRAFT and enables it in PRE_LAUNCH', async () => {
+  it('5. CreateEventPage exposes Announce Event for DRAFT, defaults Show on Explore ON for announcement while keeping drafts private, and preserves PRE_LAUNCH visibility', async () => {
     const owner = makeOwnerUser();
     const draftEvent = makePreLaunchEvent({
       id: 'evt-draft-1',
       status: 'DRAFT',
       isPreLaunch: false,
-      showOnExplore: true,
+      showOnExplore: false,
     });
     vi.spyOn(api.organizer, 'getEvent').mockResolvedValue({ event: draftEvent });
 
@@ -660,8 +660,10 @@ describe('Workstream A Phase A1: Frontend Pre-launch UI & Controls', () => {
       await new Promise((r) => setTimeout(r, 30));
     });
 
-    // Header should expose Launch Pre-launch button for DRAFT
-    expect(container!.findByTestId('header-pre-launch-btn')).toBeDefined();
+    // Header should expose Announce Event button for DRAFT
+    const announceHeaderBtn = container!.findByTestId('header-pre-launch-btn');
+    expect(announceHeaderBtn).toBeDefined();
+    expect(announceHeaderBtn!.textContent).toContain('Announce Event');
 
     // Navigate to Step 4 (Discovery Preview) via wizard step button
     const step4Btn = container!.findAll(
@@ -674,10 +676,11 @@ describe('Workstream A Phase A1: Frontend Pre-launch UI & Controls', () => {
 
     const toggleInDraft = container!.findByTestId('show-on-explore-toggle');
     expect(toggleInDraft).toBeDefined();
-    expect(toggleInDraft!.disabled).toBe(true);
-    expect(container!.textContent).toContain('Draft events are always private');
+    expect(toggleInDraft!.disabled).toBe(false);
+    expect(toggleInDraft!.checked).toBe(true);
+    expect(container!.textContent).toContain('Draft events always remain private');
 
-    // Now render an existing PRE_LAUNCH event -> toggle must be enabled & public link banner visible
+    // Now render an existing PRE_LAUNCH event -> toggle preserves persisted false/true & public link banner is visible
     await act(async () => {
       root!.unmount();
       root = null;

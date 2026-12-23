@@ -569,14 +569,27 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(payload),
       }),
-    preLaunchEvent: (id: string, preLaunchSeries?: boolean) =>
-      request<{ event: Event; message: string }>(
-        `/organizer/events/${id}/pre-launch${preLaunchSeries ? '?preLaunchSeries=true' : ''}`,
+    preLaunchEvent: (
+      id: string,
+      preLaunchSeriesOrOptions?:
+        | boolean
+        | { preLaunchSeries?: boolean; showOnExplore?: boolean }
+    ) => {
+      const options =
+        typeof preLaunchSeriesOrOptions === 'boolean'
+          ? { preLaunchSeries: preLaunchSeriesOrOptions }
+          : preLaunchSeriesOrOptions || {};
+      const query = options.preLaunchSeries ? '?preLaunchSeries=true' : '';
+      const hasBody =
+        options.preLaunchSeries !== undefined || options.showOnExplore !== undefined;
+      return request<{ event: Event; message: string }>(
+        `/organizer/events/${id}/pre-launch${query}`,
         {
           method: 'POST',
-          ...(preLaunchSeries ? { body: JSON.stringify({ preLaunchSeries: true }) } : {}),
+          ...(hasBody ? { body: JSON.stringify(options) } : {}),
         }
-      ),
+      );
+    },
     publishEvent: (
       id: string,
       publishSeriesOrOptions?: boolean | import('../types').PublishEventOptions

@@ -8,6 +8,7 @@ import { invalidateEventAvailabilityQueries } from '../lib/queryCache';
 import { TicketTier, User } from '../types';
 import { calculateDisplayPriceFromGross, calculateCheckoutFeeBreakdown, formatPrice as formatSafePrice } from '../lib/fees';
 import { EventCoverImage } from '../components/events/EventCoverImage';
+import { OpenTicketSalesModal } from '../components/organizer/OpenTicketSalesModal';
 import { sanitizeExternalHttpUrl } from '../lib/utils';
 import {
   Calendar,
@@ -34,6 +35,7 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
   const user = initialUser !== undefined ? initialUser : auth?.user;
 
   const [selectedQuantities, setSelectedQuantities] = useState<Record<string, number>>({});
+  const [isOpenSalesOpen, setIsOpenSalesOpen] = useState(false);
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Fetch organizer event by ID (authenticated, works for unpublished drafts)
@@ -243,12 +245,13 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
                   </button>
                   <button
                     type="button"
-                    onClick={() => publishMutation.mutate(event.id)}
-                    disabled={publishMutation.isPending}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#D2FF00] hover:bg-[#BEF200] text-black text-xs font-mono font-bold uppercase tracking-wider transition-all duration-200 shadow-[0_0_15px_rgba(210,255,0,0.3)] disabled:opacity-50"
+                    data-testid="preview-open-sales-btn"
+                    onClick={() => setIsOpenSalesOpen(true)}
+                    disabled={unpublishMutation.isPending}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#D2FF00] hover:bg-[#BEF200] text-black text-xs font-mono font-bold uppercase tracking-wider transition-all duration-200 shadow-[0_0_15px_rgba(210,255,0,0.3)] disabled:opacity-50 cursor-pointer"
                   >
                     <Globe className="w-3.5 h-3.5" />
-                    {publishMutation.isPending ? 'Publishing...' : 'Publish & Open Sales'}
+                    Publish &amp; Open Sales
                   </button>
                 </>
               ) : (
@@ -615,6 +618,36 @@ export const EventPreviewPage: React.FC<EventPreviewPageProps> = ({ initialUser 
           </div>
         </div>
       </div>
+
+      <OpenTicketSalesModal
+        isOpen={isOpenSalesOpen}
+        onClose={() => setIsOpenSalesOpen(false)}
+        event={
+          event
+            ? {
+                id: event.id,
+                title: event.title,
+                slug: event.slug,
+                seriesId: event.seriesId,
+                ticketTiers: event.ticketTiers,
+                preLaunchBroadcastStatus: event.preLaunchBroadcastStatus,
+                preLaunchWaitlistActiveCount: event.preLaunchWaitlistActiveCount,
+              }
+            : null
+        }
+        onPublished={({ publishedMessage, notifyMessage, notifyErrorMessage }) => {
+          setNotification({
+            type: notifyErrorMessage ? 'error' : 'success',
+            message: notifyErrorMessage || notifyMessage || publishedMessage,
+          });
+        }}
+        onPublishError={(msg) =>
+          setNotification({
+            type: 'error',
+            message: msg,
+          })
+        }
+      />
     </div>
   );
 };
