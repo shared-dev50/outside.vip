@@ -3,6 +3,7 @@ import {
   adminActivityQuerySchema,
   adminEventsQuerySchema,
   adminFinanceQuerySchema,
+  adminStripePlatformBalanceQuerySchema,
   adminOrdersQuerySchema,
   adminOrganizerDetailQuerySchema,
   adminOrganizerEventsQuerySchema,
@@ -12,6 +13,7 @@ import {
   adminUsersQuerySchema,
 } from './admin.schemas.js';
 import { getAdminFinanceReport, getAdminOverview } from './admin.service.js';
+import { getAdminStripePlatformBalance } from './admin.treasury.service.js';
 import {
   getAdminOrganizerDetail,
   listAdminOrganizerEvents,
@@ -55,6 +57,27 @@ export async function handleGetAdminFinance(
     res.json({
       success: true,
       data: report,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function handleGetAdminStripePlatformBalance(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const query = adminStripePlatformBalanceQuerySchema.parse({
+      refresh: req.query.refresh,
+    });
+    const snapshot = await getAdminStripePlatformBalance({
+      refresh: query.refresh,
+    });
+    res.json({
+      success: true,
+      data: snapshot,
     });
   } catch (error) {
     next(error);

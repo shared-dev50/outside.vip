@@ -61,6 +61,7 @@ import type {
   AdminAccountStatus,
   AdminEventsListData,
   AdminFinanceReportData,
+  AdminStripePlatformBalanceData,
   AdminOrderItem,
   AdminOrdersListData,
   AdminOrganizerDetailData,
@@ -1708,6 +1709,14 @@ export const api = {
       if (params?.endDate) query.append('endDate', params.endDate);
       const queryStr = query.toString() ? `?${query.toString()}` : '';
       return request<AdminFinanceReportData>(`/admin/finance${queryStr}`);
+    },
+    getStripePlatformBalance: async (params?: {
+      refresh?: boolean;
+    }): Promise<AdminStripePlatformBalanceData> => {
+      const queryStr = params?.refresh ? '?refresh=true' : '';
+      return request<AdminStripePlatformBalanceData>(
+        `/admin/finance/stripe-platform-balance${queryStr}`
+      );
     },
     listOrganizers: async (params?: {
       search?: string;

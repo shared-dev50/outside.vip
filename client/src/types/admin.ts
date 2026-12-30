@@ -186,6 +186,73 @@ export interface AdminFinanceReportData {
   currencies: AdminCurrencyFinanceReport[];
 }
 
+export interface AdminStripePlatformPayoutItem {
+  id: string;
+  amountInCents: number;
+  currency: 'USD';
+  status: string;
+  createdAt: string;
+  arrivalDate: string | null;
+  method: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+}
+
+export interface AdminStripePlatformBalanceData {
+  currency: 'USD';
+  lastUpdatedAt: string;
+  cached: boolean;
+  cacheTtlSeconds: number;
+  stripeStatus: {
+    available: boolean;
+    errorCode: string | null;
+    errorMessage: string | null;
+  };
+  stripeBalance: {
+    availableInCents: number;
+    pendingInCents: number;
+  } | null;
+  bankPayouts: {
+    totalPaidOutInCents: number;
+    paidOutCount: number;
+    pendingInCents: number;
+    pendingCount: number;
+    failedInCents: number;
+    failedCount: number;
+    canceledInCents: number;
+    canceledCount: number;
+    scannedPayoutCount: number;
+    isPartialHistory: boolean;
+    recentPayouts: AdminStripePlatformPayoutItem[];
+  } | null;
+  organizerFunds: {
+    isSnapshot: true;
+    organizerCount: number;
+    pendingTransferInCents: number;
+    availableForTransferInCents: number;
+    inFlightTransfersInCents: number;
+    inFlightTransferCount: number;
+    reconciliationRequiredTransferCount: number;
+    totalOwedInPlatformInCents: number;
+    alreadyTransferredInCents: number;
+    transferredNetByTransfersInCents: number;
+    transferLedgerVarianceInCents: number;
+    succeededTransferCount: number;
+    reversedTransferCount: number;
+    failedTransferCount: number;
+    failedTransferAmountInCents: number;
+    recoverableLiabilityInCents: number;
+  };
+  outsideVip: {
+    isAllTimeUsdLedger: true;
+    platformFeeInCents: number;
+    serviceFeeInCents: number;
+    grossOutsideVipFeeRevenueInCents: number;
+    refundFeeReversalsInCents: number;
+    outsideVipNetFeeRevenueInCents: number;
+  };
+}
+
 export type AdminAccountStatus = 'ACTIVE' | 'SUSPENDED' | 'DISABLED';
 
 export type AdminOrganizerVerificationFilter =
