@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '../src/context/AuthContext';
-import { OrdersPage } from '../src/pages/OrdersPage';
+import { ORGANIZER_ORDERS_POLL_INTERVAL_MS, OrdersPage } from '../src/pages/OrdersPage';
 import { AdminOrdersPage } from '../src/pages/admin/AdminOrdersPage';
 import { getOrganizerOrderCheckInDisplay } from '../src/components/orders/OrganizerOrderCheckInDialog';
 import { api } from '../src/lib/api';
@@ -335,6 +335,7 @@ class MiniElement extends MiniNode {
 class MiniDocument extends MiniNode {
   defaultView: any = null;
   activeElement: any = null;
+  visibilityState: 'visible' | 'hidden' = 'visible';
   body: MiniElement;
   head: MiniElement;
   documentElement: MiniElement;
@@ -355,6 +356,13 @@ class MiniDocument extends MiniNode {
   removeEventListener(type: string, fn: (e: any) => void) {
     if (!this.listeners[type]) return;
     this.listeners[type] = this.listeners[type].filter((f) => f !== fn);
+  }
+  dispatchEvent(ev: MiniEvent) {
+    ev.target = this;
+    ev.currentTarget = this;
+    const list = this.listeners[ev.type] || [];
+    for (const fn of [...list]) fn(ev);
+    return !ev.defaultPrevented;
   }
   createElement(tag: string) {
     return new MiniElement(tag, this);
@@ -751,6 +759,184 @@ describe('Organizer Dashboard Orders (/orders) & Platform Admin Orders (/admin/o
         (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '1 of 2 checked in'
       )
     ).toHaveLength(1);
+  });
+
+  it('automatically reflects Door Scanner check-ins and attendance totals via visibility-aware polling, pauses when hidden, and refreshes promptly when visible', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api.organizer, 'listEvents').mockResolvedValue({ events: [] });
+
+      let currentOrder = makeOrganizerOrder({
+        id: 'ord-live-sync',
+        orderNumber: 'OUT-LIVE-2026',
+        tickets: [
+          {
+            id: 'tkt-live-1',
+            ticketCode: 'LIVE0001',
+            tierName: 'General Admission',
+            status: 'ISSUED',
+            checkedInAt: null,
+          },
+          {
+            id: 'tkt-live-2',
+            ticketCode: 'LIVE0002',
+            tierName: 'VIP Pass',
+            status: 'ISSUED',
+            checkedInAt: null,
+          },
+        ],
+      });
+      let currentAttendance = { ticketsSold: 2, ticketsCheckedIn: 0, ticketsUnscanned: 2 };
+
+      const getOrdersSpy = vi.spyOn(api.organizer, 'getOrders').mockImplementation(async () =>
+        makeOrganizerOrdersResponse([currentOrder], {
+          attendanceSummary: { ...currentAttendance },
+        })
+      );
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      root = createRoot(container as unknown as Element);
+
+      const flushFake = async () => {
+        for (let i = 0; i < 4; i++) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(5);
+            await Promise.resolve();
+          });
+        }
+      };
+
+      await act(async () => {
+        root!.render(
+          <QueryClientProvider client={queryClient}>
+            <AuthContext.Provider value={makeAuthCtx(organizerUser)}>
+              <MemoryRouter initialEntries={['/orders']}>
+                <Routes>
+                  <Route path="/orders" element={<OrdersPage />} />
+                </Routes>
+              </MemoryRouter>
+            </AuthContext.Provider>
+          </QueryClientProvider>
+        );
+      });
+      await flushFake();
+
+      expect(getOrdersSpy).toHaveBeenCalledTimes(1);
+      expect(
+        container.findAll(
+          (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '0 of 2 checked in'
+        )
+      ).toHaveLength(1);
+      const summaryEl = container.findAll(
+        (el) => el.getAttribute('aria-label') === 'Paid attendance summary'
+      )[0];
+      expect(summaryEl.textContent).toContain('Tickets Sold2');
+      expect(summaryEl.textContent).toContain('Tickets Checked In0');
+      expect(summaryEl.textContent).toContain('Tickets Unscanned2');
+
+      // 1. Door Scanner scans Ticket #1 externally (no clicks on /orders)
+      currentOrder = makeOrganizerOrder({
+        id: 'ord-live-sync',
+        orderNumber: 'OUT-LIVE-2026',
+        tickets: [
+          {
+            id: 'tkt-live-1',
+            ticketCode: 'LIVE0001',
+            tierName: 'General Admission',
+            status: 'CHECKED_IN',
+            checkedInAt: '2026-06-15T20:01:00.000Z',
+          },
+          {
+            id: 'tkt-live-2',
+            ticketCode: 'LIVE0002',
+            tierName: 'VIP Pass',
+            status: 'ISSUED',
+            checkedInAt: null,
+          },
+        ],
+      });
+      currentAttendance = { ticketsSold: 2, ticketsCheckedIn: 1, ticketsUnscanned: 1 };
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORGANIZER_ORDERS_POLL_INTERVAL_MS);
+      });
+      await flushFake();
+
+      // Automatically updates both table check-in indicator AND attendance totals
+      expect(getOrdersSpy).toHaveBeenCalledTimes(2);
+      expect(
+        container.findAll(
+          (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '1 of 2 checked in'
+        )
+      ).toHaveLength(1);
+      expect(summaryEl.textContent).toContain('Tickets Sold2');
+      expect(summaryEl.textContent).toContain('Tickets Checked In1');
+      expect(summaryEl.textContent).toContain('Tickets Unscanned1');
+
+      // 2. Hide tab -> polling must pause completely (zero requests across multiple intervals)
+      await act(async () => {
+        doc.visibilityState = 'hidden';
+        doc.dispatchEvent(new MiniEvent('visibilitychange'));
+      });
+      await flushFake();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORGANIZER_ORDERS_POLL_INTERVAL_MS * 3);
+      });
+      await flushFake();
+      expect(getOrdersSpy).toHaveBeenCalledTimes(2);
+
+      // 3. Door Scanner scans Ticket #2 while tab is hidden; return to tab -> immediate single refresh
+      currentOrder = makeOrganizerOrder({
+        id: 'ord-live-sync',
+        orderNumber: 'OUT-LIVE-2026',
+        tickets: [
+          {
+            id: 'tkt-live-1',
+            ticketCode: 'LIVE0001',
+            tierName: 'General Admission',
+            status: 'CHECKED_IN',
+            checkedInAt: '2026-06-15T20:01:00.000Z',
+          },
+          {
+            id: 'tkt-live-2',
+            ticketCode: 'LIVE0002',
+            tierName: 'VIP Pass',
+            status: 'CHECKED_IN',
+            checkedInAt: '2026-06-15T20:05:00.000Z',
+          },
+        ],
+      });
+      currentAttendance = { ticketsSold: 2, ticketsCheckedIn: 2, ticketsUnscanned: 0 };
+
+      await act(async () => {
+        doc.visibilityState = 'visible';
+        doc.dispatchEvent(new MiniEvent('visibilitychange'));
+      });
+      await flushFake();
+
+      // Exactly 1 prompt refresh on return (no duplicate burst)
+      expect(getOrdersSpy).toHaveBeenCalledTimes(3);
+      expect(
+        container.findAll(
+          (el) => el.tagName === 'BUTTON' && el.textContent.trim() === '2 of 2 checked in'
+        )
+      ).toHaveLength(1);
+      expect(summaryEl.textContent).toContain('Tickets Sold2');
+      expect(summaryEl.textContent).toContain('Tickets Checked In2');
+      expect(summaryEl.textContent).toContain('Tickets Unscanned0');
+
+      // 4. Polling resumes at normal cadence while visible again
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORGANIZER_ORDERS_POLL_INTERVAL_MS);
+      });
+      await flushFake();
+      expect(getOrdersSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('Platform Admin Orders (/admin/orders) fixes status filtering (Paid default + All/Pending/Expired/Cancelled/Refunded) without check-in dialog or attendance cards', async () => {

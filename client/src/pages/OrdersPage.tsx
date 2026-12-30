@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -36,6 +36,13 @@ type SortOption =
   | 'total_desc'
   | 'total_asc'
   | 'order_asc';
+
+/** Automatic background refresh cadence while Organizer Orders is visible (ms). */
+export const ORGANIZER_ORDERS_POLL_INTERVAL_MS = 8_000;
+
+function isDocumentVisible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState !== 'hidden';
+}
 
 const VALID_ORDER_STATUS_FILTERS = new Set<OrganizerOrderStatusFilter>([
   'ALL',
@@ -257,6 +264,10 @@ export const OrdersPage: React.FC = () => {
   const [detailFallbackOrder, setDetailFallbackOrder] = useState<OrganizerOrderItem | null>(null);
   const [activeRefundOrderId, setActiveRefundOrderId] = useState<string | null>(null);
   const [checkInDialogOrder, setCheckInDialogOrder] = useState<OrganizerOrderItem | null>(null);
+  const wasHiddenRef = useRef<boolean>(!isDocumentVisible());
+  const isFetchingRef = useRef<boolean>(false);
+  const hasAuthErrorRef = useRef<boolean>(false);
+  const refetchRef = useRef<(() => Promise<unknown>) | null>(null);
 
   useEffect(() => {
     const trimmed = searchTerm.trim();
@@ -313,7 +324,66 @@ export const OrdersPage: React.FC = () => {
         sortOrder,
       }),
     placeholderData: keepPreviousData,
+    refetchOnWindowFocus: false,
   });
+
+  const ordersErrorStatus = (error as any)?.statusCode || (error as any)?.status;
+  isFetchingRef.current = isFetching;
+  hasAuthErrorRef.current = ordersErrorStatus === 401 || ordersErrorStatus === 403;
+  refetchRef.current = refetch;
+
+  useEffect(() => {
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const stopPolling = () => {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const triggerBackgroundRefresh = () => {
+      if (isFetchingRef.current || hasAuthErrorRef.current || !isDocumentVisible()) {
+        return;
+      }
+      void refetchRef.current?.();
+    };
+
+    const startPolling = () => {
+      stopPolling();
+      if (!isDocumentVisible()) return;
+      pollTimer = setInterval(triggerBackgroundRefresh, ORGANIZER_ORDERS_POLL_INTERVAL_MS);
+    };
+
+    const handleVisibilityChange = () => {
+      if (!isDocumentVisible()) {
+        wasHiddenRef.current = true;
+        stopPolling();
+        return;
+      }
+
+      if (wasHiddenRef.current) {
+        wasHiddenRef.current = false;
+        triggerBackgroundRefresh();
+      }
+      startPolling();
+    };
+
+    if (isDocumentVisible()) {
+      startPolling();
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
+    return () => {
+      stopPolling();
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+    };
+  }, []);
 
   const { data: eventsData } = useQuery({
     queryKey: ['organizer-events-for-orders-filter'],
@@ -322,7 +392,6 @@ export const OrdersPage: React.FC = () => {
     retry: false,
   });
 
-  const ordersErrorStatus = (error as any)?.statusCode || (error as any)?.status;
   useEffect(() => {
     if (ordersErrorStatus === 401) {
       clearSessionState?.();
@@ -475,7 +544,7 @@ export const OrdersPage: React.FC = () => {
     );
   }
 
-  if (error) {
+  if (error && (!data || ordersErrorStatus === 401 || ordersErrorStatus === 403)) {
     const isForbidden = ordersErrorStatus === 403;
     return (
       <div className="min-h-screen bg-[#FAF8F5] text-stone-900 flex items-center justify-center p-4">
