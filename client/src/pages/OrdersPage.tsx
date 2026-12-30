@@ -261,6 +261,7 @@ export const OrdersPage: React.FC = () => {
   );
   const [currentPage, setCurrentPage] = useState<number>(initialPage);
   const [sortOption, setSortOption] = useState<SortOption>(initialSort);
+  const [selectedAttendanceEventId, setSelectedAttendanceEventId] = useState<string>('');
 
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
   const [detailFallbackOrder, setDetailFallbackOrder] = useState<OrganizerOrderItem | null>(null);
@@ -273,9 +274,11 @@ export const OrdersPage: React.FC = () => {
   const wasHiddenRef = useRef<boolean>(!isDocumentVisible());
   const inFlightRef = useRef<boolean>(false);
   const nextFetchIsBackgroundPollRef = useRef<boolean>(false);
+  const nextAttendanceFetchIsBackgroundPollRef = useRef<boolean>(false);
   const lastFetchCompletedAtRef = useRef<number>(0);
   const hasAuthErrorRef = useRef<boolean>(false);
   const refetchRef = useRef<(() => Promise<unknown>) | null>(null);
+  const attendanceRefetchRef = useRef<(() => Promise<unknown>) | null>(null);
   const scheduleNextPollRef = useRef<(delayMs?: number) => void>(() => {});
 
   useEffect(() => {
@@ -329,7 +332,9 @@ export const OrdersPage: React.FC = () => {
     }
     clearScheduledPoll();
     nextFetchIsBackgroundPollRef.current = true;
+    nextAttendanceFetchIsBackgroundPollRef.current = true;
     void refetchRef.current?.();
+    void attendanceRefetchRef.current?.();
   }, [clearScheduledPoll]);
 
   const scheduleNextPoll = useCallback(
@@ -397,17 +402,97 @@ export const OrdersPage: React.FC = () => {
     refetchOnWindowFocus: false,
   });
 
+  const { data: eventsData, isLoading: isEventsLoading } = useQuery({
+    queryKey: ['organizer-events-for-orders-filter'],
+    queryFn: () => api.organizer.listEvents(),
+    enabled: Boolean(data),
+    retry: false,
+  });
+
+  const permittedOrganizerEvents = useMemo(() => {
+    const isAdmin = user?.role === 'ADMIN';
+    return (eventsData?.events || []).filter(
+      (evt) =>
+        Boolean(evt.isOwner ?? evt.organizerId === user?.id) ||
+        isAdmin ||
+        Boolean(evt.permissions?.canViewOrders)
+    );
+  }, [eventsData, user]);
+
+  const attendanceEventOptions = useMemo(() => {
+    return [...permittedOrganizerEvents]
+      .map((evt) => ({
+        id: evt.id,
+        title: evt.title,
+        createdAt: evt.createdAt,
+      }))
+      .sort((a, b) => {
+        const titleCmp = a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+        return titleCmp !== 0 ? titleCmp : a.id.localeCompare(b.id);
+      });
+  }, [permittedOrganizerEvents]);
+
+  const defaultAttendanceEventId = useMemo(() => {
+    if (permittedOrganizerEvents.length === 0) return '';
+    let latest = permittedOrganizerEvents[0];
+    let latestCreatedMs = Date.parse(latest.createdAt || '') || 0;
+    for (let i = 1; i < permittedOrganizerEvents.length; i++) {
+      const candidate = permittedOrganizerEvents[i];
+      const candidateCreatedMs = Date.parse(candidate.createdAt || '') || 0;
+      if (candidateCreatedMs > latestCreatedMs) {
+        latest = candidate;
+        latestCreatedMs = candidateCreatedMs;
+      }
+    }
+    return latest.id;
+  }, [permittedOrganizerEvents]);
+
+  const effectiveAttendanceEventId = useMemo(() => {
+    if (attendanceEventOptions.length === 0) return '';
+    if (selectedAttendanceEventId === 'ALL') return 'ALL';
+    if (
+      selectedAttendanceEventId &&
+      attendanceEventOptions.some((evt) => evt.id === selectedAttendanceEventId)
+    ) {
+      return selectedAttendanceEventId;
+    }
+    return defaultAttendanceEventId;
+  }, [selectedAttendanceEventId, attendanceEventOptions, defaultAttendanceEventId]);
+
+  const { data: attendanceData, refetch: refetchAttendance } = useQuery({
+    queryKey: ['organizer-orders-attendance', effectiveAttendanceEventId],
+    queryFn: async () => {
+      const isBackgroundPoll = nextAttendanceFetchIsBackgroundPollRef.current;
+      nextAttendanceFetchIsBackgroundPollRef.current = false;
+      return api.organizer.getOrderAttendance({
+        ...(effectiveAttendanceEventId && effectiveAttendanceEventId !== 'ALL'
+          ? { eventId: effectiveAttendanceEventId }
+          : {}),
+        ...(isBackgroundPoll ? { backgroundPoll: true } : {}),
+      });
+    },
+    enabled: Boolean(effectiveAttendanceEventId),
+    placeholderData: keepPreviousData,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
   const ordersErrorStatus = (error as any)?.statusCode || (error as any)?.status;
   hasAuthErrorRef.current = ordersErrorStatus === 401 || ordersErrorStatus === 403;
   refetchRef.current = refetch;
+  attendanceRefetchRef.current = effectiveAttendanceEventId ? refetchAttendance : null;
 
   const handleManualRefresh = useCallback(async () => {
     if (isManualRefreshing) return;
     clearScheduledPoll();
     nextFetchIsBackgroundPollRef.current = false;
+    nextAttendanceFetchIsBackgroundPollRef.current = false;
     setIsManualRefreshing(true);
     try {
-      await refetch();
+      await Promise.all([
+        refetch(),
+        attendanceRefetchRef.current ? attendanceRefetchRef.current() : Promise.resolve(),
+      ]);
     } finally {
       if (mountedRef.current) {
         setIsManualRefreshing(false);
@@ -472,13 +557,6 @@ export const OrdersPage: React.FC = () => {
     };
   }, [clearScheduledPoll, scheduleNextPoll, triggerBackgroundRefresh]);
 
-  const { data: eventsData } = useQuery({
-    queryKey: ['organizer-events-for-orders-filter'],
-    queryFn: () => api.organizer.listEvents(),
-    enabled: Boolean(data),
-    retry: false,
-  });
-
   useEffect(() => {
     if (ordersErrorStatus === 401) {
       clearSessionState?.();
@@ -491,11 +569,13 @@ export const OrdersPage: React.FC = () => {
   const totalOrders = pagination?.total ?? orders.length;
   const pageSize = pagination?.limit ?? 12;
 
-  const attendanceSummary = data?.attendanceSummary ?? {
-    ticketsSold: 0,
-    ticketsCheckedIn: 0,
-    ticketsUnscanned: 0,
-  };
+  const attendanceSummary =
+    (effectiveAttendanceEventId ? attendanceData?.attendanceSummary : undefined) ??
+    data?.attendanceSummary ?? {
+      ticketsSold: 0,
+      ticketsCheckedIn: 0,
+      ticketsUnscanned: 0,
+    };
 
   const eventFilterOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -608,8 +688,10 @@ export const OrdersPage: React.FC = () => {
     setActiveRefundOrderId(null);
     // Refresh in background so recent Door Scanner check-ins appear promptly
     nextFetchIsBackgroundPollRef.current = false;
+    nextAttendanceFetchIsBackgroundPollRef.current = false;
     clearScheduledPoll();
     void refetch();
+    void attendanceRefetchRef.current?.();
   };
 
   if (isLoading) {
@@ -713,53 +795,96 @@ export const OrdersPage: React.FC = () => {
         </div>
 
         {/* Paid Attendance Summary */}
-        <div
-          aria-label="Paid attendance summary"
-          className="grid grid-cols-1 sm:grid-cols-3 gap-4"
-        >
-          <div className="bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl shadow-xs p-4">
-            <div className="flex items-center justify-between text-stone-500 dark:text-[#9B958C]">
-              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
-                Tickets Sold
-              </span>
-              <Ticket className="w-4 h-4" />
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <label
+              htmlFor="attendance-event-select"
+              className="text-[11px] font-mono uppercase tracking-wider font-semibold text-stone-500 dark:text-[#9B958C] shrink-0"
+            >
+              Event Attendance
+            </label>
+            <div className="relative w-full sm:w-auto sm:min-w-[320px] sm:max-w-[520px]">
+              <select
+                id="attendance-event-select"
+                value={effectiveAttendanceEventId}
+                onChange={(e) => setSelectedAttendanceEventId(e.target.value)}
+                disabled={attendanceEventOptions.length === 0}
+                aria-label="Select event for attendance summary"
+                className="appearance-none w-full text-xs sm:text-sm font-medium text-stone-800 dark:text-[#F3F1EC] bg-white dark:bg-[#12141A] border border-stone-200 dark:border-[#2A2F3D] rounded-xl pl-3.5 pr-9 py-1.5 hover:border-stone-400 dark:hover:border-[#49526B] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {attendanceEventOptions.length === 0 ? (
+                  <option key="__empty__" value="">
+                    {isEventsLoading ? 'Loading events...' : 'No events available'}
+                  </option>
+                ) : (
+                  <>
+                    <option key="__all__" value="ALL">
+                      All Events
+                    </option>
+                    {attendanceEventOptions.map((evt) => (
+                      <option key={evt.id} value={evt.id}>
+                        {evt.title}
+                      </option>
+                    ))}
+                  </>
+                )}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 dark:text-[#9B958C]" />
             </div>
-            <div className="text-2xl font-display font-extrabold text-stone-900 dark:text-[#F3F1EC] mt-1">
-              {attendanceSummary.ticketsSold.toLocaleString()}
-            </div>
-            <p className="text-[11px] text-stone-500 dark:text-[#9B958C] mt-1">
-              Paid active tickets across all matching orders
-            </p>
           </div>
 
-          <div className="bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/90 dark:border-emerald-900/60 rounded-2xl shadow-xs p-4">
-            <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300">
-              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
-                Tickets Checked In
-              </span>
-              <CheckCircle2 className="w-4 h-4" />
+          <div
+            aria-label="Paid attendance summary"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+          >
+            <div className="bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl shadow-xs p-4">
+              <div className="flex items-center justify-between text-stone-500 dark:text-[#9B958C]">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
+                  Tickets Sold
+                </span>
+                <Ticket className="w-4 h-4" />
+              </div>
+              <div className="text-2xl font-display font-extrabold text-stone-900 dark:text-[#F3F1EC] mt-1">
+                {attendanceSummary.ticketsSold.toLocaleString()}
+              </div>
+              <p className="text-[11px] text-stone-500 dark:text-[#9B958C] mt-1">
+                {effectiveAttendanceEventId === 'ALL'
+                  ? 'Paid active tickets across all your events'
+                  : effectiveAttendanceEventId
+                    ? 'Paid active tickets for the selected event'
+                    : 'Paid active tickets across all matching orders'}
+              </p>
             </div>
-            <div className="text-2xl font-display font-extrabold text-emerald-900 dark:text-emerald-200 mt-1">
-              {attendanceSummary.ticketsCheckedIn.toLocaleString()}
-            </div>
-            <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 mt-1">
-              Confirmed via Door Scanner or manual check-in
-            </p>
-          </div>
 
-          <div className="bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl shadow-xs p-4">
-            <div className="flex items-center justify-between text-stone-500 dark:text-[#9B958C]">
-              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
-                Tickets Unscanned
-              </span>
-              <Ticket className="w-4 h-4" />
+            <div className="bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/90 dark:border-emerald-900/60 rounded-2xl shadow-xs p-4">
+              <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
+                  Tickets Checked In
+                </span>
+                <CheckCircle2 className="w-4 h-4" />
+              </div>
+              <div className="text-2xl font-display font-extrabold text-emerald-900 dark:text-emerald-200 mt-1">
+                {attendanceSummary.ticketsCheckedIn.toLocaleString()}
+              </div>
+              <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 mt-1">
+                Confirmed via Door Scanner or manual check-in
+              </p>
             </div>
-            <div className="text-2xl font-display font-extrabold text-stone-900 dark:text-[#F3F1EC] mt-1">
-              {attendanceSummary.ticketsUnscanned.toLocaleString()}
+
+            <div className="bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl shadow-xs p-4">
+              <div className="flex items-center justify-between text-stone-500 dark:text-[#9B958C]">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
+                  Tickets Unscanned
+                </span>
+                <Ticket className="w-4 h-4" />
+              </div>
+              <div className="text-2xl font-display font-extrabold text-stone-900 dark:text-[#F3F1EC] mt-1">
+                {attendanceSummary.ticketsUnscanned.toLocaleString()}
+              </div>
+              <p className="text-[11px] text-stone-500 dark:text-[#9B958C] mt-1">
+                Remaining paid tickets not yet checked in
+              </p>
             </div>
-            <p className="text-[11px] text-stone-500 dark:text-[#9B958C] mt-1">
-              Remaining paid tickets not yet checked in
-            </p>
           </div>
         </div>
 
@@ -1125,8 +1250,10 @@ export const OrdersPage: React.FC = () => {
           onRefreshOrder={() => void handleManualRefresh()}
           onTicketCheckedIn={() => {
             nextFetchIsBackgroundPollRef.current = false;
+            nextAttendanceFetchIsBackgroundPollRef.current = false;
             clearScheduledPoll();
             void queryClient.invalidateQueries({ queryKey: ['organizer-orders'] });
+            void queryClient.invalidateQueries({ queryKey: ['organizer-orders-attendance'] });
             void queryClient.invalidateQueries({
               queryKey: ['order-recovery-tickets', activeCheckInOrder.id],
             });
@@ -1143,6 +1270,7 @@ export const OrdersPage: React.FC = () => {
               queryKey: ['order-refund-summary', activeRefundOrderId],
             });
             refetch();
+            void attendanceRefetchRef.current?.();
           }}
         />
       )}

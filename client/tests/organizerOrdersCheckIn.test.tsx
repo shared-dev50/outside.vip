@@ -1180,4 +1180,285 @@ describe('Organizer Dashboard Orders (/orders) & Platform Admin Orders (/admin/o
       expect.objectContaining({ status: 'ALL', page: 1, limit: 20 })
     );
   });
+
+  it('Organizer Orders attendance selector sorts events A-Z, defaults to most recently created event, updates only attendance cards without re-fetching orders, and reflects scanner polling & manual check-in updates', async () => {
+    vi.useFakeTimers();
+    const flushFake = async () => {
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1);
+          await Promise.resolve();
+        });
+      }
+    };
+
+    try {
+      vi.spyOn(api.organizer, 'listEvents').mockResolvedValue({
+        events: [
+          {
+            id: 'evt-zebra',
+            organizerId: organizerUser.id,
+            isOwner: true,
+            title: 'Zebra Rooftop Sunset Music & Arts Festival 2026',
+            slug: 'zebra-festival',
+            createdAt: '2026-06-18T12:00:00.000Z', // Most recently created!
+            startAt: '2026-07-01T18:00:00.000Z',
+            endAt: '2026-07-01T23:00:00.000Z',
+            status: 'PUBLISHED',
+            totalCapacity: 100,
+            ticketsSold: 12,
+            revenueInCents: 60000,
+            revenueFormatted: '$600.00',
+          } as any,
+          {
+            id: 'evt-alpha',
+            organizerId: organizerUser.id,
+            isOwner: true,
+            title: 'Alpha Gala',
+            slug: 'alpha-gala',
+            createdAt: '2026-05-01T09:00:00.000Z',
+            startAt: '2026-07-10T18:00:00.000Z',
+            endAt: '2026-07-10T23:00:00.000Z',
+            status: 'PUBLISHED',
+            totalCapacity: 200,
+            ticketsSold: 43,
+            revenueInCents: 215000,
+            revenueFormatted: '$2,150.00',
+          } as any,
+          {
+            id: 'evt-midnight',
+            organizerId: organizerUser.id,
+            isOwner: true,
+            title: 'Midnight Jazz',
+            slug: 'midnight-jazz',
+            createdAt: '2026-06-05T15:00:00.000Z',
+            startAt: '2026-07-05T20:00:00.000Z',
+            endAt: '2026-07-06T01:00:00.000Z',
+            status: 'PUBLISHED',
+            totalCapacity: 80,
+            ticketsSold: 9,
+            revenueInCents: 45000,
+            revenueFormatted: '$450.00',
+          } as any,
+        ],
+      });
+
+      let alphaCheckedIn = 6;
+      const allOrders = [
+        makeOrganizerOrder({
+          id: 'ord-z1',
+          orderNumber: 'OUT-ZEBRA-1',
+          eventId: 'evt-zebra',
+          event: {
+            id: 'evt-zebra',
+            organizerId: organizerUser.id,
+            title: 'Zebra Festival',
+            slug: 'zebra-festival',
+            startAt: '2026-07-01T18:00:00.000Z',
+            endAt: '2026-07-01T23:00:00.000Z',
+            venueName: 'Main',
+            city: 'Nairobi',
+            country: 'Kenya',
+          },
+        }),
+        makeOrganizerOrder({
+          id: 'ord-a1',
+          orderNumber: 'OUT-ALPHA-1',
+          eventId: 'evt-alpha',
+          event: {
+            id: 'evt-alpha',
+            organizerId: organizerUser.id,
+            title: 'Alpha Gala',
+            slug: 'alpha-gala',
+            startAt: '2026-07-10T18:00:00.000Z',
+            endAt: '2026-07-10T23:00:00.000Z',
+            venueName: 'Hall',
+            city: 'Nairobi',
+            country: 'Kenya',
+          },
+        }),
+      ];
+
+      const getOrdersSpy = vi.spyOn(api.organizer, 'getOrders').mockResolvedValue(
+        makeOrganizerOrdersResponse(allOrders, {
+          attendanceSummary: {
+            ticketsSold: 64,
+            ticketsCheckedIn: 10,
+            ticketsUnscanned: 54,
+          },
+        })
+      );
+
+      const getAttendanceSpy = vi
+        .spyOn(api.organizer, 'getOrderAttendance')
+        .mockImplementation(async (params) => {
+          const targetId = params?.eventId;
+          if (!targetId) {
+            return {
+              eventId: null,
+              attendanceSummary: {
+                ticketsSold: 64,
+                ticketsCheckedIn: 4 + alphaCheckedIn,
+                ticketsUnscanned: 64 - (4 + alphaCheckedIn),
+              },
+            };
+          }
+          if (targetId === 'evt-alpha') {
+            return {
+              eventId: 'evt-alpha',
+              attendanceSummary: {
+                ticketsSold: 43,
+                ticketsCheckedIn: alphaCheckedIn,
+                ticketsUnscanned: 43 - alphaCheckedIn,
+              },
+            };
+          }
+          return {
+            eventId: 'evt-zebra',
+            attendanceSummary: {
+              ticketsSold: 12,
+              ticketsCheckedIn: 4,
+              ticketsUnscanned: 8,
+            },
+          };
+        });
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      root = createRoot(container as unknown as Element);
+      await act(async () => {
+        root!.render(
+          <QueryClientProvider client={queryClient}>
+            <AuthContext.Provider value={makeAuthCtx(organizerUser)}>
+              <MemoryRouter initialEntries={['/orders']}>
+                <Routes>
+                  <Route path="/orders" element={<OrdersPage />} />
+                </Routes>
+              </MemoryRouter>
+            </AuthContext.Provider>
+          </QueryClientProvider>
+        );
+      });
+      await flushFake();
+
+      const attendanceSelect = container.findAll(
+        (el) =>
+          el.tagName === 'SELECT' &&
+          el.getAttribute('aria-label') === 'Select event for attendance summary'
+      )[0];
+      expect(attendanceSelect).toBeDefined();
+
+      // Widened responsive sizing for longer event titles without overflow
+      expect(attendanceSelect.className).toContain('w-full');
+      expect(attendanceSelect.parentNode?.className).toContain('sm:min-w-[320px]');
+      expect(attendanceSelect.parentNode?.className).toContain('sm:max-w-[520px]');
+
+      // 1. "All Events" is first, followed by individual events sorted alphabetically A–Z
+      expect(attendanceSelect.options.map((o) => o.textContent)).toEqual([
+        'All Events',
+        'Alpha Gala',
+        'Midnight Jazz',
+        'Zebra Rooftop Sunset Music & Arts Festival 2026',
+      ]);
+
+      // 2. Most recently created event (Zebra) is automatically selected by default — NOT "All Events"
+      expect(attendanceSelect.value).toBe('evt-zebra');
+      expect(getOrdersSpy).toHaveBeenCalledTimes(1);
+      expect(getAttendanceSpy).toHaveBeenLastCalledWith({ eventId: 'evt-zebra' });
+
+      // Attendance cards show Zebra figures (12 = 4 + 8), while BOTH events' orders remain in table
+      expect(container.textContent).toContain('OUT-ZEBRA-1');
+      expect(container.textContent).toContain('OUT-ALPHA-1');
+      const summarySection = container.findAll(
+        (el) => el.getAttribute('aria-label') === 'Paid attendance summary'
+      )[0];
+      expect(summarySection.textContent).toContain('12');
+      expect(summarySection.textContent).toContain('4');
+      expect(summarySection.textContent).toContain('8');
+
+      // 3. Select "All Events" -> shows combined totals across all organizer events (64 = 10 + 54) without re-fetching orders
+      await act(async () => {
+        attendanceSelect.value = 'ALL';
+        attendanceSelect.dispatchEvent(new MiniEvent('change'));
+      });
+      await flushFake();
+
+      expect(getOrdersSpy).toHaveBeenCalledTimes(1);
+      expect(getAttendanceSpy).toHaveBeenLastCalledWith({});
+      expect(summarySection.textContent).toContain('64');
+      expect(summarySection.textContent).toContain('10');
+      expect(summarySection.textContent).toContain('54');
+      expect(summarySection.textContent).toContain('Paid active tickets across all your events');
+
+      // 4. Switch attendance selector to Alpha Gala -> shows ONLY Alpha Gala totals (43 = 6 + 37), does NOT filter orders list
+      await act(async () => {
+        attendanceSelect.value = 'evt-alpha';
+        attendanceSelect.dispatchEvent(new MiniEvent('change'));
+      });
+      await flushFake();
+
+      expect(getOrdersSpy).toHaveBeenCalledTimes(1);
+      expect(getAttendanceSpy).toHaveBeenLastCalledWith({ eventId: 'evt-alpha' });
+      expect(summarySection.textContent).toContain('43');
+      expect(summarySection.textContent).toContain('6');
+      expect(summarySection.textContent).toContain('37');
+      expect(container.textContent).toContain('OUT-ZEBRA-1');
+      expect(container.textContent).toContain('OUT-ALPHA-1');
+
+      // 5. Door Scanner checks in another Alpha Gala ticket -> 8-second poll refreshes BOTH orders & attendance with poll=1 (43 = 7 + 36)
+      alphaCheckedIn = 7;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORGANIZER_ORDERS_POLL_INTERVAL_MS);
+      });
+      await flushFake();
+
+      expect(getAttendanceSpy).toHaveBeenLastCalledWith({
+        eventId: 'evt-alpha',
+        backgroundPoll: true,
+      });
+      expect(summarySection.textContent).toContain('43');
+      expect(summarySection.textContent).toContain('7');
+      expect(summarySection.textContent).toContain('36');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Organizer Orders attendance selector handles an empty event list gracefully', async () => {
+    vi.spyOn(api.organizer, 'listEvents').mockResolvedValue({ events: [] });
+    vi.spyOn(api.organizer, 'getOrders').mockResolvedValue(
+      makeOrganizerOrdersResponse([], {
+        attendanceSummary: { ticketsSold: 0, ticketsCheckedIn: 0, ticketsUnscanned: 0 },
+      })
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    root = createRoot(container as unknown as Element);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <AuthContext.Provider value={makeAuthCtx(organizerUser)}>
+            <MemoryRouter initialEntries={['/orders']}>
+              <Routes>
+                <Route path="/orders" element={<OrdersPage />} />
+              </Routes>
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </QueryClientProvider>
+      );
+    });
+    await flush();
+
+    const attendanceSelect = container.findAll(
+      (el) =>
+        el.tagName === 'SELECT' &&
+        el.getAttribute('aria-label') === 'Select event for attendance summary'
+    )[0];
+    expect(attendanceSelect).toBeDefined();
+    expect(attendanceSelect.disabled).toBe(true);
+    expect(attendanceSelect.options.map((o) => o.textContent)).toEqual(['No events available']);
+  });
 });

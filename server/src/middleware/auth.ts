@@ -238,7 +238,7 @@ export async function authenticateUser(
     // only opts out of extending the 30-minute sliding idle timeout during automated polling.
     const isPassiveOrganizerOrdersPoll =
       req.method === 'GET' &&
-      req.path === '/api/organizer/orders' &&
+      (req.path === '/api/organizer/orders' || req.path === '/api/organizer/orders/attendance') &&
       req.query?.poll === '1';
 
     // Validate session in Redis on every authenticated request (fails closed on Redis error)

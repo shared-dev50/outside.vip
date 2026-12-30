@@ -11,6 +11,7 @@ import {
   earningsPreviewInputSchema,
   organizerWorkspaceSchema,
   organizerOrdersQuerySchema,
+  organizerOrderAttendanceQuerySchema,
   type OrganizerOrderStatusFilter,
   organizerOrderParamsSchema,
   organizerOrderTicketParamsSchema,
@@ -5420,6 +5421,177 @@ export async function getOrganizerEarningsPreview(
   }
 }
 
+const PAID_COMPLETED_ORDER_CLAUSE: Prisma.OrderWhereInput = {
+  status: OrderStatus.COMPLETED,
+  isComplimentary: false,
+  paymentProvider: { not: PaymentProvider.FREE },
+  totalInCents: { gt: 0 },
+};
+
+function summarizeAttendanceGroups(
+  attendanceGroups: Array<{ status: TicketStatus; _count: { _all: number } }> | unknown
+): {
+  ticketsSold: number;
+  ticketsCheckedIn: number;
+  ticketsUnscanned: number;
+} {
+  let ticketsCheckedIn = 0;
+  let ticketsUnscanned = 0;
+  if (Array.isArray(attendanceGroups)) {
+    for (const row of attendanceGroups) {
+      if (row.status === TicketStatus.CHECKED_IN) {
+        ticketsCheckedIn += row._count._all;
+      } else if (row.status === TicketStatus.ISSUED) {
+        ticketsUnscanned += row._count._all;
+      }
+    }
+  }
+  return {
+    ticketsSold: ticketsCheckedIn + ticketsUnscanned,
+    ticketsCheckedIn,
+    ticketsUnscanned,
+  };
+}
+
+export async function getOrganizerOrderAttendance(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user) {
+      throw new UnauthorizedError('Authentication required to access organizer order attendance');
+    }
+
+    const isAdmin = req.user.role === Role.ADMIN;
+    const isOrganizerRole = req.user.role === Role.ORGANIZER;
+    const organizerId = req.user.userId;
+    const { eventId } = organizerOrderAttendanceQuerySchema.parse(req.query);
+
+    let resolvedEventId: string | null = null;
+    let ticketWhere: Prisma.TicketWhereInput;
+
+    if (eventId) {
+      const event = await prisma.event.findFirst({
+        where: {
+          OR: [{ id: eventId }, { slug: eventId }],
+        },
+        select: { id: true, organizerId: true },
+      });
+
+      if (!event) {
+        throw new NotFoundError('Event not found');
+      }
+
+      if (event.organizerId !== organizerId && !isAdmin) {
+        try {
+          await resolveEventAuthorization(event.id, req.user, 'canViewOrders');
+        } catch (err) {
+          if (err instanceof ForbiddenError) {
+            throw new ForbiddenError(
+              `You do not have permission to view attendance for this event. ${err.message}`
+            );
+          }
+          throw err;
+        }
+      }
+
+      resolvedEventId = event.id;
+      ticketWhere = {
+        eventId: event.id,
+        status: { in: [TicketStatus.ISSUED, TicketStatus.CHECKED_IN] },
+        order: {
+          ...PAID_COMPLETED_ORDER_CLAUSE,
+          eventId: event.id,
+        },
+      };
+    } else if (isAdmin) {
+      ticketWhere = {
+        status: { in: [TicketStatus.ISSUED, TicketStatus.CHECKED_IN] },
+        order: PAID_COMPLETED_ORDER_CLAUSE,
+      };
+    } else {
+      let authorizedAdminEventIds: string[] = [];
+      if (prisma.eventTeamMember && typeof prisma.eventTeamMember.findMany === 'function') {
+        try {
+          const memberships = await prisma.eventTeamMember.findMany({
+            where: {
+              userId: organizerId,
+              role: 'ADMIN',
+              status: 'ACTIVE',
+            },
+            select: {
+              eventId: true,
+              role: true,
+              permissions: true,
+            },
+          });
+          if (Array.isArray(memberships)) {
+            authorizedAdminEventIds = memberships
+              .filter((m) => hasEventPermission(m, 'canViewOrders'))
+              .map((m) => m.eventId);
+          }
+        } catch {
+          authorizedAdminEventIds = [];
+        }
+      }
+
+      if (authorizedAdminEventIds.length === 0) {
+        if (!isOrganizerRole) {
+          throw new ForbiddenError(
+            `Access denied. Role ${req.user.role} is not permitted for this action.`
+          );
+        }
+        ticketWhere = {
+          status: { in: [TicketStatus.ISSUED, TicketStatus.CHECKED_IN] },
+          order: {
+            ...PAID_COMPLETED_ORDER_CLAUSE,
+            event: { organizerId },
+          },
+        };
+      } else if (isOrganizerRole) {
+        ticketWhere = {
+          status: { in: [TicketStatus.ISSUED, TicketStatus.CHECKED_IN] },
+          order: {
+            ...PAID_COMPLETED_ORDER_CLAUSE,
+            OR: [{ event: { organizerId } }, { eventId: { in: authorizedAdminEventIds } }],
+          },
+        };
+      } else {
+        ticketWhere = {
+          eventId: { in: authorizedAdminEventIds },
+          status: { in: [TicketStatus.ISSUED, TicketStatus.CHECKED_IN] },
+          order: {
+            ...PAID_COMPLETED_ORDER_CLAUSE,
+            eventId: { in: authorizedAdminEventIds },
+          },
+        };
+      }
+    }
+
+    const attendanceGroups =
+      typeof prisma.ticket?.groupBy === 'function'
+        ? await prisma.ticket
+            .groupBy({
+              by: ['status'],
+              where: ticketWhere,
+              _count: { _all: true },
+            })
+            .catch(() => [])
+        : [];
+
+    res.json({
+      success: true,
+      data: {
+        eventId: resolvedEventId,
+        attendanceSummary: summarizeAttendanceGroups(attendanceGroups),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 export async function getOrganizerOrders(
   req: Request,
   res: Response,
@@ -5539,12 +5711,7 @@ export async function getOrganizerOrders(
           ? ['PAID']
           : undefined;
 
-    const paidCompletedClause: Prisma.OrderWhereInput = {
-      status: OrderStatus.COMPLETED,
-      isComplimentary: false,
-      paymentProvider: { not: PaymentProvider.FREE },
-      totalInCents: { gt: 0 },
-    };
+    const paidCompletedClause: Prisma.OrderWhereInput = PAID_COMPLETED_ORDER_CLAUSE;
 
     const alreadyRestrictedToPaidCompleted =
       Boolean(effectiveStatuses) &&
@@ -5768,22 +5935,7 @@ export async function getOrganizerOrders(
       }
     }
 
-    let ticketsCheckedIn = 0;
-    let ticketsUnscanned = 0;
-    if (Array.isArray(attendanceGroups)) {
-      for (const row of attendanceGroups) {
-        if (row.status === TicketStatus.CHECKED_IN) {
-          ticketsCheckedIn += row._count._all;
-        } else if (row.status === TicketStatus.ISSUED) {
-          ticketsUnscanned += row._count._all;
-        }
-      }
-    }
-    const attendanceSummary = {
-      ticketsSold: ticketsCheckedIn + ticketsUnscanned,
-      ticketsCheckedIn,
-      ticketsUnscanned,
-    };
+    const attendanceSummary = summarizeAttendanceGroups(attendanceGroups);
 
     const formattedOrders = orders.map((order) => {
       const ticketQuantity = order.items.reduce((sum, item) => sum + item.quantity, 0);

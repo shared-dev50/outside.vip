@@ -930,6 +930,11 @@ export interface OrganizerOrdersResponse {
   pagination: OrganizerOrdersPagination;
 }
 
+export interface OrganizerOrderAttendanceResponse {
+  eventId: string | null;
+  attendanceSummary: OrganizerOrdersAttendanceSummary;
+}
+
 export interface CheckoutSessionInput {
   eventId: string;
   items: Array<{

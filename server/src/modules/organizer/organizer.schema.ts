@@ -445,6 +445,17 @@ export const organizerOrdersQuerySchema = z.object({
 
 export type OrganizerOrdersQuery = z.infer<typeof organizerOrdersQuerySchema>;
 
+export const organizerOrderAttendanceQuerySchema = z.object({
+  eventId: z
+    .string()
+    .trim()
+    .max(128, 'eventId is invalid')
+    .optional()
+    .transform((e) => (e && e.length > 0 && e.toUpperCase() !== 'ALL' ? e : undefined)),
+});
+
+export type OrganizerOrderAttendanceQuery = z.infer<typeof organizerOrderAttendanceQuerySchema>;
+
 export const manualSoldOutBodySchema = z.object({
   isManuallySoldOut: z.boolean(),
 });
