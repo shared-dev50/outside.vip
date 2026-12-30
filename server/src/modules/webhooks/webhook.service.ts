@@ -1395,6 +1395,7 @@ export async function handlePaymentIntentSucceeded(
             status: TicketTierStatus;
             isHidden: boolean;
             salesDisabled: boolean;
+            isManuallySoldOut: boolean;
             salesStartAt: Date | null;
             salesEndAt: Date | null;
           }>
@@ -1407,6 +1408,7 @@ export async function handlePaymentIntentSucceeded(
             status,
             "isHidden",
             "salesDisabled",
+            "isManuallySoldOut",
             "salesStartAt",
             "salesEndAt"
           FROM "TicketTier"
@@ -1520,12 +1522,15 @@ export async function handlePaymentIntentSucceeded(
         if (
           isTicketTierHidden(tier) ||
           isTicketTierSalesDisabled(tier) ||
+          tier.isManuallySoldOut ||
           tier.status !== TicketTierStatus.ACTIVE ||
           (tier.salesStartAt && tier.salesStartAt > now) ||
           (tier.salesEndAt && tier.salesEndAt < now)
         ) {
           refundReason = 'EVENT_OR_SALES_CLOSED';
-          refundDiagnostic = `Ticket tier ${tierId} is not active/open for online sales.`;
+          refundDiagnostic = tier.isManuallySoldOut
+            ? `Ticket tier ${tierId} for expired order ${order.orderNumber} is currently marked sold out.`
+            : `Ticket tier ${tierId} is not active/open for online sales.`;
           break;
         }
         // Account for any partial ACTIVE reservation still held by this order vs unallocated capacity

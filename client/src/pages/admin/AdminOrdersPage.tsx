@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Search, X } from 'lucide-react';
+import { RefreshCw, Search, X } from 'lucide-react';
 import { api } from '../../lib/api';
-import type { OrderStatus } from '../../types';
-import type { AdminOrderItem } from '../../types/admin';
+import type { AdminOrderItem, AdminOrderStatusFilter } from '../../types/admin';
 import {
   AdminEmptyState,
   AdminErrorState,
@@ -18,14 +17,34 @@ import {
   toneForRefundStatus,
 } from '../../components/admin/AdminUi';
 
+const ORDER_STATUS_OPTIONS: Array<{ value: AdminOrderStatusFilter; label: string }> = [
+  { value: 'ALL', label: 'All' },
+  { value: 'PAID', label: 'Paid' },
+  { value: 'FREE', label: 'Free' },
+  { value: 'PENDING', label: 'Pending' },
+  { value: 'EXPIRED', label: 'Expired' },
+  { value: 'CANCELLED', label: 'Cancelled' },
+  { value: 'REFUNDED', label: 'Refunded' },
+];
+
+const VALID_STATUS_VALUES = new Set<string>(ORDER_STATUS_OPTIONS.map((o) => o.value));
+
+function parseOrderStatusParam(raw: string | null): AdminOrderStatusFilter {
+  if (!raw) return 'PAID';
+  const upper = raw.trim().toUpperCase();
+  if (VALID_STATUS_VALUES.has(upper)) {
+    return upper as AdminOrderStatusFilter;
+  }
+  return 'PAID';
+}
+
 export const AdminOrdersPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const search = searchParams.get('search') || '';
   const organizerId = searchParams.get('organizerId') || '';
   const eventId = searchParams.get('eventId') || '';
-  const status = (searchParams.get('status') || '') as OrderStatus | 'PAID' | '';
-  const paymentStatus = searchParams.get('paymentStatus') || '';
+  const status: AdminOrderStatusFilter = parseOrderStatusParam(searchParams.get('status'));
   const refundStatus = (searchParams.get('refundStatus') || '') as
     | AdminOrderItem['refundStatus']
     | '';
@@ -66,7 +85,7 @@ export const AdminOrdersPage: React.FC = () => {
   });
 
   const datePair = startDate && endDate ? { startDate, endDate } : {};
-  const { data, isLoading, isError, error, refetch } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: [
       'admin',
       'orders',
@@ -75,7 +94,6 @@ export const AdminOrdersPage: React.FC = () => {
         organizerId,
         eventId,
         status,
-        paymentStatus,
         refundStatus,
         startDate,
         endDate,
@@ -87,8 +105,7 @@ export const AdminOrdersPage: React.FC = () => {
         search: search || undefined,
         organizerId: organizerId || undefined,
         eventId: eventId || undefined,
-        status: status || undefined,
-        paymentStatus: paymentStatus || undefined,
+        status,
         refundStatus: refundStatus || undefined,
         ...datePair,
         page,
@@ -103,17 +120,35 @@ export const AdminOrdersPage: React.FC = () => {
     updateParams({ search: searchInput.trim() || undefined, page: '1' });
   };
 
-  const hasFilters = Boolean(
-    search || organizerId || eventId || status || paymentStatus || refundStatus || startDate || endDate
+  const hasNonDefaultFilters = Boolean(
+    search ||
+      organizerId ||
+      eventId ||
+      status !== 'PAID' ||
+      refundStatus ||
+      startDate ||
+      endDate
   );
 
   return (
     <div className="space-y-6">
       <AdminPageHeader
         title="Orders & Tickets"
-        subtitle="Platform-wide operational order and ticket status view (QR tokens, access tokens, and personal buyer details excluded)."
+        subtitle="Platform-wide read-only operational order view (QR tokens, access tokens, and personal buyer details excluded)."
+        actions={
+          <button
+            type="button"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A2F3D] bg-white dark:bg-[#15171E] text-xs font-semibold hover:bg-stone-50 dark:hover:bg-[#1F232D] disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        }
       />
 
+      {/* Filters */}
       <form
         onSubmit={handleSubmit}
         className="rounded-xl border border-stone-200 dark:border-[#2A2F3D] bg-white dark:bg-[#15171E] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
@@ -166,32 +201,20 @@ export const AdminOrdersPage: React.FC = () => {
         <select
           aria-label="Filter by order status"
           value={status}
-          onChange={(e) => updateParams({ status: e.target.value || undefined, page: '1' })}
+          onChange={(e) => {
+            const nextStatus = e.target.value as AdminOrderStatusFilter;
+            updateParams({
+              status: nextStatus === 'PAID' ? undefined : nextStatus,
+              page: '1',
+            });
+          }}
           className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A2F3D] bg-white dark:bg-[#0D0E12] text-sm"
         >
-          <option value="">All order statuses</option>
-          <option value="COMPLETED">COMPLETED</option>
-          <option value="PENDING">PENDING</option>
-          <option value="REFUNDED">REFUNDED</option>
-          <option value="CANCELLED">CANCELLED</option>
-          <option value="EXPIRED">EXPIRED</option>
-        </select>
-
-        <select
-          aria-label="Filter by payment status"
-          value={paymentStatus}
-          onChange={(e) =>
-            updateParams({ paymentStatus: e.target.value || undefined, page: '1' })
-          }
-          className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A2F3D] bg-white dark:bg-[#0D0E12] text-sm"
-        >
-          <option value="">All payment statuses</option>
-          <option value="PAID">PAID</option>
-          <option value="FREE">FREE</option>
-          <option value="FAILED">FAILED</option>
-          <option value="INITIATED">INITIATED</option>
-          <option value="SUCCEEDED">SUCCEEDED</option>
-          <option value="REFUNDED">REFUNDED</option>
+          {ORDER_STATUS_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
         </select>
 
         <select
@@ -210,7 +233,7 @@ export const AdminOrdersPage: React.FC = () => {
           <option value="MANUAL_REVIEW_REQUIRED">MANUAL_REVIEW_REQUIRED</option>
         </select>
 
-        <div className="flex gap-2">
+        <div className="flex gap-2 sm:col-span-2">
           <input
             type="date"
             aria-label="Orders start date"
@@ -234,7 +257,7 @@ export const AdminOrdersPage: React.FC = () => {
           >
             Search Orders
           </button>
-          {hasFilters && (
+          {hasNonDefaultFilters && (
             <button
               type="button"
               onClick={() => {
@@ -244,7 +267,7 @@ export const AdminOrdersPage: React.FC = () => {
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-[#2A2F3D] text-xs font-medium"
             >
               <X className="w-3.5 h-3.5" />
-              <span>Reset</span>
+              <span>Reset to Paid</span>
             </button>
           )}
           {Boolean(startDate) !== Boolean(endDate) && (
@@ -262,7 +285,7 @@ export const AdminOrdersPage: React.FC = () => {
       ) : data.orders.length === 0 ? (
         <AdminEmptyState
           title="No orders matched your filters"
-          description="Try clearing search keywords or payment/refund status filters."
+          description="Try switching the status filter to All or clearing search and date filters."
         />
       ) : (
         <div className="rounded-xl border border-stone-200 dark:border-[#2A2F3D] bg-white dark:bg-[#15171E] overflow-hidden">
@@ -276,7 +299,7 @@ export const AdminOrdersPage: React.FC = () => {
                   <th className="py-3 px-4">Order Date</th>
                   <th className="py-3 px-4">Tickets</th>
                   <th className="py-3 px-4">Total</th>
-                  <th className="py-3 px-4">Payment</th>
+                  <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4">Refund</th>
                 </tr>
               </thead>
@@ -309,12 +332,13 @@ export const AdminOrdersPage: React.FC = () => {
                       {formatAdminDate(ord.createdAt, { includeTime: true })}
                     </td>
 
-                    <td className="py-3 px-4 text-xs">
+                    <td className="py-3 px-4 text-xs whitespace-nowrap">
                       <div className="font-medium text-stone-900 dark:text-[#F3F1EC]">
                         {ord.ticketQuantity} ticket{ord.ticketQuantity === 1 ? '' : 's'}
                       </div>
                       <div className="text-[11px] text-stone-500 dark:text-[#958F86]">
-                        {ord.ticketsSummary.checkedIn} checked in • {ord.ticketsSummary.issued} issued
+                        {ord.ticketsSummary.checkedIn} checked in • {ord.ticketsSummary.issued}{' '}
+                        issued
                       </div>
                     </td>
 
@@ -327,11 +351,22 @@ export const AdminOrdersPage: React.FC = () => {
                       </div>
                     </td>
 
-                    <td className="py-3 px-4">
-                      <AdminStatusBadge
-                        label={ord.paymentStatus}
-                        tone={toneForPaymentStatus(ord.paymentStatus)}
-                      />
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="flex flex-col items-start gap-0.5">
+                        <AdminStatusBadge
+                          label={ord.paymentStatus}
+                          tone={toneForPaymentStatus(ord.paymentStatus)}
+                        />
+                        {ord.orderStatus !== ord.paymentStatus &&
+                          !(
+                            ord.orderStatus === 'COMPLETED' &&
+                            (ord.paymentStatus === 'PAID' || ord.paymentStatus === 'FREE')
+                          ) && (
+                            <span className="text-[10px] font-mono text-stone-500 dark:text-[#958F86]">
+                              Order: {ord.orderStatus}
+                            </span>
+                          )}
+                      </div>
                     </td>
 
                     <td className="py-3 px-4">

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -19,6 +19,8 @@ import {
   Send,
   Receipt,
   Globe,
+  Calendar,
+  Search,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { formatCents } from '../lib/fees';
@@ -32,6 +34,9 @@ import {
   PayoutDetailsInput,
   OrganizerTransferItem,
   FinancialLedgerEntryItem,
+  OrganizerEventFinanceSortOption,
+  OrganizerEventFinanceStatusFilter,
+  OrganizerEventFinancialBreakdownResponse,
   StripeConnectCountry,
 } from '../types';
 import { NumericInput } from '../components/common/NumericInput';
@@ -276,7 +281,42 @@ export const FinanceOrganizationPage: React.FC = () => {
   const [transfers, setTransfers] = useState<OrganizerTransferItem[]>([]);
   const [payouts, setPayouts] = useState<StripePayoutItem[]>([]);
   const [disputes, setDisputes] = useState<StripeDisputeItem[]>([]);
+  const [eventBreakdown, setEventBreakdown] =
+    useState<OrganizerEventFinancialBreakdownResponse | null>(null);
+  const [eventSearchInput, setEventSearchInput] = useState<string>('');
+  const [eventStatusFilter, setEventStatusFilter] =
+    useState<OrganizerEventFinanceStatusFilter>('all');
+  const [eventSort, setEventSort] = useState<OrganizerEventFinanceSortOption>('newest');
+  const [eventPage, setEventPage] = useState<number>(1);
+  const [eventPageSize, setEventPageSize] = useState<10 | 25 | 50>(10);
+  const [isLoadingEventBreakdown, setIsLoadingEventBreakdown] = useState<boolean>(false);
+  const eventBreakdownRequestSeqRef = useRef<number>(0);
+  const eventSearchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const eventBreakdownParamsRef = useRef<{
+    search: string;
+    status: OrganizerEventFinanceStatusFilter;
+    sort: OrganizerEventFinanceSortOption;
+    page: number;
+    pageSize: 10 | 25 | 50;
+  }>({
+    search: '',
+    status: 'all',
+    sort: 'newest',
+    page: 1,
+    pageSize: 10,
+  });
   const [ledgerEntries, setLedgerEntries] = useState<FinancialLedgerEntryItem[]>([]);
+  const [ledgerPage, setLedgerPage] = useState<number>(1);
+  const [ledgerTotal, setLedgerTotal] = useState<number>(0);
+  const [ledgerTotalPages, setLedgerTotalPages] = useState<number>(1);
+  const [selectedLedgerEventId, setSelectedLedgerEventId] = useState<string>('');
+  const selectedLedgerEventIdRef = useRef<string>('');
+  const [isLoadingLedger, setIsLoadingLedger] = useState<boolean>(false);
+  const ledgerRequestSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    selectedLedgerEventIdRef.current = selectedLedgerEventId;
+  }, [selectedLedgerEventId]);
   const [payoutDetails, setPayoutDetails] = useState<OrganizerPayoutDetails | null>(null);
   const [selectedCountry, setSelectedCountry] = useState<string>('US');
   const [supportedCountries, setSupportedCountries] = useState<StripeConnectCountry[]>(FALLBACK_STRIPE_COUNTRIES);
@@ -331,6 +371,84 @@ export const FinanceOrganizationPage: React.FC = () => {
       });
   }, []);
 
+  const loadEventBreakdown = useCallback(
+    async (params: {
+      search: string;
+      status: OrganizerEventFinanceStatusFilter;
+      sort: OrganizerEventFinanceSortOption;
+      page: number;
+      pageSize: 10 | 25 | 50;
+    }) => {
+      eventBreakdownParamsRef.current = params;
+      const requestSeq = ++eventBreakdownRequestSeqRef.current;
+      setIsLoadingEventBreakdown(true);
+      try {
+        const res = await api.finance.getEventBreakdown(params);
+        if (requestSeq !== eventBreakdownRequestSeqRef.current) return;
+        setEventBreakdown(res);
+        if (res?.pagination?.page) {
+          setEventPage(res.pagination.page);
+          eventBreakdownParamsRef.current = {
+            ...params,
+            page: res.pagination.page,
+          };
+        }
+      } catch (err: any) {
+        if (requestSeq !== eventBreakdownRequestSeqRef.current) return;
+        if ((err?.statusCode || err?.status) === 401) {
+          clearSessionState?.();
+          return;
+        }
+      } finally {
+        if (requestSeq === eventBreakdownRequestSeqRef.current) {
+          setIsLoadingEventBreakdown(false);
+        }
+      }
+    },
+    [clearSessionState]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (eventSearchDebounceRef.current) {
+        clearTimeout(eventSearchDebounceRef.current);
+      }
+    };
+  }, []);
+
+  const loadLedgerPage = useCallback(
+    async (page: number, eventId: string) => {
+      const requestSeq = ++ledgerRequestSeqRef.current;
+      setIsLoadingLedger(true);
+      try {
+        const res = await api.finance.getLedger({
+          page,
+          limit: 20,
+          eventId: eventId || undefined,
+        });
+        if (requestSeq !== ledgerRequestSeqRef.current) return;
+        setLedgerEntries(res?.entries || []);
+        setLedgerTotal(res?.total ?? 0);
+        setLedgerTotalPages(Math.max(1, res?.totalPages ?? 1));
+        setLedgerPage(res?.page ?? page);
+      } catch (err: any) {
+        if (requestSeq !== ledgerRequestSeqRef.current) return;
+        if ((err?.statusCode || err?.status) === 401) {
+          clearSessionState?.();
+          return;
+        }
+        setLedgerEntries([]);
+        setLedgerTotal(0);
+        setLedgerTotalPages(1);
+      } finally {
+        if (requestSeq === ledgerRequestSeqRef.current) {
+          setIsLoadingLedger(false);
+        }
+      }
+    },
+    [clearSessionState]
+  );
+
   const loadDashboardData = useCallback(async (isRefresh = false) => {
     if (isRefresh) {
       setIsRefreshing(true);
@@ -349,19 +467,44 @@ export const FinanceOrganizationPage: React.FC = () => {
         setSelectedCountry(statusRes.country);
       }
 
-      const [balRes, transfersRes, payoutsRes, disputesRes, ledgerRes] = await Promise.all([
-        api.finance.getBalance().catch(() => null),
-        api.finance.getTransfers(1, 20).catch(() => ({ total: 0, transfers: [] })),
-        statusRes.connected ? api.finance.getPayouts(20).catch(() => ({ payouts: [] })) : Promise.resolve({ payouts: [] }),
-        statusRes.connected ? api.finance.getDisputes(10).catch(() => ({ disputes: [] })) : Promise.resolve({ disputes: [] }),
-        api.finance.getLedger({ page: 1, limit: 20 }).catch(() => ({ total: 0, entries: [] })),
-      ]);
+      const ledgerReqSeq = ++ledgerRequestSeqRef.current;
+      const eventBreakdownReqSeq = ++eventBreakdownRequestSeqRef.current;
+      const [balRes, eventBreakdownRes, transfersRes, payoutsRes, disputesRes, ledgerRes] =
+        await Promise.all([
+          api.finance.getBalance().catch(() => null),
+          api.finance.getEventBreakdown(eventBreakdownParamsRef.current).catch(() => null),
+          api.finance.getTransfers(1, 20).catch(() => ({ total: 0, transfers: [] })),
+          statusRes.connected
+            ? api.finance.getPayouts(20).catch(() => ({ payouts: [] }))
+            : Promise.resolve({ payouts: [] }),
+          statusRes.connected
+            ? api.finance.getDisputes(10).catch(() => ({ disputes: [] }))
+            : Promise.resolve({ disputes: [] }),
+          api.finance
+            .getLedger({
+              page: 1,
+              limit: 20,
+              eventId: selectedLedgerEventIdRef.current || undefined,
+            })
+            .catch(() => ({ total: 0, page: 1, limit: 20, totalPages: 1, entries: [] })),
+        ]);
 
       setBalance(balRes);
+      if (eventBreakdownReqSeq === eventBreakdownRequestSeqRef.current) {
+        setEventBreakdown(eventBreakdownRes);
+        if (eventBreakdownRes?.pagination?.page) {
+          setEventPage(eventBreakdownRes.pagination.page);
+        }
+      }
       setTransfers(transfersRes?.transfers || []);
       setPayouts(payoutsRes?.payouts || []);
       setDisputes(disputesRes?.disputes || []);
-      setLedgerEntries(ledgerRes?.entries || []);
+      if (ledgerReqSeq === ledgerRequestSeqRef.current) {
+        setLedgerEntries(ledgerRes?.entries || []);
+        setLedgerTotal(ledgerRes?.total ?? 0);
+        setLedgerTotalPages(Math.max(1, ledgerRes?.totalPages ?? 1));
+        setLedgerPage(ledgerRes?.page ?? 1);
+      }
 
       try {
         const orgRes = await api.organizer.getPayoutDetails();
@@ -1109,6 +1252,521 @@ export const FinanceOrganizationPage: React.FC = () => {
               </div>
             </div>
 
+            {(() => {
+              const pagination = eventBreakdown?.pagination;
+              const currentPage = pagination?.page ?? eventPage;
+              const currentPageSize = pagination?.pageSize ?? eventPageSize;
+              const totalMatchingEvents =
+                pagination?.totalItems ?? eventBreakdown?.events.length ?? 0;
+              const totalEventPages = Math.max(1, pagination?.totalPages ?? 1);
+              const pageRowCount = eventBreakdown?.events.length ?? 0;
+              const rangeStart =
+                totalMatchingEvents > 0 && pageRowCount > 0
+                  ? (currentPage - 1) * currentPageSize + 1
+                  : 0;
+              const rangeEnd =
+                rangeStart > 0
+                  ? Math.min(totalMatchingEvents, rangeStart + pageRowCount - 1)
+                  : 0;
+              const hasActiveFilters =
+                eventSearchInput.trim().length > 0 || eventStatusFilter !== 'all';
+
+              const handleEventSearchChange = (nextValue: string) => {
+                setEventSearchInput(nextValue);
+                setEventPage(1);
+                if (eventSearchDebounceRef.current) {
+                  clearTimeout(eventSearchDebounceRef.current);
+                }
+                eventSearchDebounceRef.current = setTimeout(() => {
+                  void loadEventBreakdown({
+                    search: nextValue.trim(),
+                    status: eventStatusFilter,
+                    sort: eventSort,
+                    page: 1,
+                    pageSize: eventPageSize,
+                  });
+                }, 200);
+              };
+
+              const handleClearEventSearch = () => {
+                if (eventSearchDebounceRef.current) {
+                  clearTimeout(eventSearchDebounceRef.current);
+                }
+                setEventSearchInput('');
+                setEventPage(1);
+                void loadEventBreakdown({
+                  search: '',
+                  status: eventStatusFilter,
+                  sort: eventSort,
+                  page: 1,
+                  pageSize: eventPageSize,
+                });
+              };
+
+              const handleStatusFilterChange = (nextStatus: OrganizerEventFinanceStatusFilter) => {
+                if (eventSearchDebounceRef.current) {
+                  clearTimeout(eventSearchDebounceRef.current);
+                }
+                setEventStatusFilter(nextStatus);
+                setEventPage(1);
+                void loadEventBreakdown({
+                  search: eventSearchInput.trim(),
+                  status: nextStatus,
+                  sort: eventSort,
+                  page: 1,
+                  pageSize: eventPageSize,
+                });
+              };
+
+              const handleSortChange = (nextSort: OrganizerEventFinanceSortOption) => {
+                if (eventSearchDebounceRef.current) {
+                  clearTimeout(eventSearchDebounceRef.current);
+                }
+                setEventSort(nextSort);
+                setEventPage(1);
+                void loadEventBreakdown({
+                  search: eventSearchInput.trim(),
+                  status: eventStatusFilter,
+                  sort: nextSort,
+                  page: 1,
+                  pageSize: eventPageSize,
+                });
+              };
+
+              const handlePageSizeChange = (nextPageSize: 10 | 25 | 50) => {
+                if (eventSearchDebounceRef.current) {
+                  clearTimeout(eventSearchDebounceRef.current);
+                }
+                setEventPageSize(nextPageSize);
+                setEventPage(1);
+                void loadEventBreakdown({
+                  search: eventSearchInput.trim(),
+                  status: eventStatusFilter,
+                  sort: eventSort,
+                  page: 1,
+                  pageSize: nextPageSize,
+                });
+              };
+
+              const handlePageChange = (nextPage: number) => {
+                if (eventSearchDebounceRef.current) {
+                  clearTimeout(eventSearchDebounceRef.current);
+                }
+                const clamped = Math.max(1, Math.min(totalEventPages, nextPage));
+                setEventPage(clamped);
+                void loadEventBreakdown({
+                  search: eventSearchInput.trim(),
+                  status: eventStatusFilter,
+                  sort: eventSort,
+                  page: clamped,
+                  pageSize: eventPageSize,
+                });
+              };
+
+              const handleResetEventFilters = () => {
+                if (eventSearchDebounceRef.current) {
+                  clearTimeout(eventSearchDebounceRef.current);
+                }
+                setEventSearchInput('');
+                setEventStatusFilter('all');
+                setEventSort('newest');
+                setEventPage(1);
+                void loadEventBreakdown({
+                  search: '',
+                  status: 'all',
+                  sort: 'newest',
+                  page: 1,
+                  pageSize: eventPageSize,
+                });
+              };
+
+              const statusOptions: Array<{
+                value: OrganizerEventFinanceStatusFilter;
+                label: string;
+              }> = [
+                { value: 'all', label: 'All' },
+                { value: 'upcoming', label: 'Upcoming' },
+                { value: 'past', label: 'Past' },
+                { value: 'cancelled', label: 'Cancelled' },
+              ];
+
+              return (
+                <div
+                  data-testid="earnings-by-event-section"
+                  className="bg-white rounded-2xl border border-stone-200/90 p-6 sm:p-8 space-y-5 shadow-xs"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-stone-100">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-stone-100 flex items-center justify-center text-stone-700 shrink-0">
+                        <Calendar className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h2 className="font-display font-black text-lg text-stone-900 uppercase tracking-tight">
+                          Earnings by Event
+                        </h2>
+                        <p className="text-xs text-stone-600 font-sans mt-0.5">
+                          Per-event sales, refunds, net organizer earnings, and settlement progress.
+                        </p>
+                      </div>
+                    </div>
+                    {eventBreakdown && (
+                      <span
+                        data-testid="event-finance-summary-badge"
+                        className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-stone-100 text-stone-700 border border-stone-200 self-start sm:self-center"
+                      >
+                        {totalMatchingEvents}{' '}
+                        {totalMatchingEvents === 1 ? 'Event' : 'Events'}
+                        {totalMatchingEvents > 0 && ` • Page ${currentPage} of ${totalEventPages}`}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-1">
+                      <div className="relative flex-1 sm:max-w-xs">
+                        <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          data-testid="event-finance-search"
+                          aria-label="Search events by title"
+                          placeholder="Search events by title..."
+                          value={eventSearchInput}
+                          onChange={(e) => handleEventSearchChange(e.target.value)}
+                          className="w-full pl-8 pr-8 py-1.5 rounded-lg border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-xs font-sans text-stone-800 dark:text-[#F3F1EC] placeholder:text-stone-400 focus:outline-none focus:border-stone-900"
+                        />
+                        {eventSearchInput && (
+                          <button
+                            type="button"
+                            data-testid="event-finance-search-clear"
+                            aria-label="Clear event search"
+                            onClick={handleClearEventSearch}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 p-0.5 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="Filter events by status"
+                        className="inline-flex items-center gap-1 bg-stone-100 dark:bg-[#191C25] p-1 rounded-xl border border-transparent dark:border-[#2A2F3D] self-start"
+                      >
+                        {statusOptions.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-testid={`event-finance-status-${opt.value}`}
+                            onClick={() => handleStatusFilterChange(opt.value)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono uppercase font-bold transition-all cursor-pointer ${
+                              eventStatusFilter === opt.value
+                                ? 'bg-white dark:bg-[#2B3140] text-stone-900 dark:text-[#F3F1EC] shadow-2xs'
+                                : 'text-stone-500 hover:text-stone-900 dark:text-[#9B958C] dark:hover:text-[#F3F1EC]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <label
+                          htmlFor="event-finance-sort"
+                          className="text-[10px] font-mono uppercase font-bold text-stone-500"
+                        >
+                          Sort
+                        </label>
+                        <select
+                          id="event-finance-sort"
+                          data-testid="event-finance-sort"
+                          value={eventSort}
+                          onChange={(e) =>
+                            handleSortChange(e.target.value as OrganizerEventFinanceSortOption)
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-xs font-sans text-stone-800 dark:text-[#F3F1EC] focus:outline-none focus:border-stone-900 cursor-pointer"
+                        >
+                          <option value="newest">Newest first</option>
+                          <option value="oldest">Oldest first</option>
+                          <option value="highest_net_earnings">Highest net earnings</option>
+                        </select>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <label
+                          htmlFor="event-finance-page-size"
+                          className="text-[10px] font-mono uppercase font-bold text-stone-500"
+                        >
+                          Show
+                        </label>
+                        <select
+                          id="event-finance-page-size"
+                          data-testid="event-finance-page-size"
+                          value={String(eventPageSize)}
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (parsed === 10 || parsed === 25 || parsed === 50) {
+                              handlePageSizeChange(parsed);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-xs font-mono text-stone-800 dark:text-[#F3F1EC] focus:outline-none focus:border-stone-900 cursor-pointer"
+                        >
+                          <option value="10">10 / page</option>
+                          <option value="25">25 / page</option>
+                          <option value="50">50 / page</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {isLoadingEventBreakdown && !eventBreakdown ? (
+                    <div className="text-center py-10 text-xs font-mono text-stone-500">
+                      Loading event earnings...
+                    </div>
+                  ) : !eventBreakdown || eventBreakdown.events.length === 0 ? (
+                    <div
+                      data-testid="event-finance-empty-state"
+                      className="text-center py-10 space-y-2.5"
+                    >
+                      <Calendar className="w-7 h-7 text-stone-300 mx-auto" />
+                      <div className="font-mono text-xs font-bold text-stone-700 uppercase">
+                        {hasActiveFilters ? 'No Matching Events' : 'No Event Earnings Yet'}
+                      </div>
+                      <p className="text-xs font-sans text-stone-500 max-w-sm mx-auto">
+                        {hasActiveFilters
+                          ? 'No events match your current search or status filter.'
+                          : 'Once you publish events and sell paid tickets, your per-event revenue and settlement breakdown will appear here.'}
+                      </p>
+                      {hasActiveFilters && (
+                        <button
+                          type="button"
+                          data-testid="event-finance-reset-filters"
+                          onClick={handleResetEventFilters}
+                          className="px-3 py-1.5 rounded-lg border border-stone-300 bg-white hover:bg-stone-50 text-xs font-mono font-bold text-stone-700 cursor-pointer"
+                        >
+                          Reset filters
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      className={`space-y-4 transition-opacity ${
+                        isLoadingEventBreakdown ? 'opacity-60' : 'opacity-100'
+                      }`}
+                    >
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs font-sans">
+                          <thead>
+                            <tr className="border-b border-stone-200 text-stone-500 font-mono uppercase text-[10px]">
+                              <th className="pb-3 pr-4 font-bold">Event</th>
+                              <th className="pb-3 px-3 font-bold text-right">
+                                Gross Sales (Buyer Paid)
+                              </th>
+                              <th className="pb-3 px-3 font-bold text-right">Organizer Refunds</th>
+                              <th className="pb-3 px-3 font-bold text-right">
+                                Net Organizer Earnings
+                              </th>
+                              <th className="pb-3 px-3 font-bold text-right">Pending</th>
+                              <th className="pb-3 pl-3 font-bold text-right">Cleared</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-stone-100">
+                            {eventBreakdown.events.map((ev) => (
+                              <tr
+                                key={ev.eventId}
+                                data-testid={`event-finance-row-${ev.eventId}`}
+                                className="hover:bg-stone-50/60 dark:hover:bg-[#1E222C] transition-colors"
+                              >
+                                <td className="py-3.5 pr-4">
+                                  <div className="flex flex-col gap-0.5">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="font-bold text-stone-900">{ev.title}</span>
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase bg-stone-100 text-stone-600 border border-stone-200">
+                                        {ev.status.replace(/_/g, ' ')}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 text-[11px] font-mono text-stone-500">
+                                      <span>{formatDate(ev.startAt)}</span>
+                                      <span>•</span>
+                                      <span>
+                                        {ev.paidOrderCount}{' '}
+                                        {ev.paidOrderCount === 1 ? 'paid order' : 'paid orders'}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        data-testid={`view-event-ledger-${ev.eventId}`}
+                                        onClick={() => {
+                                          setSelectedLedgerEventId(ev.eventId);
+                                          setHistoryTab('ledger');
+                                          void loadLedgerPage(1, ev.eventId);
+                                        }}
+                                        className="text-stone-700 hover:text-stone-950 underline cursor-pointer ml-1"
+                                      >
+                                        View ledger
+                                      </button>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="py-3.5 px-3 text-right font-mono text-stone-700 whitespace-nowrap">
+                                  {formatCurrency(ev.grossSalesInCents, ev.currency)}
+                                </td>
+                                <td className="py-3.5 px-3 text-right font-mono whitespace-nowrap">
+                                  <span
+                                    className={
+                                      ev.organizerRefundsInCents > 0
+                                        ? 'text-rose-600 font-bold'
+                                        : 'text-stone-400'
+                                    }
+                                  >
+                                    {ev.organizerRefundsInCents > 0 ? '-' : ''}
+                                    {formatCurrency(ev.organizerRefundsInCents, ev.currency)}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-3 text-right font-mono font-bold whitespace-nowrap">
+                                  <span
+                                    className={
+                                      ev.netOrganizerEarningsInCents < 0
+                                        ? 'text-rose-600'
+                                        : 'text-emerald-700'
+                                    }
+                                  >
+                                    {formatCurrency(ev.netOrganizerEarningsInCents, ev.currency)}
+                                  </span>
+                                  {ev.disputeLossesInCents > 0 && (
+                                    <span className="block text-[10px] font-sans font-normal text-rose-600">
+                                      Incl. -{formatCurrency(ev.disputeLossesInCents, ev.currency)}{' '}
+                                      dispute loss
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-3 text-right font-mono text-amber-800 whitespace-nowrap">
+                                  {formatCurrency(ev.pendingInCents, ev.currency)}
+                                </td>
+                                <td className="py-3.5 pl-3 text-right font-mono font-bold text-stone-800 whitespace-nowrap">
+                                  {formatCurrency(ev.clearedInCents, ev.currency)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          {totalMatchingEvents > 1 && (
+                            <tfoot>
+                              <tr
+                                data-testid="event-finance-totals-row"
+                                className="border-t-2 border-stone-200 bg-stone-50/70 font-mono text-xs font-bold text-stone-900"
+                              >
+                                <td className="py-3 pr-4 uppercase text-[11px] tracking-wider">
+                                  All Events Total
+                                  {totalMatchingEvents > pageRowCount && (
+                                    <span className="block text-[10px] font-sans font-normal normal-case text-stone-500">
+                                      Across all {totalMatchingEvents} matching events
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 text-right whitespace-nowrap">
+                                  {formatCurrency(
+                                    eventBreakdown.totals.grossSalesInCents,
+                                    eventBreakdown.currency
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 text-right whitespace-nowrap text-rose-600">
+                                  {eventBreakdown.totals.organizerRefundsInCents > 0 ? '-' : ''}
+                                  {formatCurrency(
+                                    eventBreakdown.totals.organizerRefundsInCents,
+                                    eventBreakdown.currency
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 text-right whitespace-nowrap text-emerald-700">
+                                  {formatCurrency(
+                                    eventBreakdown.totals.netOrganizerEarningsInCents,
+                                    eventBreakdown.currency
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 text-right whitespace-nowrap text-amber-800">
+                                  {formatCurrency(
+                                    eventBreakdown.totals.pendingInCents,
+                                    eventBreakdown.currency
+                                  )}
+                                </td>
+                                <td className="py-3 pl-3 text-right whitespace-nowrap text-stone-900">
+                                  {formatCurrency(
+                                    eventBreakdown.totals.clearedInCents,
+                                    eventBreakdown.currency
+                                  )}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          )}
+                        </table>
+                      </div>
+
+                      <div
+                        data-testid="event-finance-pagination"
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-3 border-t border-stone-100 text-xs font-mono"
+                      >
+                        <span className="text-stone-500">
+                          Showing {rangeStart}–{rangeEnd} of {totalMatchingEvents}{' '}
+                          {totalMatchingEvents === 1 ? 'event' : 'events'} • Page {currentPage} of{' '}
+                          {totalEventPages}
+                        </span>
+                        {totalEventPages > 1 && (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="event-finance-prev-page"
+                              disabled={currentPage <= 1 || isLoadingEventBreakdown}
+                              onClick={() => handlePageChange(currentPage - 1)}
+                              className="px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              Previous
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="event-finance-next-page"
+                              disabled={currentPage >= totalEventPages || isLoadingEventBreakdown}
+                              onClick={() => handlePageChange(currentPage + 1)}
+                              className="px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              Next
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {eventBreakdown.reconciliation.unattributedPendingInCents !== 0 && (
+                        <div
+                          data-testid="unattributed-pending-notice"
+                          className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-sans text-amber-900 flex items-center justify-between gap-2"
+                        >
+                          <span>
+                            Unattributed account-level pending adjustments (
+                            {eventBreakdown.reconciliation.unattributedEntryCount}{' '}
+                            {eventBreakdown.reconciliation.unattributedEntryCount === 1
+                              ? 'entry'
+                              : 'entries'}
+                            )
+                          </span>
+                          <span className="font-mono font-bold">
+                            {formatCurrency(
+                              eventBreakdown.reconciliation.unattributedPendingInCents,
+                              eventBreakdown.currency
+                            )}
+                          </span>
+                        </div>
+                      )}
+
+                      <p className="text-[11px] font-sans text-stone-500 leading-relaxed pt-1 border-t border-stone-100">
+                        Withdrawals, transfers, and bank payouts are processed from your combined
+                        account-level Available Balance across all events. Event-level Cleared
+                        reflects settled earnings for each event and is not a separate withdrawable
+                        balance.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div className="bg-white rounded-2xl border border-stone-200/90 p-6 sm:p-8 space-y-6 shadow-xs">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-stone-100">
                 <div>
@@ -1301,62 +1959,150 @@ export const FinanceOrganizationPage: React.FC = () => {
 
               {historyTab === 'ledger' && (
                 <div className="space-y-4">
-                  {ledgerEntries.length === 0 ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="ledger-event-filter"
+                        className="text-[11px] font-mono uppercase font-bold text-stone-500 whitespace-nowrap"
+                      >
+                        Filter by Event
+                      </label>
+                      <select
+                        id="ledger-event-filter"
+                        data-testid="ledger-event-filter"
+                        value={selectedLedgerEventId}
+                        onChange={(e) => {
+                          const nextEventId = e.target.value;
+                          setSelectedLedgerEventId(nextEventId);
+                          void loadLedgerPage(1, nextEventId);
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-stone-300 dark:border-[#3A4154] bg-white dark:bg-[#12141A] text-xs font-sans text-stone-800 dark:text-[#F3F1EC] focus:outline-none focus:border-stone-900"
+                      >
+                        <option value="">All Events</option>
+                        {(eventBreakdown?.events || []).map((ev) => (
+                          <option key={ev.eventId} value={ev.eventId}>
+                            {ev.title}
+                          </option>
+                        ))}
+                      </select>
+                      {selectedLedgerEventId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedLedgerEventId('');
+                            void loadLedgerPage(1, '');
+                          }}
+                          className="text-[11px] font-mono text-stone-500 hover:text-stone-900 underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <span className="text-[11px] font-mono text-stone-500">
+                      {ledgerTotal} {ledgerTotal === 1 ? 'entry' : 'entries'}
+                    </span>
+                  </div>
+
+                  {isLoadingLedger ? (
+                    <div className="text-center py-10 text-xs font-mono text-stone-500">
+                      Loading ledger entries...
+                    </div>
+                  ) : ledgerEntries.length === 0 ? (
                     <div className="text-center py-12 space-y-2">
                       <Receipt className="w-8 h-8 text-stone-300 mx-auto" />
                       <div className="font-mono text-xs font-bold text-stone-700 uppercase">
                         No Ledger Entries Yet
                       </div>
                       <p className="text-xs font-sans text-stone-500 max-w-sm mx-auto">
-                        Every ticket sale, fee allocation, clearance, and refund is immutably recorded in the double-entry financial ledger.
+                        {selectedLedgerEventId
+                          ? 'No financial ledger entries have been recorded for this event yet.'
+                          : 'Every ticket sale, fee allocation, clearance, and refund is immutably recorded in the double-entry financial ledger.'}
                       </p>
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs font-sans">
-                        <thead>
-                          <tr className="border-b border-stone-200 text-stone-500 font-mono uppercase text-[10px]">
-                            <th className="pb-3 font-bold">Date</th>
-                            <th className="pb-3 font-bold">Type</th>
-                            <th className="pb-3 font-bold">Description</th>
-                            <th className="pb-3 font-bold">Amount</th>
-                            <th className="pb-3 font-bold">Balance</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-stone-100 font-mono">
-                          {ledgerEntries.map((e) => (
-                            <tr key={e.id} className="hover:bg-stone-50/60 dark:hover:bg-[#1E222C] transition-colors">
-                              <td className="py-3.5 text-stone-500 text-[11px]">
-                                {formatDate(e.createdAt)}
-                              </td>
-                              <td className="py-3.5">
-                                <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-stone-100 text-stone-800">
-                                  {e.entryType.replace(/_/g, ' ')}
-                                </span>
-                              </td>
-                              <td className="py-3.5 text-stone-700 font-sans max-w-sm">
-                                {e.description}
-                              </td>
-                              <td
-                                className={`py-3.5 font-bold ${
-                                  e.amountInCents > 0
-                                    ? 'text-emerald-700'
-                                    : e.amountInCents < 0
-                                    ? 'text-rose-600'
-                                    : 'text-stone-500'
-                                }`}
-                              >
-                                {e.amountInCents > 0 ? '+' : ''}
-                                {formatCurrency(e.amountInCents, e.currency)}
-                              </td>
-                              <td className="py-3.5 text-[11px] text-stone-500">
-                                {e.balanceType}
-                              </td>
+                    <>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs font-sans">
+                          <thead>
+                            <tr className="border-b border-stone-200 text-stone-500 font-mono uppercase text-[10px]">
+                              <th className="pb-3 font-bold">Date</th>
+                              <th className="pb-3 font-bold">Event</th>
+                              <th className="pb-3 font-bold">Type</th>
+                              <th className="pb-3 font-bold">Description</th>
+                              <th className="pb-3 font-bold">Amount</th>
+                              <th className="pb-3 font-bold">Balance</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                          </thead>
+                          <tbody className="divide-y divide-stone-100 font-mono">
+                            {ledgerEntries.map((e) => (
+                              <tr
+                                key={e.id}
+                                data-testid={`ledger-row-${e.id}`}
+                                className="hover:bg-stone-50/60 dark:hover:bg-[#1E222C] transition-colors"
+                              >
+                                <td className="py-3.5 text-stone-500 text-[11px] whitespace-nowrap">
+                                  {formatDate(e.createdAt)}
+                                </td>
+                                <td className="py-3.5 pr-3 text-stone-700 font-sans max-w-[160px] truncate">
+                                  {e.event?.title || 'Account-level'}
+                                </td>
+                                <td className="py-3.5">
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-stone-100 text-stone-800">
+                                    {e.entryType.replace(/_/g, ' ')}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 text-stone-700 font-sans max-w-sm">
+                                  {e.description}
+                                </td>
+                                <td
+                                  className={`py-3.5 font-bold whitespace-nowrap ${
+                                    e.amountInCents > 0
+                                      ? 'text-emerald-700'
+                                      : e.amountInCents < 0
+                                      ? 'text-rose-600'
+                                      : 'text-stone-500'
+                                  }`}
+                                >
+                                  {e.amountInCents > 0 ? '+' : ''}
+                                  {formatCurrency(e.amountInCents, e.currency)}
+                                </td>
+                                <td className="py-3.5 text-[11px] text-stone-500">
+                                  {e.balanceType}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {ledgerTotalPages > 1 && (
+                        <div className="flex items-center justify-between pt-3 border-t border-stone-100 text-xs font-mono">
+                          <span className="text-stone-500">
+                            Page {ledgerPage} of {ledgerTotalPages}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="ledger-prev-page"
+                              disabled={ledgerPage <= 1 || isLoadingLedger}
+                              onClick={() => void loadLedgerPage(ledgerPage - 1, selectedLedgerEventId)}
+                              className="px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              Previous
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="ledger-next-page"
+                              disabled={ledgerPage >= ledgerTotalPages || isLoadingLedger}
+                              onClick={() => void loadLedgerPage(ledgerPage + 1, selectedLedgerEventId)}
+                              className="px-3 py-1.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-50 text-stone-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              Next
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               )}

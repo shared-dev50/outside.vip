@@ -22,6 +22,8 @@ import {
   StripeDisputeItem,
   OrganizerTransferItem,
   FinancialLedgerEntryItem,
+  OrganizerEventFinancialBreakdownQueryOptions,
+  OrganizerEventFinancialBreakdownResponse,
   WithdrawalRequestPayload,
   WithdrawalResponse,
   StripeConnectCountry,
@@ -41,6 +43,7 @@ import {
   HostPromotionalAnalytics,
   OrderRefundSummary,
   OrganizerOrderTicketsResponse,
+  OrganizerManualCheckInResult,
   ResendTicketsResult,
   RefundQuotePreview,
   InitiateOrderRefundPayload,
@@ -63,20 +66,21 @@ import type {
   AdminFinanceReportData,
   AdminOperatingExpenseItem,
   AdminOperatingExpensesListData,
-  AdminStripePlatformBalanceData,
-  CreateOperatingExpensePayload,
-  OperatingExpenseCategory,
-  OperatingExpenseStatus,
-  UpdateOperatingExpensePayload,
   AdminOrderItem,
   AdminOrdersListData,
+  AdminOrderStatusFilter,
   AdminOrganizerDetailData,
   AdminOrganizerEventsData,
   AdminOrganizerOrdersData,
   AdminOrganizerVerificationFilter,
   AdminOrganizersListData,
   AdminOverviewData,
+  AdminStripePlatformBalanceData,
   AdminUsersListData,
+  CreateOperatingExpensePayload,
+  OperatingExpenseCategory,
+  OperatingExpenseStatus,
+  UpdateOperatingExpensePayload,
 } from '../types/admin';
 import type { EventStatus, OrderStatus, Role } from '../types';
 
@@ -677,6 +681,7 @@ export const api = {
       limit?: number;
       sortBy?: 'createdAt' | 'updatedAt' | 'totalInCents' | 'orderNumber';
       sortOrder?: 'asc' | 'desc';
+      backgroundPoll?: boolean;
     }) => {
       const searchParams = new URLSearchParams();
       if (params?.status) searchParams.append('status', params.status);
@@ -689,6 +694,7 @@ export const api = {
       if (params?.limit) searchParams.append('limit', params.limit.toString());
       if (params?.sortBy) searchParams.append('sortBy', params.sortBy);
       if (params?.sortOrder) searchParams.append('sortOrder', params.sortOrder);
+      if (params?.backgroundPoll) searchParams.append('poll', '1');
       const query = searchParams.toString() ? `?${searchParams.toString()}` : '';
       return request<OrganizerOrdersResponse>(`/organizer/orders${query}`);
     },
@@ -867,6 +873,14 @@ export const api = {
         {
           method: 'POST',
           headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+          body: JSON.stringify({}),
+        }
+      ),
+    checkInOrderTicket: (orderId: string, ticketId: string) =>
+      request<OrganizerManualCheckInResult>(
+        `/organizer/orders/${encodeURIComponent(orderId)}/tickets/${encodeURIComponent(ticketId)}/check-in`,
+        {
+          method: 'POST',
           body: JSON.stringify({}),
         }
       ),
@@ -1328,6 +1342,18 @@ export const api = {
       }),
     getBalance: () =>
       request<StripeBalanceResponse>('/organizer/finance/balance'),
+    getEventBreakdown: (options?: OrganizerEventFinancialBreakdownQueryOptions) => {
+      const params = new URLSearchParams();
+      if (options?.search?.trim()) params.append('search', options.search.trim());
+      if (options?.status && options.status !== 'all') params.append('status', options.status);
+      if (options?.sort && options.sort !== 'newest') params.append('sort', options.sort);
+      if (options?.page && options.page > 1) params.append('page', String(options.page));
+      if (options?.pageSize) params.append('pageSize', String(options.pageSize));
+      const query = params.toString() ? `?${params.toString()}` : '';
+      return request<OrganizerEventFinancialBreakdownResponse>(
+        `/organizer/finance/events${query}`
+      );
+    },
     getPayouts: (limit?: number) =>
       request<{ payouts: StripePayoutItem[] }>(
         `/organizer/finance/payouts${limit ? `?limit=${limit}` : ''}`
@@ -1902,7 +1928,7 @@ export const api = {
       search?: string;
       organizerId?: string;
       eventId?: string;
-      status?: OrderStatus | 'PAID';
+      status?: AdminOrderStatusFilter;
       paymentStatus?: string;
       refundStatus?: AdminOrderItem['refundStatus'];
       startDate?: string;

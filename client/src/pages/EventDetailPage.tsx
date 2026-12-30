@@ -1267,6 +1267,14 @@ export const EventDetailPage: React.FC = () => {
                     !isSalesPending &&
                     !isSalesEnded &&
                     tier.status === 'ACTIVE';
+                  const canJoinWaitlist =
+                    tier.canJoinWaitlist !== undefined
+                      ? Boolean(tier.canJoinWaitlist)
+                      : !isPreLaunch &&
+                        !isSalesDisabled &&
+                        isSoldOut &&
+                        Boolean(tier.waitlistEnabled) &&
+                        !isSalesEnded;
 
                   const formatTimeInEventTz = (dateString?: string | null) => {
                     if (!dateString) return '';
@@ -1341,7 +1349,7 @@ export const EventDetailPage: React.FC = () => {
                           ? 'bg-gray-50 border-gray-900'
                           : isPurchasable
                           ? 'border-gray-200 hover:border-gray-300'
-                          : !isSalesDisabled && isSoldOut && tier.waitlistEnabled && !isSalesEnded
+                          : canJoinWaitlist
                           ? 'bg-amber-50/20 border-amber-200/60'
                           : 'bg-gray-50/60 border-gray-200 opacity-75'
                       }`}
@@ -1428,7 +1436,7 @@ export const EventDetailPage: React.FC = () => {
                               <Plus className="w-3 h-3" />
                             </button>
                           </div>
-                        ) : !isSalesDisabled && isSoldOut && tier.waitlistEnabled && !isSalesEnded ? (
+                        ) : canJoinWaitlist ? (
                           <button
                             type="button"
                             onClick={() => setWaitlistModalTier(tier)}

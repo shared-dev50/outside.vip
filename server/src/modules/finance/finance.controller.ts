@@ -12,6 +12,7 @@ import {
 } from './finance.service.js';
 import {
   getOrganizerFinancialSummary,
+  getOrganizerEventFinancialBreakdown,
   getOrganizerLedgerEntries,
   reconcileOrganizerFinance,
 } from './ledger.service.js';
@@ -23,6 +24,7 @@ import {
   withdrawFundsSchema,
   adminWithdrawFundsSchema,
   adminReplaceConnectedAccountSchema,
+  eventFinancialBreakdownQuerySchema,
 } from './finance.schema.js';
 import { prisma } from '../../db/prisma.js';
 import { recordAdminAuditLog } from '../../lib/auditLogger.js';
@@ -235,6 +237,24 @@ export async function handleGetTransfers(
     const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : 20;
     const page = req.query.page ? parseInt(req.query.page as string, 10) : 1;
     const result = await getOrganizerTransfers(userId, { page, limit });
+    res.json({
+      success: true,
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function handleGetEventFinancialBreakdown(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const userId = req.user!.userId;
+    const query = eventFinancialBreakdownQuerySchema.parse(req.query || {});
+    const result = await getOrganizerEventFinancialBreakdown(userId, query);
     res.json({
       success: true,
       data: result,

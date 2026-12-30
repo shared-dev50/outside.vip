@@ -2734,6 +2734,414 @@ export async function getOrganizerFinancialSummary(userId: string) {
   };
 }
 
+export type OrganizerEventFinanceStatusFilter = 'all' | 'upcoming' | 'past' | 'cancelled';
+export type OrganizerEventFinanceSortOption = 'newest' | 'oldest' | 'highest_net_earnings';
+
+export interface OrganizerEventFinancialBreakdownQueryOptions {
+  search?: string;
+  status?: OrganizerEventFinanceStatusFilter;
+  sort?: OrganizerEventFinanceSortOption;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface OrganizerEventFinancialBreakdownItem {
+  eventId: string;
+  title: string;
+  slug: string;
+  status: EventStatus;
+  startAt: string;
+  endAt: string;
+  currency: string;
+  paidOrderCount: number;
+  grossSalesInCents: number;
+  grossOrganizerEarningsInCents: number;
+  organizerRefundsInCents: number;
+  disputeLossesInCents: number;
+  netOrganizerEarningsInCents: number;
+  pendingInCents: number;
+  clearedInCents: number;
+  openDisputeHoldInCents: number;
+  buyerPlatformFeeInCents: number;
+  buyerServiceFeeInCents: number;
+  platformFeeReversalsInCents: number;
+  estimatedStripeFeeInCents: number;
+  actualStripeFeeInCents: number;
+}
+
+export interface OrganizerEventFinancialBreakdownResponse {
+  currency: string;
+  events: OrganizerEventFinancialBreakdownItem[];
+  totals: {
+    paidOrderCount: number;
+    grossSalesInCents: number;
+    grossOrganizerEarningsInCents: number;
+    organizerRefundsInCents: number;
+    disputeLossesInCents: number;
+    netOrganizerEarningsInCents: number;
+    pendingInCents: number;
+    clearedInCents: number;
+    openDisputeHoldInCents: number;
+    buyerPlatformFeeInCents: number;
+    buyerServiceFeeInCents: number;
+    platformFeeReversalsInCents: number;
+    estimatedStripeFeeInCents: number;
+    actualStripeFeeInCents: number;
+  };
+  pagination: {
+    page: number;
+    pageSize: number;
+    totalItems: number;
+    totalPages: number;
+    hasPreviousPage: boolean;
+    hasNextPage: boolean;
+  };
+  filters: {
+    search: string;
+    status: OrganizerEventFinanceStatusFilter;
+    sort: OrganizerEventFinanceSortOption;
+  };
+  reconciliation: {
+    accountPendingInCents: number;
+    eventsPendingTotalInCents: number;
+    unattributedPendingInCents: number;
+    pendingReconciled: boolean;
+    unattributedEntryCount: number;
+  };
+}
+
+/**
+ * Returns read-only, server-paginated event-level financial breakdown for the authenticated organizer.
+ *
+ * Accounting & scalability rules:
+ * - Strictly scoped to events owned by `userId` and ledger entries for `organizerId = userId`.
+ * - Search, status filter (all / upcoming / past / cancelled), sorting, and pagination execute
+ *   server-side with SQL-level aggregation (constant query count, zero N+1).
+ * - `totals` always represents ALL matching events independently of the current page.
+ * - Genuine completed sales (including later partially/fully refunded orders) are anchored to
+ *   orders with positive TICKET_SALE_PENDING / TICKET_SALE_CLEARED ledger entries, automatically
+ *   excluding expired late-payment orders that never generated organizer earnings.
+ * - Pre-settlement (REFUND_PENDING), cleared (REFUND_CLEARED), and post-transfer
+ *   (REFUND_POST_TRANSFER) refund debits are summed once without double subtraction.
+ * - Estimated buyer-paid Stripe fees (PLATFORM_REVENUE) and actual Stripe processing expenses
+ *   (PLATFORM_EXPENSE) are separated and never summed together.
+ * - Account-pooled withdrawals/transfers are NOT artificially split by event.
+ */
+export async function getOrganizerEventFinancialBreakdown(
+  userId: string,
+  options: OrganizerEventFinancialBreakdownQueryOptions = {}
+): Promise<OrganizerEventFinancialBreakdownResponse> {
+  const search = (options.search || '').trim();
+  const status: OrganizerEventFinanceStatusFilter = options.status || 'all';
+  const sort: OrganizerEventFinanceSortOption = options.sort || 'newest';
+  const rawPageSize = options.pageSize ?? 10;
+  const pageSize = rawPageSize === 25 || rawPageSize === 50 ? rawPageSize : 10;
+  const requestedPage = Math.max(1, Math.floor(options.page ?? 1));
+  const now = new Date();
+
+  const matchingWhere: Prisma.EventWhereInput = {
+    organizerId: userId,
+    ...(search
+      ? {
+          title: {
+            contains: search,
+            mode: 'insensitive',
+          },
+        }
+      : {}),
+    ...(status === 'upcoming'
+      ? {
+          status: { not: EventStatus.CANCELLED },
+          endAt: { gte: now },
+        }
+      : status === 'past'
+        ? {
+            status: { not: EventStatus.CANCELLED },
+            endAt: { lt: now },
+          }
+        : status === 'cancelled'
+          ? {
+              status: EventStatus.CANCELLED,
+            }
+          : {}),
+  };
+
+  const [balance, matchingEvents, pendingReconRows, openDisputeSummary] = await Promise.all([
+    prisma.organizerBalance.findUnique({
+      where: { userId },
+      select: { pendingBalanceInCents: true, currency: true },
+    }),
+    prisma.event.findMany({
+      where: matchingWhere,
+      orderBy: [{ startAt: 'desc' }, { createdAt: 'desc' }],
+      select: {
+        id: true,
+        title: true,
+        slug: true,
+        status: true,
+        startAt: true,
+        endAt: true,
+        createdAt: true,
+      },
+    }),
+    prisma.$queryRaw<
+      Array<{
+        eventsPendingTotalInCents: bigint | number;
+        unattributedPendingInCents: bigint | number;
+        unattributedEntryCount: number;
+      }>
+    >`
+      SELECT
+        COALESCE(SUM(CASE WHEN fle."eventId" IS NOT NULL AND e.id IS NOT NULL THEN fle."amountInCents" ELSE 0 END), 0)::bigint AS "eventsPendingTotalInCents",
+        COALESCE(SUM(CASE WHEN fle."eventId" IS NULL OR e.id IS NULL THEN fle."amountInCents" ELSE 0 END), 0)::bigint AS "unattributedPendingInCents",
+        COALESCE(SUM(CASE WHEN fle."eventId" IS NULL OR e.id IS NULL THEN 1 ELSE 0 END), 0)::int AS "unattributedEntryCount"
+      FROM "FinancialLedgerEntry" fle
+      LEFT JOIN "Event" e ON e.id = fle."eventId" AND e."organizerId" = ${userId}
+      WHERE fle."organizerId" = ${userId}
+        AND fle."balanceType" = 'PENDING'::"LedgerBalanceType"
+    `,
+    computeOpenDisputeHoldSummary(prisma, userId),
+  ]);
+
+  const currency = (balance?.currency || 'USD').toUpperCase();
+  const matchingEventIds = matchingEvents.map((ev) => ev.id);
+
+  type LedgerEventAggRow = {
+    eventId: string;
+    currency: string | null;
+    pendingInCents: bigint | number;
+    clearedSalesInCents: bigint | number;
+    clearedRefundsInCents: bigint | number;
+    organizerRefundsInCents: bigint | number;
+    disputeLossesInCents: bigint | number;
+    buyerPlatformFeeInCents: bigint | number;
+    buyerServiceFeeInCents: bigint | number;
+    platformFeeReversalsInCents: bigint | number;
+    estimatedStripeFeeInCents: bigint | number;
+    actualStripeFeeInCents: bigint | number;
+    unlinkedSaleEarningsInCents: bigint | number;
+  };
+
+  type OrderSalesEventAggRow = {
+    eventId: string;
+    paidOrderCount: number;
+    grossSalesInCents: bigint | number;
+    grossOrganizerEarningsInCents: bigint | number;
+  };
+
+  const ledgerByEventId = new Map<string, LedgerEventAggRow>();
+  const orderSalesByEventId = new Map<string, OrderSalesEventAggRow>();
+
+  if (matchingEventIds.length > 0) {
+    const [ledgerRows, orderSalesRows] = await Promise.all([
+      prisma.$queryRaw<LedgerEventAggRow[]>`
+        SELECT
+          "eventId",
+          MAX(currency) AS currency,
+          COALESCE(SUM(CASE WHEN "balanceType" = 'PENDING'::"LedgerBalanceType" THEN "amountInCents" ELSE 0 END), 0)::bigint AS "pendingInCents",
+          COALESCE(SUM(CASE WHEN type = 'TICKET_SALE_CLEARED'::"LedgerEntryType" AND "balanceType" = 'AVAILABLE'::"LedgerBalanceType" THEN "amountInCents" ELSE 0 END), 0)::bigint AS "clearedSalesInCents",
+          COALESCE(SUM(CASE WHEN type = 'REFUND_CLEARED'::"LedgerEntryType" AND "balanceType" = 'AVAILABLE'::"LedgerBalanceType" THEN "amountInCents" ELSE 0 END), 0)::bigint AS "clearedRefundsInCents",
+          COALESCE(SUM(CASE WHEN type IN ('REFUND_PENDING'::"LedgerEntryType", 'REFUND_CLEARED'::"LedgerEntryType", 'REFUND_POST_TRANSFER'::"LedgerEntryType") AND "amountInCents" < 0 THEN -"amountInCents" ELSE 0 END), 0)::bigint AS "organizerRefundsInCents",
+          COALESCE(SUM(CASE WHEN type = 'DISPUTE_LOST'::"LedgerEntryType" AND "amountInCents" < 0 THEN -"amountInCents" ELSE 0 END), 0)::bigint AS "disputeLossesInCents",
+          COALESCE(SUM(CASE WHEN type = 'PLATFORM_FEE'::"LedgerEntryType" AND "balanceType" = 'PLATFORM_REVENUE'::"LedgerBalanceType" THEN "amountInCents" ELSE 0 END), 0)::bigint AS "buyerPlatformFeeInCents",
+          COALESCE(SUM(CASE WHEN type = 'SERVICE_FEE'::"LedgerEntryType" AND "balanceType" = 'PLATFORM_REVENUE'::"LedgerBalanceType" THEN "amountInCents" ELSE 0 END), 0)::bigint AS "buyerServiceFeeInCents",
+          COALESCE(SUM(CASE WHEN type = 'ADJUSTMENT'::"LedgerEntryType" AND "balanceType" = 'PLATFORM_REVENUE'::"LedgerBalanceType" AND "amountInCents" < 0 THEN -"amountInCents" ELSE 0 END), 0)::bigint AS "platformFeeReversalsInCents",
+          COALESCE(SUM(CASE WHEN type = 'STRIPE_PROCESSING_FEE'::"LedgerEntryType" AND "balanceType" = 'PLATFORM_REVENUE'::"LedgerBalanceType" THEN "amountInCents" ELSE 0 END), 0)::bigint AS "estimatedStripeFeeInCents",
+          COALESCE(SUM(CASE WHEN type = 'STRIPE_PROCESSING_FEE'::"LedgerEntryType" AND "balanceType" = 'PLATFORM_EXPENSE'::"LedgerBalanceType" THEN "amountInCents" ELSE 0 END), 0)::bigint AS "actualStripeFeeInCents",
+          COALESCE(SUM(CASE WHEN "orderId" IS NULL AND ((type = 'TICKET_SALE_PENDING'::"LedgerEntryType" AND "balanceType" = 'PENDING'::"LedgerBalanceType") OR (type = 'TICKET_SALE_CLEARED'::"LedgerEntryType" AND "balanceType" = 'AVAILABLE'::"LedgerBalanceType")) AND "amountInCents" > 0 THEN "amountInCents" ELSE 0 END), 0)::bigint AS "unlinkedSaleEarningsInCents"
+        FROM "FinancialLedgerEntry"
+        WHERE "organizerId" = ${userId}
+          AND "eventId" = ANY(${matchingEventIds})
+        GROUP BY "eventId"
+      `,
+      prisma.$queryRaw<OrderSalesEventAggRow[]>`
+        SELECT
+          o."eventId",
+          COUNT(*)::int AS "paidOrderCount",
+          COALESCE(SUM(o."totalInCents"), 0)::bigint AS "grossSalesInCents",
+          COALESCE(SUM(
+            CASE
+              WHEN s."pendingAmount" > 0 THEN s."pendingAmount"
+              ELSE s."clearedAmount"
+            END
+          ), 0)::bigint AS "grossOrganizerEarningsInCents"
+        FROM (
+          SELECT
+            "orderId",
+            COALESCE(SUM(CASE WHEN type = 'TICKET_SALE_PENDING'::"LedgerEntryType" AND "balanceType" = 'PENDING'::"LedgerBalanceType" AND "amountInCents" > 0 THEN "amountInCents" ELSE 0 END), 0) AS "pendingAmount",
+            COALESCE(SUM(CASE WHEN type = 'TICKET_SALE_CLEARED'::"LedgerEntryType" AND "balanceType" = 'AVAILABLE'::"LedgerBalanceType" AND "amountInCents" > 0 THEN "amountInCents" ELSE 0 END), 0) AS "clearedAmount"
+          FROM "FinancialLedgerEntry"
+          WHERE "organizerId" = ${userId}
+            AND "eventId" = ANY(${matchingEventIds})
+            AND "orderId" IS NOT NULL
+            AND type IN ('TICKET_SALE_PENDING'::"LedgerEntryType", 'TICKET_SALE_CLEARED'::"LedgerEntryType")
+          GROUP BY "orderId"
+        ) s
+        INNER JOIN "Order" o ON o.id = s."orderId"
+        WHERE o."eventId" = ANY(${matchingEventIds})
+          AND (s."pendingAmount" > 0 OR s."clearedAmount" > 0)
+        GROUP BY o."eventId"
+      `,
+    ]);
+
+    for (const row of ledgerRows) {
+      ledgerByEventId.set(row.eventId, row);
+    }
+    for (const row of orderSalesRows) {
+      orderSalesByEventId.set(row.eventId, row);
+    }
+  }
+
+  const allMatchingWithSortMeta = matchingEvents.map((ev) => {
+    const l = ledgerByEventId.get(ev.id);
+    const o = orderSalesByEventId.get(ev.id);
+
+    const paidOrderCount = Number(o?.paidOrderCount ?? 0);
+    const grossSalesInCents = Number(o?.grossSalesInCents ?? 0);
+    const grossOrganizerEarningsInCents =
+      Number(o?.grossOrganizerEarningsInCents ?? 0) + Number(l?.unlinkedSaleEarningsInCents ?? 0);
+    const organizerRefundsInCents = Number(l?.organizerRefundsInCents ?? 0);
+    const disputeLossesInCents = Number(l?.disputeLossesInCents ?? 0);
+    const netOrganizerEarningsInCents =
+      grossOrganizerEarningsInCents - organizerRefundsInCents - disputeLossesInCents;
+    const pendingInCents = Number(l?.pendingInCents ?? 0);
+    const clearedInCents =
+      Number(l?.clearedSalesInCents ?? 0) + Number(l?.clearedRefundsInCents ?? 0);
+    const openDisputeHoldInCents = openDisputeSummary.openHoldByEventId.get(ev.id) ?? 0;
+
+    const item: OrganizerEventFinancialBreakdownItem = {
+      eventId: ev.id,
+      title: ev.title,
+      slug: ev.slug,
+      status: ev.status,
+      startAt: ev.startAt.toISOString(),
+      endAt: ev.endAt.toISOString(),
+      currency: (l?.currency || currency).toUpperCase(),
+      paidOrderCount,
+      grossSalesInCents,
+      grossOrganizerEarningsInCents,
+      organizerRefundsInCents,
+      disputeLossesInCents,
+      netOrganizerEarningsInCents,
+      pendingInCents,
+      clearedInCents,
+      openDisputeHoldInCents,
+      buyerPlatformFeeInCents: Number(l?.buyerPlatformFeeInCents ?? 0),
+      buyerServiceFeeInCents: Number(l?.buyerServiceFeeInCents ?? 0),
+      platformFeeReversalsInCents: Number(l?.platformFeeReversalsInCents ?? 0),
+      estimatedStripeFeeInCents: Number(l?.estimatedStripeFeeInCents ?? 0),
+      actualStripeFeeInCents: Number(l?.actualStripeFeeInCents ?? 0),
+    };
+
+    return {
+      item,
+      startAtMs: ev.startAt.getTime(),
+      createdAtMs: ev.createdAt.getTime(),
+    };
+  });
+
+  // Compute totals across ALL matching events independently of pagination
+  const totals = allMatchingWithSortMeta.reduce(
+    (acc, { item: ev }) => ({
+      paidOrderCount: acc.paidOrderCount + ev.paidOrderCount,
+      grossSalesInCents: acc.grossSalesInCents + ev.grossSalesInCents,
+      grossOrganizerEarningsInCents:
+        acc.grossOrganizerEarningsInCents + ev.grossOrganizerEarningsInCents,
+      organizerRefundsInCents: acc.organizerRefundsInCents + ev.organizerRefundsInCents,
+      disputeLossesInCents: acc.disputeLossesInCents + ev.disputeLossesInCents,
+      netOrganizerEarningsInCents:
+        acc.netOrganizerEarningsInCents + ev.netOrganizerEarningsInCents,
+      pendingInCents: acc.pendingInCents + ev.pendingInCents,
+      clearedInCents: acc.clearedInCents + ev.clearedInCents,
+      openDisputeHoldInCents: acc.openDisputeHoldInCents + ev.openDisputeHoldInCents,
+      buyerPlatformFeeInCents: acc.buyerPlatformFeeInCents + ev.buyerPlatformFeeInCents,
+      buyerServiceFeeInCents: acc.buyerServiceFeeInCents + ev.buyerServiceFeeInCents,
+      platformFeeReversalsInCents:
+        acc.platformFeeReversalsInCents + ev.platformFeeReversalsInCents,
+      estimatedStripeFeeInCents: acc.estimatedStripeFeeInCents + ev.estimatedStripeFeeInCents,
+      actualStripeFeeInCents: acc.actualStripeFeeInCents + ev.actualStripeFeeInCents,
+    }),
+    {
+      paidOrderCount: 0,
+      grossSalesInCents: 0,
+      grossOrganizerEarningsInCents: 0,
+      organizerRefundsInCents: 0,
+      disputeLossesInCents: 0,
+      netOrganizerEarningsInCents: 0,
+      pendingInCents: 0,
+      clearedInCents: 0,
+      openDisputeHoldInCents: 0,
+      buyerPlatformFeeInCents: 0,
+      buyerServiceFeeInCents: 0,
+      platformFeeReversalsInCents: 0,
+      estimatedStripeFeeInCents: 0,
+      actualStripeFeeInCents: 0,
+    }
+  );
+
+  // Deterministic server-side sorting across all matching events before slicing page
+  allMatchingWithSortMeta.sort((a, b) => {
+    if (sort === 'highest_net_earnings') {
+      if (b.item.netOrganizerEarningsInCents !== a.item.netOrganizerEarningsInCents) {
+        return b.item.netOrganizerEarningsInCents - a.item.netOrganizerEarningsInCents;
+      }
+      if (b.startAtMs !== a.startAtMs) return b.startAtMs - a.startAtMs;
+      return a.item.eventId.localeCompare(b.item.eventId);
+    }
+    if (sort === 'oldest') {
+      if (a.startAtMs !== b.startAtMs) return a.startAtMs - b.startAtMs;
+      if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
+      return a.item.eventId.localeCompare(b.item.eventId);
+    }
+    // Default: newest first
+    if (b.startAtMs !== a.startAtMs) return b.startAtMs - a.startAtMs;
+    if (b.createdAtMs !== a.createdAtMs) return b.createdAtMs - a.createdAtMs;
+    return a.item.eventId.localeCompare(b.item.eventId);
+  });
+
+  const totalItems = allMatchingWithSortMeta.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const safePage = Math.min(requestedPage, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const pagedEvents = allMatchingWithSortMeta
+    .slice(startIdx, startIdx + pageSize)
+    .map((entry) => entry.item);
+
+  const recon = pendingReconRows[0];
+  const eventsPendingTotalInCents = Number(recon?.eventsPendingTotalInCents ?? 0);
+  const unattributedPendingInCents = Number(recon?.unattributedPendingInCents ?? 0);
+  const unattributedEntryCount = Number(recon?.unattributedEntryCount ?? 0);
+  const accountPendingInCents = balance?.pendingBalanceInCents ?? 0;
+  const pendingReconciled =
+    eventsPendingTotalInCents + unattributedPendingInCents === accountPendingInCents;
+
+  return {
+    currency,
+    events: pagedEvents,
+    totals,
+    pagination: {
+      page: safePage,
+      pageSize,
+      totalItems,
+      totalPages,
+      hasPreviousPage: safePage > 1,
+      hasNextPage: safePage < totalPages,
+    },
+    filters: {
+      search,
+      status,
+      sort,
+    },
+    reconciliation: {
+      accountPendingInCents,
+      eventsPendingTotalInCents,
+      unattributedPendingInCents,
+      pendingReconciled,
+      unattributedEntryCount,
+    },
+  };
+}
+
 /**
  * Returns paginated ledger entries for the organizer.
  */

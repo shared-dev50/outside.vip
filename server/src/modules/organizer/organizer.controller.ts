@@ -11,6 +11,7 @@ import {
   earningsPreviewInputSchema,
   organizerWorkspaceSchema,
   organizerOrdersQuerySchema,
+  type OrganizerOrderStatusFilter,
   organizerOrderParamsSchema,
   organizerOrderTicketParamsSchema,
   cancelEventBodySchema,
@@ -23,6 +24,7 @@ import {
   resendOrganizerOrderTickets,
   resendOrganizerSingleTicket,
 } from './orderRecovery.service.js';
+import { manualCheckInOrganizerOrderTicket } from './organizerOrdersCheckIn.service.js';
 import { calculateCombinedEarnings } from '../checkout/checkout.financials.js';
 import {
   cancelEventsTransactionally,
@@ -40,6 +42,10 @@ import {
 } from '../../lib/session.service.js';
 import { calculateOccurrences, formatOccurrenceSlugSuffix } from '../events/recurrence.service.js';
 import { assertStripeReadyForPaidPublishing } from '../finance/finance.service.js';
+import {
+  executeAtomicTicketCheckIn,
+  validateTicketValidityWindow,
+} from '../scanner/ticketCheckIn.service.js';
 import { recordAdminAuditLog } from '../../lib/auditLogger.js';
 import {
   isCloudinaryConfigured,
@@ -5164,13 +5170,19 @@ export async function checkInTicket(req: Request, res: Response, next: NextFunct
     const now = new Date();
     const validityStart = ticket.ticketTier.validityStartAt;
     const validityEnd = ticket.ticketTier.validityEndAt;
+    const validityCheck = validateTicketValidityWindow({
+      validityStartAt: validityStart,
+      validityEndAt: validityEnd,
+      eventTimezone: ticket.event.timezone,
+      now,
+    });
 
-    if (validityStart && now < validityStart) {
+    if (!validityCheck.valid) {
       if (idemRedisKey && redisClient) {
         await redisClient.delLockIfMatches(idemRedisKey, lockId).catch(() => {});
       }
       console.warn(
-        `[CheckIn] Rejected TICKET_NOT_YET_VALID: token=${maskedToken}, validityStart=${validityStart.toISOString()}, now=${now.toISOString()}`
+        `[CheckIn] Rejected ${validityCheck.code}: token=${maskedToken}, now=${now.toISOString()}`
       );
       await prisma.checkInLog.create({
         data: {
@@ -5178,33 +5190,21 @@ export async function checkInTicket(req: Request, res: Response, next: NextFunct
           eventId: ticket.eventId,
           scannedToken: ticket.ticketToken,
           scannedByUserId: scannerUserId,
-          result: 'TICKET_NOT_YET_VALID',
-          notes: `Ticket scanned before validity window begins (${validityStart.toISOString()})`,
+          result: validityCheck.code,
+          notes: validityCheck.logNotes,
         },
       });
-
-      const formattedStart = (() => {
-        try {
-          return new Intl.DateTimeFormat('en-US', {
-            timeZone: ticket.event.timezone || 'UTC',
-            dateStyle: 'medium',
-            timeStyle: 'short',
-          }).format(validityStart);
-        } catch {
-          return validityStart.toISOString();
-        }
-      })();
 
       res.status(400).json({
         success: false,
         error: {
-          message: `Ticket is not yet valid for entry. Admission begins on ${formattedStart}.`,
+          message: validityCheck.message,
           statusCode: 400,
-          code: 'TICKET_NOT_YET_VALID',
+          code: validityCheck.code,
         },
         data: {
-          result: 'TICKET_NOT_YET_VALID',
-          message: `Ticket is not yet valid for entry. Admission begins on ${formattedStart}.`,
+          result: validityCheck.code,
+          message: validityCheck.message,
           ticket: {
             id: ticket.id,
             attendeeName: ticket.attendeeName,
@@ -5217,240 +5217,20 @@ export async function checkInTicket(req: Request, res: Response, next: NextFunct
       return;
     }
 
-    if (validityEnd && now > validityEnd) {
-      if (idemRedisKey && redisClient) {
-        await redisClient.delLockIfMatches(idemRedisKey, lockId).catch(() => {});
-      }
-      console.warn(
-        `[CheckIn] Rejected TICKET_EXPIRED: token=${maskedToken}, validityEnd=${validityEnd.toISOString()}, now=${now.toISOString()}`
-      );
-      await prisma.checkInLog.create({
-        data: {
-          ticketId: ticket.id,
-          eventId: ticket.eventId,
-          scannedToken: ticket.ticketToken,
-          scannedByUserId: scannerUserId,
-          result: 'TICKET_EXPIRED',
-          notes: `Ticket scanned after validity window expired (${validityEnd.toISOString()})`,
-        },
-      });
-
-      const formattedEnd = (() => {
-        try {
-          return new Intl.DateTimeFormat('en-US', {
-            timeZone: ticket.event.timezone || 'UTC',
-            dateStyle: 'medium',
-            timeStyle: 'short',
-          }).format(validityEnd);
-        } catch {
-          return validityEnd.toISOString();
-        }
-      })();
-
-      res.status(400).json({
-        success: false,
-        error: {
-          message: `Ticket validity expired on ${formattedEnd}. Entry is no longer permitted.`,
-          statusCode: 400,
-          code: 'TICKET_EXPIRED',
-        },
-        data: {
-          result: 'TICKET_EXPIRED',
-          message: `Ticket validity expired on ${formattedEnd}. Entry is no longer permitted.`,
-          ticket: {
-            id: ticket.id,
-            attendeeName: ticket.attendeeName,
-            tierName: ticket.ticketTier.name,
-            validityStartAt: validityStart,
-            validityEndAt: validityEnd,
-          },
-        },
-      });
-      return;
-    }
-
-    // 8. Serialized atomic check-in protecting against concurrent refunds and duplicate scans.
-    // Canonical lock order matches refund orchestration: Order (FOR SHARE) -> EventStaff (FOR SHARE) -> Ticket (FOR UPDATE).
+    // 8. Serialized atomic check-in via shared scanner check-in service
     let checkInTime = new Date();
-    type AtomicCheckInOutcome =
-      | { kind: 'SUCCESS'; checkInTime: Date }
-      | { kind: 'RECOVERED_IDEMPOTENCY_SUCCESS'; checkInTime: Date }
-      | { kind: 'EVENT_CANCELLED' }
-      | { kind: 'REFUND_PENDING_TICKET' }
-      | { kind: 'REFUNDED_TICKET' }
-      | { kind: 'CANCELLED_TICKET' }
-      | { kind: 'UNPAID_ORDER' }
-      | { kind: 'ALREADY_CHECKED_IN'; checkedInAt: Date | null };
-
-    const txOutcome: AtomicCheckInOutcome = await prisma.$transaction(async (tx) => {
-      const orderRows = await tx.$queryRaw<
-        Array<{ status: string; eventStatus?: string }>
-      >`
-        SELECT o.status, e.status AS "eventStatus"
-        FROM "Order" o
-        JOIN "Event" e ON e.id = o."eventId"
-        WHERE o.id = ${ticket.orderId}
-        FOR SHARE
-      `;
-
-      if (isStaff) {
-        const staffRows = await tx.$queryRaw<Array<{ status: string }>>`
-          SELECT status FROM "EventStaff"
-          WHERE "eventId" = ${ticket.eventId} AND "userId" = ${scannerUserId}
-          FOR SHARE
-        `;
-
-        if (!staffRows || staffRows.length === 0 || staffRows[0].status !== 'ACTIVE') {
-          throw new ForbiddenError(
-            'Your staff scanning access for this event has been revoked or is inactive.'
-          );
-        }
-      }
-
-      const lockedTickets = await tx.$queryRaw<
-        Array<{
-          id: string;
-          status: string;
-          checkedInAt: Date | null;
-          checkedInByUserId: string | null;
-        }>
-      >`
-        SELECT id, status, "checkedInAt", "checkedInByUserId"
-        FROM "Ticket"
-        WHERE id = ${ticket.id}
-        FOR UPDATE
-      `;
-
-      const lockedTicket = lockedTickets[0];
-      const currentEventStatus = orderRows[0]?.eventStatus ?? ticket.event.status;
-      const currentOrderStatus = orderRows[0]?.status ?? ticket.order.status;
-      const currentTicketStatus = lockedTicket?.status ?? ticket.status;
-
-      if (currentEventStatus === 'CANCELLED') {
-        await tx.checkInLog.create({
-          data: {
-            ticketId: ticket.id,
-            eventId: ticket.eventId,
-            scannedToken: ticket.ticketToken,
-            scannedByUserId: scannerUserId,
-            result: 'EVENT_CANCELLED',
-            notes: 'Event transitioned to CANCELLED before check-in committed.',
-          },
-        });
-        return { kind: 'EVENT_CANCELLED' };
-      }
-
-      if (currentTicketStatus === 'REFUND_PENDING') {
-        await tx.checkInLog.create({
-          data: {
-            ticketId: ticket.id,
-            eventId: ticket.eventId,
-            scannedToken: ticket.ticketToken,
-            scannedByUserId: scannerUserId,
-            result: 'REFUND_PENDING_TICKET',
-            notes: 'Ticket transitioned to REFUND_PENDING before check-in committed.',
-          },
-        });
-        return { kind: 'REFUND_PENDING_TICKET' };
-      }
-
-      if (currentTicketStatus === 'REFUNDED') {
-        await tx.checkInLog.create({
-          data: {
-            ticketId: ticket.id,
-            eventId: ticket.eventId,
-            scannedToken: ticket.ticketToken,
-            scannedByUserId: scannerUserId,
-            result: 'REFUNDED_TICKET',
-            notes: 'Ticket transitioned to REFUNDED before check-in committed.',
-          },
-        });
-        return { kind: 'REFUNDED_TICKET' };
-      }
-
-      if (
-        currentTicketStatus === 'CANCELLED' ||
-        currentOrderStatus === 'CANCELLED' ||
-        currentOrderStatus === 'REFUNDED'
-      ) {
-        await tx.checkInLog.create({
-          data: {
-            ticketId: ticket.id,
-            eventId: ticket.eventId,
-            scannedToken: ticket.ticketToken,
-            scannedByUserId: scannerUserId,
-            result: 'CANCELLED_TICKET',
-            notes: 'Ticket or parent order was cancelled/refunded before check-in committed.',
-          },
-        });
-        return { kind: 'CANCELLED_TICKET' };
-      }
-
-      if (currentOrderStatus !== 'COMPLETED') {
-        return { kind: 'UNPAID_ORDER' };
-      }
-
-      if (currentTicketStatus === 'CHECKED_IN') {
-        if (idempotencyKey && lockedTicket?.checkedInByUserId === scannerUserId) {
-          const matchingSuccessLog = await tx.checkInLog.findFirst({
-            where: {
-              ticketId: ticket.id,
-              scannedByUserId: scannerUserId,
-              result: 'SUCCESS',
-              notes: `idem:${idempotencyKey}`,
-            },
-            orderBy: { createdAt: 'desc' },
-          });
-          if (matchingSuccessLog) {
-            return {
-              kind: 'RECOVERED_IDEMPOTENCY_SUCCESS',
-              checkInTime: lockedTicket.checkedInAt || matchingSuccessLog.createdAt,
-            };
-          }
-        }
-
-        await tx.checkInLog.create({
-          data: {
-            ticketId: ticket.id,
-            eventId: ticket.eventId,
-            scannedToken: ticket.ticketToken,
-            scannedByUserId: scannerUserId,
-            result: 'ALREADY_CHECKED_IN',
-            notes: 'Attempted concurrent re-entry. Ticket was already checked in.',
-          },
-        });
-        return {
-          kind: 'ALREADY_CHECKED_IN',
-          checkedInAt: lockedTicket?.checkedInAt ?? ticket.checkedInAt,
-        };
-      }
-
-      if (currentTicketStatus !== 'ISSUED') {
-        return { kind: 'CANCELLED_TICKET' };
-      }
-
-      const nowCheckIn = new Date();
-      await tx.ticket.update({
-        where: { id: ticket.id },
-        data: {
-          status: 'CHECKED_IN',
-          checkedInAt: nowCheckIn,
-          checkedInByUserId: scannerUserId,
-        },
-      });
-
-      await tx.checkInLog.create({
-        data: {
-          ticketId: ticket.id,
-          eventId: ticket.eventId,
-          scannedToken: ticket.ticketToken,
-          scannedByUserId: scannerUserId,
-          result: 'SUCCESS',
-          notes: idempotencyKey ? `idem:${idempotencyKey}` : undefined,
-        },
-      });
-
-      return { kind: 'SUCCESS', checkInTime: nowCheckIn };
+    const txOutcome = await executeAtomicTicketCheckIn({
+      ticketId: ticket.id,
+      orderId: ticket.orderId,
+      eventId: ticket.eventId,
+      ticketToken: ticket.ticketToken,
+      scannerUserId,
+      enforceActiveStaff: isStaff,
+      idempotencyKey,
+      fallbackEventStatus: ticket.event.status,
+      fallbackOrderStatus: ticket.order.status,
+      fallbackTicketStatus: ticket.status,
+      fallbackCheckedInAt: ticket.checkedInAt,
     });
 
     if (txOutcome.kind !== 'SUCCESS' && txOutcome.kind !== 'RECOVERED_IDEMPOTENCY_SUCCESS') {
@@ -5693,6 +5473,7 @@ export async function getOrganizerOrders(
     }
 
     const andConditions: Prisma.OrderWhereInput[] = [];
+    let authorizedAdminEventIds: string[] = [];
 
     if (!isAdmin) {
       if (targetEventId) {
@@ -5703,7 +5484,6 @@ export async function getOrganizerOrders(
         }
         andConditions.push({ eventId: targetEventId });
       } else {
-        let authorizedAdminEventIds: string[] = [];
         if (prisma.eventTeamMember && typeof prisma.eventTeamMember.findMany === 'function') {
           try {
             const memberships = await prisma.eventTeamMember.findMany({
@@ -5750,11 +5530,57 @@ export async function getOrganizerOrders(
       andConditions.push({ eventId: targetEventId });
     }
 
-    if (statuses && statuses.length > 0) {
-      if (statuses.length === 1) {
-        andConditions.push({ status: statuses[0] });
-      } else {
-        andConditions.push({ status: { in: statuses } });
+    // Default to genuinely paid completed orders when neither status nor category is specified.
+    // Passing status=ALL explicitly requests all statuses without reverting to Paid.
+    const effectiveStatuses: readonly OrganizerOrderStatusFilter[] | undefined =
+      statuses && statuses.length > 0
+        ? statuses
+        : !category || category === 'ALL'
+          ? ['PAID']
+          : undefined;
+
+    const paidCompletedClause: Prisma.OrderWhereInput = {
+      status: OrderStatus.COMPLETED,
+      isComplimentary: false,
+      paymentProvider: { not: PaymentProvider.FREE },
+      totalInCents: { gt: 0 },
+    };
+
+    const alreadyRestrictedToPaidCompleted =
+      Boolean(effectiveStatuses) &&
+      effectiveStatuses!.length === 1 &&
+      effectiveStatuses![0] === 'PAID';
+
+    if (effectiveStatuses && effectiveStatuses.length > 0 && !effectiveStatuses.includes('ALL')) {
+      const statusOrClauses: Prisma.OrderWhereInput[] = [];
+      const standardOrderStatuses: OrderStatus[] = [];
+
+      for (const s of effectiveStatuses) {
+        if (s === 'PAID') {
+          statusOrClauses.push(paidCompletedClause);
+        } else if (s === 'FREE') {
+          statusOrClauses.push({
+            status: OrderStatus.COMPLETED,
+            isComplimentary: false,
+            OR: [{ paymentProvider: PaymentProvider.FREE }, { totalInCents: 0 }],
+          });
+        } else if (s === 'COMPLIMENTARY') {
+          statusOrClauses.push({ isComplimentary: true });
+        } else if (s !== 'ALL') {
+          standardOrderStatuses.push(s);
+        }
+      }
+
+      if (standardOrderStatuses.length === 1) {
+        statusOrClauses.push({ status: standardOrderStatuses[0] });
+      } else if (standardOrderStatuses.length > 1) {
+        statusOrClauses.push({ status: { in: standardOrderStatuses } });
+      }
+
+      if (statusOrClauses.length === 1) {
+        andConditions.push(statusOrClauses[0]);
+      } else if (statusOrClauses.length > 1) {
+        andConditions.push({ OR: statusOrClauses });
       }
     }
 
@@ -5765,7 +5591,7 @@ export async function getOrganizerOrders(
         isComplimentary: false,
         OR: [{ paymentProvider: PaymentProvider.FREE }, { totalInCents: 0 }],
       });
-    } else if (category === 'PAID') {
+    } else if (category === 'PAID' && !alreadyRestrictedToPaidCompleted) {
       andConditions.push({
         isComplimentary: false,
         paymentProvider: { not: PaymentProvider.FREE },
@@ -5794,7 +5620,34 @@ export async function getOrganizerOrders(
     const where: Prisma.OrderWhereInput = andConditions.length > 0 ? { AND: andConditions } : {};
     const skip = (page - 1) * limit;
 
-    const [total, orders] = await Promise.all([
+    // Determine whether the active filters can possibly intersect genuinely paid completed orders.
+    // Disjoint filters (e.g. FREE, COMPLIMENTARY, PENDING, EXPIRED, CANCELLED, REFUNDED)
+    // always produce 0 paid active tickets, avoiding an unnecessary Ticket.groupBy scan.
+    const statusAllowsPaidCompleted =
+      !effectiveStatuses ||
+      effectiveStatuses.length === 0 ||
+      effectiveStatuses.includes('ALL') ||
+      effectiveStatuses.includes('PAID') ||
+      effectiveStatuses.includes(OrderStatus.COMPLETED);
+    const categoryAllowsPaidCompleted = category !== 'FREE' && category !== 'COMPLIMENTARY';
+    const canHavePaidAttendance = statusAllowsPaidCompleted && categoryAllowsPaidCompleted;
+
+    // Avoid duplicating paid-order predicates when `where` already guarantees them.
+    const paidAttendanceOrderWhere: Prisma.OrderWhereInput = alreadyRestrictedToPaidCompleted
+      ? where
+      : {
+          AND: [where, paidCompletedClause],
+        };
+
+    // Scope Ticket directly by eventId when filtering a specific event (or delegated Event Admin
+    // event set) so PostgreSQL can leverage the existing Ticket(eventId, status) index.
+    const directTicketEventScope: Prisma.TicketWhereInput = targetEventId
+      ? { eventId: targetEventId }
+      : !isAdmin && !isOrganizerRole && authorizedAdminEventIds.length > 0
+        ? { eventId: { in: authorizedAdminEventIds } }
+        : {};
+
+    const [total, orders, attendanceGroups] = await Promise.all([
       prisma.order.count({ where }),
       prisma.order.findMany({
         where,
@@ -5828,6 +5681,7 @@ export async function getOrganizerOrders(
               organizerId: true,
               title: true,
               slug: true,
+              status: true,
               startAt: true,
               endAt: true,
               venueName: true,
@@ -5850,12 +5704,86 @@ export async function getOrganizerOrders(
               },
             },
           },
-          _count: {
-            select: { tickets: true },
+          tickets: {
+            orderBy: { createdAt: 'asc' },
+            select: {
+              id: true,
+              ticketTierId: true,
+              status: true,
+              checkedInAt: true,
+            },
           },
         },
       }),
+      canHavePaidAttendance && typeof prisma.ticket?.groupBy === 'function'
+        ? prisma.ticket
+            .groupBy({
+              by: ['status'],
+              where: {
+                ...directTicketEventScope,
+                status: { in: [TicketStatus.ISSUED, TicketStatus.CHECKED_IN] },
+                order: paidAttendanceOrderWhere,
+              },
+              _count: { _all: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
     ]);
+
+    // Reuse TicketTier names already loaded via order.items to avoid a duplicate TicketTier
+    // relation query on tickets; fall back to a single batched lookup only for any missing tier IDs.
+    const tierNameById = new Map<string, string>();
+    const missingTierIds = new Set<string>();
+    for (const order of orders) {
+      for (const item of order.items) {
+        if (item.ticketTier?.id && item.ticketTier?.name) {
+          tierNameById.set(item.ticketTier.id, item.ticketTier.name);
+        }
+      }
+    }
+    for (const order of orders) {
+      const rawTickets = Array.isArray((order as any).tickets)
+        ? ((order as any).tickets as Array<{
+            ticketTierId?: string;
+            ticketTier?: { name: string } | null;
+          }>)
+        : [];
+      for (const t of rawTickets) {
+        if (t.ticketTierId && !tierNameById.has(t.ticketTierId) && !t.ticketTier?.name) {
+          missingTierIds.add(t.ticketTierId);
+        }
+      }
+    }
+    if (missingTierIds.size > 0 && typeof prisma.ticketTier?.findMany === 'function') {
+      try {
+        const extraTiers = await prisma.ticketTier.findMany({
+          where: { id: { in: Array.from(missingTierIds) } },
+          select: { id: true, name: true },
+        });
+        for (const tier of extraTiers) {
+          tierNameById.set(tier.id, tier.name);
+        }
+      } catch {
+        // Fallback safely to default label if tier lookup is unavailable in unit mocks
+      }
+    }
+
+    let ticketsCheckedIn = 0;
+    let ticketsUnscanned = 0;
+    if (Array.isArray(attendanceGroups)) {
+      for (const row of attendanceGroups) {
+        if (row.status === TicketStatus.CHECKED_IN) {
+          ticketsCheckedIn += row._count._all;
+        } else if (row.status === TicketStatus.ISSUED) {
+          ticketsUnscanned += row._count._all;
+        }
+      }
+    }
+    const attendanceSummary = {
+      ticketsSold: ticketsCheckedIn + ticketsUnscanned,
+      ticketsCheckedIn,
+      ticketsUnscanned,
+    };
 
     const formattedOrders = orders.map((order) => {
       const ticketQuantity = order.items.reduce((sum, item) => sum + item.quantity, 0);
@@ -5880,6 +5808,50 @@ export async function getOrganizerOrders(
           : order.status;
       const canManageRefunds =
         isAdmin || (isOrganizerRole && order.event.organizerId === organizerId);
+
+      const rawTickets = Array.isArray((order as any).tickets)
+        ? ((order as any).tickets as Array<{
+            id: string;
+            ticketTierId?: string;
+            status: TicketStatus;
+            checkedInAt: Date | null;
+            ticketTier?: { name: string } | null;
+          }>)
+        : [];
+
+      const ticketsSummary = {
+        total: rawTickets.length,
+        issued: 0,
+        checkedIn: 0,
+        cancelled: 0,
+        refundPending: 0,
+        refunded: 0,
+      };
+      for (const t of rawTickets) {
+        if (t.status === TicketStatus.ISSUED) ticketsSummary.issued += 1;
+        else if (t.status === TicketStatus.CHECKED_IN) ticketsSummary.checkedIn += 1;
+        else if (t.status === TicketStatus.CANCELLED) ticketsSummary.cancelled += 1;
+        else if (t.status === TicketStatus.REFUND_PENDING) ticketsSummary.refundPending += 1;
+        else if (t.status === TicketStatus.REFUNDED) ticketsSummary.refunded += 1;
+      }
+
+      const sanitizedTickets = rawTickets.map((t) => ({
+        id: t.id,
+        ticketCode: t.id.slice(0, 8).toUpperCase(),
+        tierName:
+          (t.ticketTierId ? tierNameById.get(t.ticketTierId) : undefined) ??
+          t.ticketTier?.name ??
+          'Ticket Pass',
+        status: t.status,
+        checkedInAt: t.checkedInAt ? t.checkedInAt.toISOString() : null,
+      }));
+
+      // Derive ticketsCount directly from already-fetched tickets (avoiding redundant _count.tickets SQL),
+      // while preserving fallback compatibility with unit mocks that supply _count without tickets.
+      const ticketsCount =
+        Array.isArray((order as any).tickets)
+          ? rawTickets.length
+          : ((order as any)._count?.tickets ?? 0);
 
       return {
         id: order.id,
@@ -5915,7 +5887,9 @@ export async function getOrganizerOrders(
           subtotalInCents: item.subtotalInCents,
         })),
         ticketQuantity,
-        ticketsCount: order._count.tickets,
+        ticketsCount,
+        ticketsSummary,
+        tickets: sanitizedTickets,
       };
     });
 
@@ -5932,6 +5906,11 @@ export async function getOrganizerOrders(
     res.json({
       success: true,
       data: {
+        filter: {
+          status:
+            effectiveStatuses && effectiveStatuses.length === 1 ? effectiveStatuses[0] : null,
+        },
+        attendanceSummary,
         orders: formattedOrders,
         pagination,
       },
@@ -6023,6 +6002,44 @@ export async function handleResendOrganizerSingleTicket(
   }
 }
 
+export async function handleManualCheckInOrganizerOrderTicket(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const actor = getRecoveryActor(req);
+    const { orderId, ticketId } = organizerOrderTicketParamsSchema.parse(req.params);
 
+    const result = await manualCheckInOrganizerOrderTicket({
+      orderId,
+      ticketId,
+      actor,
+    });
 
+    if (!result.ok) {
+      res.status(result.httpStatus).json({
+        success: false,
+        error: {
+          message: result.message,
+          statusCode: result.httpStatus,
+          code: result.code,
+        },
+        data: {
+          result: result.code,
+          message: result.message,
+          ...(result.ticket ? { ticket: result.ticket } : {}),
+        },
+      });
+      return;
+    }
 
+    res.status(200).json({
+      success: true,
+      data: result.data,
+    });
+  } catch (error) {
+    next(error);
+  }
+}

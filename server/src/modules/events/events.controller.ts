@@ -595,6 +595,7 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
     // Calculate available remaining tickets per tier and all-in display prices
     const now = new Date();
     const isManuallySoldOut = isPreLaunch ? false : Boolean(event.isManuallySoldOut);
+    const isEventEnded = Boolean(event.endAt && new Date(event.endAt) < now);
     const shouldHideGuestCounts = Boolean(event.hideGuestCount) && !isOwner;
     const tiersWithAvailability = event.ticketTiers.map((tier) => {
       const {
@@ -623,6 +624,20 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
         remaining > 0 &&
         !isSalesPending &&
         !isSalesEnded;
+      const canJoinWaitlist =
+        !isPreLaunch &&
+        event.status === EventStatus.PUBLISHED &&
+        !isEventEnded &&
+        !isManuallySoldOut &&
+        !isTierManuallySoldOut &&
+        !salesDisabled &&
+        !isSalesPending &&
+        !isSalesEnded &&
+        Boolean(tier.waitlistEnabled) &&
+        (tier.status === TicketTierStatus.ACTIVE || tier.status === TicketTierStatus.SOLD_OUT) &&
+        (tier.status === TicketTierStatus.SOLD_OUT || rawRemaining <= 0);
+      const publicWaitlistEnabled =
+        isManuallySoldOut || isTierManuallySoldOut ? false : Boolean(tier.waitlistEnabled);
 
       if (shouldHideGuestCounts) {
         const {
@@ -635,6 +650,8 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
           ...safeTier,
           isHidden: false,
           salesDisabled,
+          waitlistEnabled: publicWaitlistEnabled,
+          canJoinWaitlist,
           isSoldOut: isTierSoldOut,
           grossPriceInCents: tier.priceInCents,
           displayPriceInCents,
@@ -648,6 +665,8 @@ export async function getEventBySlug(req: Request, res: Response, next: NextFunc
         ...publicTierFields,
         isHidden: false,
         salesDisabled,
+        waitlistEnabled: publicWaitlistEnabled,
+        canJoinWaitlist,
         isSoldOut: isTierSoldOut,
         grossPriceInCents: tier.priceInCents,
         displayPriceInCents,

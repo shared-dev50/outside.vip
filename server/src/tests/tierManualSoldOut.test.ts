@@ -360,10 +360,14 @@ describe('Organizer Manual Sold-Out Control Per Ticket Tier (Backend)', () => {
     expect(publicEarlyBird.isSoldOut).toBe(true);
     expect(publicEarlyBird.isAvailable).toBe(false);
     expect(publicEarlyBird.remainingCapacity).toBe(0);
+    expect(publicEarlyBird.canJoinWaitlist).toBe(false);
+    expect(publicEarlyBird.waitlistEnabled).toBe(false);
     expect(publicEarlyBird.isManuallySoldOut).toBeUndefined();
 
     expect(publicVip.isSoldOut).toBe(false);
     expect(publicVip.isAvailable).toBe(true);
+    expect(publicVip.canJoinWaitlist).toBe(false);
+    expect(publicVip.waitlistEnabled).toBe(true);
     expect(publicVip.isManuallySoldOut).toBeUndefined();
 
     // Public Discover event card does NOT show Sold Out while VIP is available
@@ -533,6 +537,62 @@ describe('Organizer Manual Sold-Out Control Per Ticket Tier (Backend)', () => {
         customerName: 'Too Early Buyer',
       })
     ).rejects.toMatchObject({ statusCode: 400 });
+
+    // Tier with automatic capacity exhaustion + waitlistEnabled=true permits joining waitlist
+    // when NOT manually sold out, hides waitlist when manually sold out, and restores it on reopen.
+    const autoWaitlistTier = await prisma.ticketTier.create({
+      data: {
+        eventId: mainEvent.id,
+        name: 'Auto Sold Out Waitlist Tier',
+        priceInCents: 0,
+        currency: 'USD',
+        totalCapacity: 5,
+        soldQuantity: 5,
+        reservedQuantity: 0,
+        minPerOrder: 1,
+        maxPerOrder: 2,
+        status: TicketTierStatus.SOLD_OUT,
+        waitlistEnabled: true,
+      },
+    });
+
+    const autoBeforeRes = await request(app).get(`/api/events/${mainEvent.slug}`);
+    const autoBefore = autoBeforeRes.body.data.event.ticketTiers.find(
+      (t: any) => t.id === autoWaitlistTier.id
+    );
+    expect(autoBefore.isSoldOut).toBe(true);
+    expect(autoBefore.canJoinWaitlist).toBe(true);
+    expect(autoBefore.waitlistEnabled).toBe(true);
+    expect(autoBefore.isManuallySoldOut).toBeUndefined();
+
+    await request(app)
+      .post(`/api/organizer/events/${mainEvent.id}/tiers/${autoWaitlistTier.id}/sold-out`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isManuallySoldOut: true });
+
+    const autoManualRes = await request(app).get(`/api/events/${mainEvent.slug}`);
+    const autoManual = autoManualRes.body.data.event.ticketTiers.find(
+      (t: any) => t.id === autoWaitlistTier.id
+    );
+    expect(autoManual.isSoldOut).toBe(true);
+    expect(autoManual.canJoinWaitlist).toBe(false);
+    expect(autoManual.waitlistEnabled).toBe(false);
+    expect(autoManual.isManuallySoldOut).toBeUndefined();
+
+    await request(app)
+      .post(`/api/organizer/events/${mainEvent.id}/tiers/${autoWaitlistTier.id}/sold-out`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isManuallySoldOut: false });
+
+    const autoReopenedRes = await request(app).get(`/api/events/${mainEvent.slug}`);
+    const autoReopened = autoReopenedRes.body.data.event.ticketTiers.find(
+      (t: any) => t.id === autoWaitlistTier.id
+    );
+    expect(autoReopened.isSoldOut).toBe(true);
+    expect(autoReopened.canJoinWaitlist).toBe(true);
+    expect(autoReopened.waitlistEnabled).toBe(true);
+
+    await prisma.ticketTier.delete({ where: { id: autoWaitlistTier.id } });
 
     await prisma.ticketTier.delete({ where: { id: futureTier.id } });
   });

@@ -124,6 +124,7 @@ export interface TicketTier {
   isSalesPending?: boolean;
   isSalesEnded?: boolean;
   waitlistEnabled?: boolean;
+  canJoinWaitlist?: boolean;
   waitlistWaitingCount?: number;
   waitlistOfferedCount?: number;
 }
@@ -382,6 +383,82 @@ export interface FinancialLedgerEntryItem {
   stripeReferenceId?: string | null;
 }
 
+export type OrganizerEventFinanceStatusFilter = 'all' | 'upcoming' | 'past' | 'cancelled';
+export type OrganizerEventFinanceSortOption = 'newest' | 'oldest' | 'highest_net_earnings';
+
+export interface OrganizerEventFinancialBreakdownQueryOptions {
+  search?: string;
+  status?: OrganizerEventFinanceStatusFilter;
+  sort?: OrganizerEventFinanceSortOption;
+  page?: number;
+  pageSize?: 10 | 25 | 50;
+}
+
+export interface OrganizerEventFinancialBreakdownItem {
+  eventId: string;
+  title: string;
+  slug: string;
+  status: EventStatus;
+  startAt: string;
+  endAt?: string;
+  currency: string;
+  paidOrderCount: number;
+  grossSalesInCents: number;
+  grossOrganizerEarningsInCents: number;
+  organizerRefundsInCents: number;
+  disputeLossesInCents: number;
+  netOrganizerEarningsInCents: number;
+  pendingInCents: number;
+  clearedInCents: number;
+  openDisputeHoldInCents: number;
+  buyerPlatformFeeInCents: number;
+  buyerServiceFeeInCents: number;
+  platformFeeReversalsInCents: number;
+  estimatedStripeFeeInCents: number;
+  actualStripeFeeInCents: number;
+}
+
+export interface OrganizerEventFinancialBreakdownResponse {
+  currency: string;
+  events: OrganizerEventFinancialBreakdownItem[];
+  totals: {
+    paidOrderCount: number;
+    grossSalesInCents: number;
+    grossOrganizerEarningsInCents: number;
+    organizerRefundsInCents: number;
+    disputeLossesInCents: number;
+    netOrganizerEarningsInCents: number;
+    pendingInCents: number;
+    clearedInCents: number;
+    openDisputeHoldInCents: number;
+    buyerPlatformFeeInCents: number;
+    buyerServiceFeeInCents: number;
+    platformFeeReversalsInCents: number;
+    estimatedStripeFeeInCents: number;
+    actualStripeFeeInCents: number;
+  };
+  pagination?: {
+    page: number;
+    pageSize: number;
+    totalItems: number;
+    totalPages: number;
+    hasPreviousPage: boolean;
+    hasNextPage: boolean;
+  };
+  filters?: {
+    search: string;
+    status: OrganizerEventFinanceStatusFilter;
+    sort: OrganizerEventFinanceSortOption;
+  };
+  reconciliation: {
+    accountPendingInCents: number;
+    eventsPendingTotalInCents: number;
+    unattributedPendingInCents: number;
+    pendingReconciled: boolean;
+    unattributedEntryCount: number;
+  };
+}
+
 export interface WithdrawalRequestPayload {
   amountInCents: number;
   idempotencyKey?: string;
@@ -538,6 +615,53 @@ export interface OrganizerOrderItem {
   }>;
   ticketQuantity: number;
   ticketsCount: number;
+  ticketsSummary?: OrganizerOrderTicketsSummary;
+  tickets?: OrganizerOrderCheckInTicket[];
+}
+
+export type OrganizerOrderStatusFilter =
+  | 'ALL'
+  | 'PAID'
+  | 'FREE'
+  | 'COMPLIMENTARY'
+  | OrderStatus;
+
+export interface OrganizerOrderTicketsSummary {
+  total: number;
+  issued: number;
+  checkedIn: number;
+  cancelled: number;
+  refundPending: number;
+  refunded: number;
+}
+
+export interface OrganizerOrderCheckInTicket {
+  id: string;
+  ticketCode: string;
+  tierName: string;
+  status: TicketStatus;
+  checkedInAt: string | null;
+}
+
+export interface OrganizerOrdersAttendanceSummary {
+  ticketsSold: number;
+  ticketsCheckedIn: number;
+  ticketsUnscanned: number;
+}
+
+export interface OrganizerManualCheckInResult {
+  result: 'SUCCESS';
+  message: string;
+  ticket: {
+    id: string;
+    ticketCode: string;
+    orderId: string;
+    orderNumber: string;
+    tierName: string;
+    status: TicketStatus;
+    checkedInAt: string | null;
+  };
+  ticketsSummary: OrganizerOrderTicketsSummary;
 }
 
 export interface RefundSummaryTicket {
@@ -798,6 +922,10 @@ export interface OrganizerOrdersPagination {
 }
 
 export interface OrganizerOrdersResponse {
+  filter?: {
+    status?: OrganizerOrderStatusFilter | null;
+  };
+  attendanceSummary?: OrganizerOrdersAttendanceSummary;
   orders: OrganizerOrderItem[];
   pagination: OrganizerOrdersPagination;
 }

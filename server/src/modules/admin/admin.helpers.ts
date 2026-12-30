@@ -13,6 +13,7 @@ import { prisma } from '../../db/prisma.js';
 import { redactSensitiveData } from '../finance/stripeError.js';
 import { classifyOrderRefundCounterBucket } from '../refunds/refundAllocation.domain.js';
 import type {
+  AdminOrderStatusFilter,
   AdminPaymentStatusFilter,
   AdminRefundStatusFilter,
 } from './admin.schemas.js';
@@ -651,7 +652,12 @@ export function deriveOrderOperationalStatuses(params: {
   refundStatus: DerivedRefundStatus;
 } {
   let paymentStatus: string;
-  if (params.paymentProvider === PaymentProvider.FREE || params.totalInCents === 0) {
+  if (params.orderStatus === OrderStatus.EXPIRED) {
+    paymentStatus = 'EXPIRED';
+  } else if (params.orderStatus === OrderStatus.CANCELLED) {
+    paymentStatus =
+      params.latestTransactionStatus === PaymentStatus.FAILED ? 'FAILED' : 'CANCELLED';
+  } else if (params.paymentProvider === PaymentProvider.FREE || params.totalInCents === 0) {
     paymentStatus = 'FREE';
   } else if (params.orderStatus === OrderStatus.REFUNDED) {
     paymentStatus = 'REFUNDED';
@@ -659,6 +665,8 @@ export function deriveOrderOperationalStatuses(params: {
     paymentStatus = 'PAID';
   } else if (params.latestTransactionStatus === PaymentStatus.FAILED) {
     paymentStatus = 'FAILED';
+  } else if (params.orderStatus === OrderStatus.PENDING) {
+    paymentStatus = 'PENDING';
   } else if (params.latestTransactionStatus) {
     paymentStatus = params.latestTransactionStatus;
   } else {
@@ -686,7 +694,7 @@ export function buildAdminOrderWhere(filters: {
   organizerId?: string;
   eventId?: string;
   search?: string;
-  status?: OrderStatus[];
+  status?: AdminOrderStatusFilter[];
   paymentStatus?: AdminPaymentStatusFilter;
   refundStatus?: AdminRefundStatusFilter;
   startDate?: Date;
@@ -711,18 +719,47 @@ export function buildAdminOrderWhere(filters: {
     });
   }
 
-  if (filters.status && filters.status.length > 0) {
-    andConditions.push({ status: { in: filters.status } });
+  if (filters.status && filters.status.length > 0 && !filters.status.includes('ALL')) {
+    const statusOrClauses: Prisma.OrderWhereInput[] = [];
+    const standardOrderStatuses: OrderStatus[] = [];
+
+    for (const s of filters.status) {
+      if (s === 'PAID') {
+        statusOrClauses.push({
+          status: OrderStatus.COMPLETED,
+          paymentProvider: { not: PaymentProvider.FREE },
+          totalInCents: { gt: 0 },
+        });
+      } else if (s === 'FREE') {
+        statusOrClauses.push({
+          status: OrderStatus.COMPLETED,
+          OR: [{ paymentProvider: PaymentProvider.FREE }, { totalInCents: 0 }],
+        });
+      } else if (s !== 'ALL') {
+        standardOrderStatuses.push(s);
+      }
+    }
+
+    if (standardOrderStatuses.length > 0) {
+      statusOrClauses.push({ status: { in: standardOrderStatuses } });
+    }
+
+    if (statusOrClauses.length === 1) {
+      andConditions.push(statusOrClauses[0]);
+    } else if (statusOrClauses.length > 1) {
+      andConditions.push({ OR: statusOrClauses });
+    }
   }
 
   if (filters.paymentStatus) {
     if (filters.paymentStatus === 'FREE') {
       andConditions.push({
+        status: OrderStatus.COMPLETED,
         OR: [{ paymentProvider: PaymentProvider.FREE }, { totalInCents: 0 }],
       });
     } else if (filters.paymentStatus === 'PAID') {
       andConditions.push({
-        status: { in: [OrderStatus.COMPLETED, OrderStatus.REFUNDED] },
+        status: OrderStatus.COMPLETED,
         paymentProvider: { not: PaymentProvider.FREE },
         totalInCents: { gt: 0 },
       });
@@ -811,7 +848,7 @@ export async function queryPaginatedAdminOrders(filters: {
   organizerId?: string;
   eventId?: string;
   search?: string;
-  status?: OrderStatus[];
+  status?: AdminOrderStatusFilter[];
   paymentStatus?: AdminPaymentStatusFilter;
   refundStatus?: AdminRefundStatusFilter;
   startDate?: Date;

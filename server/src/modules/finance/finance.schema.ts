@@ -46,3 +46,21 @@ export const adminReplaceConnectedAccountSchema = z.object({
     .optional(),
   reason: z.string().trim().min(5, 'An audit reason (minimum 5 characters) is required.').max(500),
 });
+
+export const eventFinancialBreakdownQuerySchema = z.object({
+  search: z.string().trim().max(120).optional().default(''),
+  status: z.enum(['all', 'upcoming', 'past', 'cancelled']).optional().default('all'),
+  sort: z
+    .enum(['newest', 'oldest', 'highest_net_earnings'])
+    .optional()
+    .default('newest'),
+  page: z.coerce.number().int().min(1).optional().default(1),
+  pageSize: z.coerce
+    .number()
+    .int()
+    .refine((v) => v === 10 || v === 25 || v === 50, {
+      message: 'pageSize must be 10, 25, or 50.',
+    })
+    .optional()
+    .default(10),
+});

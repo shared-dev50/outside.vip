@@ -590,8 +590,15 @@ export interface AdminOrderItem {
   stripeSettlementStatus: 'PENDING' | 'SETTLED' | 'FAILED_PERMANENT' | null;
 }
 
+export type AdminOrderStatusFilter =
+  | 'ALL'
+  | 'PAID'
+  | 'FREE'
+  | OrderStatus;
+
 export interface AdminOrdersListData {
   filter: {
+    status?: AdminOrderStatusFilter | null;
     startDate: string | null;
     endDate: string | null;
   };

@@ -350,8 +350,12 @@ export const adminEventsQuerySchema = z
 
 export type AdminEventsQuery = z.infer<typeof adminEventsQuerySchema>;
 
-const ORDER_STATUS_ALIAS_MAP: Record<string, OrderStatus> = {
-  PAID: OrderStatus.COMPLETED,
+export type AdminOrderStatusFilter = 'ALL' | 'PAID' | 'FREE' | OrderStatus;
+
+const ORDER_STATUS_FILTER_MAP: Record<string, AdminOrderStatusFilter> = {
+  ALL: 'ALL',
+  PAID: 'PAID',
+  FREE: 'FREE',
   COMPLETED: OrderStatus.COMPLETED,
   PENDING: OrderStatus.PENDING,
   CANCELLED: OrderStatus.CANCELLED,
@@ -371,15 +375,15 @@ const orderStatusFilterSchema = z
   .transform((val, ctx) => {
     if (!val) return undefined;
     const rawList = Array.isArray(val) ? val : val.split(',');
-    const normalized: OrderStatus[] = [];
+    const normalized: AdminOrderStatusFilter[] = [];
     for (const item of rawList) {
       const trimmed = item.trim().toUpperCase();
       if (!trimmed) continue;
-      const mapped = ORDER_STATUS_ALIAS_MAP[trimmed];
+      const mapped = ORDER_STATUS_FILTER_MAP[trimmed];
       if (!mapped) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: `Invalid order status '${item}'. Allowed values: ${Object.keys(ORDER_STATUS_ALIAS_MAP).join(', ')}`,
+          message: `Invalid order status '${item}'. Allowed values: ${Object.keys(ORDER_STATUS_FILTER_MAP).join(', ')}`,
         });
         return z.NEVER;
       }

@@ -16,6 +16,7 @@ import {
   handleAdminWithdrawal,
   handleAdminReplaceConnectedAccount,
   handleGetTransfers,
+  handleGetEventFinancialBreakdown,
   handleGetLedger,
   handleGetPayouts,
   handleGetDisputes,
@@ -65,6 +66,7 @@ financeRouter.post(
   handleAdminReplaceConnectedAccount
 );
 financeRouter.get('/transfers', requireOrganizerOrAdmin, handleGetTransfers);
+financeRouter.get('/events', requireOrganizerOrAdmin, handleGetEventFinancialBreakdown);
 financeRouter.get('/ledger', requireOrganizerOrAdmin, handleGetLedger);
 financeRouter.get('/payouts', requireOrganizerOrAdmin, handleGetPayouts);
 financeRouter.get('/disputes', requireOrganizerOrAdmin, handleGetDisputes);

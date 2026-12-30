@@ -345,8 +345,18 @@ export const organizerWorkspaceSchema = z.object({
 
 export type OrganizerWorkspaceInput = z.infer<typeof organizerWorkspaceSchema>;
 
-export const STATUS_ALIAS_MAP: Record<string, OrderStatus> = {
-  PAID: OrderStatus.COMPLETED,
+export type OrganizerOrderStatusFilter =
+  | 'ALL'
+  | 'PAID'
+  | 'FREE'
+  | 'COMPLIMENTARY'
+  | OrderStatus;
+
+export const STATUS_ALIAS_MAP: Record<string, OrganizerOrderStatusFilter> = {
+  ALL: 'ALL',
+  PAID: 'PAID',
+  FREE: 'FREE',
+  COMPLIMENTARY: 'COMPLIMENTARY',
   COMPLETED: OrderStatus.COMPLETED,
   PENDING: OrderStatus.PENDING,
   CANCELLED: OrderStatus.CANCELLED,
@@ -377,7 +387,7 @@ export const organizerOrdersQuerySchema = z.object({
         });
         return z.NEVER;
       }
-      const normalized: OrderStatus[] = [];
+      const normalized: OrganizerOrderStatusFilter[] = [];
       for (const item of rawList) {
         const trimmed = item.trim().toUpperCase();
         if (!trimmed) continue;

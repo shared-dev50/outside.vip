@@ -10,6 +10,7 @@ import { OrganizerWaitlistModal } from '../components/organizer/OrganizerWaitlis
 import { OrganizerPreLaunchWaitlistModal } from '../components/organizer/OrganizerPreLaunchWaitlistModal';
 import { OpenTicketSalesModal } from '../components/organizer/OpenTicketSalesModal';
 import { ManageTierAvailabilityModal } from '../components/organizer/ManageTierAvailabilityModal';
+import { EventQrCodeModal } from '../components/organizer/EventQrCodeModal';
 import { IssueComplimentaryTicketModal } from '../components/organizer/IssueComplimentaryTicketModal';
 import { EventTeamModal } from '../components/team/EventTeamModal';
 import { EventPromotionsModal } from '../components/promotions/EventPromotionsModal';
@@ -42,6 +43,7 @@ import {
   Ban,
   Bell,
   Gift,
+  QrCode,
 } from 'lucide-react';
 
 interface OrganizerDashboardPageProps {
@@ -79,6 +81,7 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
   const [eventToCancel, setEventToCancel] = useState<OrganizerEventItem | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [soldOutModalEvent, setSoldOutModalEvent] = useState<OrganizerEventItem | null>(null);
+  const [qrModalEvent, setQrModalEvent] = useState<OrganizerEventItem | null>(null);
   const [openSalesTarget, setOpenSalesTarget] = useState<OrganizerEventItem | null>(null);
   const [waitlistEvent, setWaitlistEvent] = useState<OrganizerEventItem | null>(null);
   const [preLaunchWaitlistEvent, setPreLaunchWaitlistEvent] = useState<OrganizerEventItem | null>(null);
@@ -913,7 +916,9 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                             )}
 
                             {uiPerms.canManageSoldOut &&
-                              (isPublished || Boolean(evt.isManuallySoldOut)) && (
+                              (isPublished ||
+                                Boolean(evt.isManuallySoldOut) ||
+                                Boolean(evt.ticketTiers?.some((t) => Boolean(t.isManuallySoldOut)))) && (
                                 <button
                                   type="button"
                                   data-testid={`manage-sold-out-${evt.id}`}
@@ -981,6 +986,19 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                                   </button>
                                 </>
                               ) : null
+                            )}
+
+                            {isPublished && Boolean(evt.slug?.trim()) && (
+                              <button
+                                type="button"
+                                data-testid={`open-event-qr-${evt.id}`}
+                                onClick={() => setQrModalEvent(evt)}
+                                className="p-2 rounded-lg bg-stone-100/80 hover:bg-stone-200/80 dark:bg-[#1F232D] dark:hover:bg-[#2A3040] text-stone-600 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2E3446] dark:hover:border-[#49526B] transition-colors shadow-2xs cursor-pointer"
+                                title="Event QR Code"
+                                aria-label={`Event QR Code for ${evt.title}`}
+                              >
+                                <QrCode className="w-3.5 h-3.5" />
+                              </button>
                             )}
 
                             {(isPublished || isPreLaunch) && (
@@ -1144,6 +1162,12 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
           }
           showNotification('error', msg);
         }}
+      />
+
+      <EventQrCodeModal
+        isOpen={Boolean(qrModalEvent)}
+        onClose={() => setQrModalEvent(null)}
+        event={qrModalEvent}
       />
 
       <OpenTicketSalesModal
