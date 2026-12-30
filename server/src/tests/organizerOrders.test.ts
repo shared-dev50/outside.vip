@@ -163,7 +163,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
 
     it('returns 403 Forbidden when accessed with ATTENDEE token', async () => {
       const res = await request(app)
-        .get('/api/organizer/orders')
+        .get('/api/organizer/orders?status=ALL')
         .set('Authorization', `Bearer ${attendeeToken}`);
 
       expect(res.status).toBe(403);
@@ -283,7 +283,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       vi.spyOn(prisma.event, 'findFirst').mockResolvedValue(mockOtherOrganizerEvent as any);
 
       const res = await request(app)
-        .get(`/api/organizer/orders?eventId=${mockOtherOrganizerEvent.id}`)
+        .get(`/api/organizer/orders?eventId=${mockOtherOrganizerEvent.id}&status=ALL`)
         .set('Authorization', `Bearer ${organizerToken}`);
 
       expect(res.status).toBe(403);
@@ -360,7 +360,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       const findManySpy = vi.spyOn(prisma.order, 'findMany').mockResolvedValue(mockOrdersList as any);
 
       const res = await request(app)
-        .get('/api/organizer/orders')
+        .get('/api/organizer/orders?status=ALL')
         .set('Authorization', `Bearer ${adminToken}`);
 
       expect(res.status).toBe(200);
@@ -376,7 +376,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       const findManySpy = vi.spyOn(prisma.order, 'findMany').mockResolvedValue([mockOrdersList[0]] as any);
 
       const res = await request(app)
-        .get(`/api/organizer/orders?eventId=${mockOtherOrganizerEvent.id}`)
+        .get(`/api/organizer/orders?eventId=${mockOtherOrganizerEvent.id}&status=ALL`)
         .set('Authorization', `Bearer ${adminToken}`);
 
       expect(res.status).toBe(200);
@@ -408,7 +408,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       });
     });
 
-    it('maps alias PAID to COMPLETED', async () => {
+    it('filters status=PAID strictly to genuinely paid completed orders', async () => {
       const countSpy = vi.spyOn(prisma.order, 'count').mockResolvedValue(1);
       vi.spyOn(prisma.order, 'findMany').mockResolvedValue([mockOrdersList[0]] as any);
 
@@ -420,7 +420,12 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       expect(countSpy).toHaveBeenCalledWith({
         where: {
           AND: expect.arrayContaining([
-            { status: OrderStatus.COMPLETED },
+            {
+              status: OrderStatus.COMPLETED,
+              isComplimentary: false,
+              paymentProvider: { not: PaymentProvider.FREE },
+              totalInCents: { gt: 0 },
+            },
           ]),
         },
       });
@@ -438,7 +443,17 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       expect(countSpy).toHaveBeenCalledWith({
         where: {
           AND: expect.arrayContaining([
-            { status: { in: [OrderStatus.COMPLETED, OrderStatus.CANCELLED] } },
+            {
+              OR: [
+                {
+                  status: OrderStatus.COMPLETED,
+                  isComplimentary: false,
+                  paymentProvider: { not: PaymentProvider.FREE },
+                  totalInCents: { gt: 0 },
+                },
+                { status: OrderStatus.CANCELLED },
+              ],
+            },
           ]),
         },
       });
@@ -572,7 +587,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       vi.spyOn(prisma.order, 'count').mockResolvedValue(1);
 
       const res = await request(app)
-        .get('/api/organizer/orders?search=%2310001')
+        .get('/api/organizer/orders?search=%2310001&status=ALL')
         .set('Authorization', `Bearer ${organizerToken}`);
 
       expect(res.status).toBe(200);
@@ -703,7 +718,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       const findManySpy = vi.spyOn(prisma.order, 'findMany').mockResolvedValue([mockOrdersList[0]] as any);
 
       const res = await request(app)
-        .get(`/api/organizer/orders?eventId=${mockOrganizerEvent.id}`)
+        .get(`/api/organizer/orders?eventId=${mockOrganizerEvent.id}&status=ALL`)
         .set('Authorization', `Bearer ${attendeeToken}`);
 
       expect(res.status).toBe(200);
@@ -739,7 +754,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       vi.spyOn(prisma.order, 'findMany').mockResolvedValue([mockOrdersList[0]] as any);
 
       const res = await request(app)
-        .get(`/api/organizer/orders?eventId=${mockOtherOrganizerEvent.id}`)
+        .get(`/api/organizer/orders?eventId=${mockOtherOrganizerEvent.id}&status=ALL`)
         .set('Authorization', `Bearer ${organizerToken}`);
 
       expect(res.status).toBe(200);
@@ -763,7 +778,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       } as any);
 
       const res = await request(app)
-        .get(`/api/organizer/orders?eventId=${mockOrganizerEvent.id}`)
+        .get(`/api/organizer/orders?eventId=${mockOrganizerEvent.id}&status=ALL`)
         .set('Authorization', `Bearer ${attendeeToken}`);
 
       expect(res.status).toBe(403);
@@ -799,7 +814,7 @@ describe('Organizer Orders Listing API (GET /api/organizer/orders)', () => {
       vi.spyOn(prisma.order, 'findMany').mockResolvedValue([mockOrdersList[0]] as any);
 
       const res = await request(app)
-        .get('/api/organizer/orders')
+        .get('/api/organizer/orders?status=ALL')
         .set('Authorization', `Bearer ${attendeeToken}`);
 
       expect(res.status).toBe(200);

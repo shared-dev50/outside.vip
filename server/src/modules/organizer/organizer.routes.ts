@@ -36,6 +36,7 @@ import {
   handleGetOrganizerOrderTickets,
   handleResendOrganizerOrderTickets,
   handleResendOrganizerSingleTicket,
+  handleManualCheckInOrganizerOrderTicket,
 } from './organizer.controller.js';
 import {
   handleGetOrderRefunds,
@@ -94,6 +95,10 @@ organizerRouter.post('/orders/:orderId/tickets/resend', handleResendOrganizerOrd
 organizerRouter.post(
   '/orders/:orderId/tickets/:ticketId/resend',
   handleResendOrganizerSingleTicket
+);
+organizerRouter.post(
+  '/orders/:orderId/tickets/:ticketId/check-in',
+  handleManualCheckInOrganizerOrderTicket
 );
 organizerRouter.get(
   '/orders/:orderId/refunds',

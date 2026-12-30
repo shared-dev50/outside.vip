@@ -317,11 +317,20 @@ export async function listAdminEvents(query: AdminEventsQuery) {
 }
 
 export async function listAdminOrders(query: AdminOrdersQuery) {
+  // Default to Paid orders when no explicit status, paymentStatus, or refundStatus filter is provided.
+  // Passing status=ALL explicitly requests all order statuses.
+  const effectiveStatus =
+    query.status && query.status.length > 0
+      ? query.status
+      : !query.paymentStatus && !query.refundStatus
+        ? (['PAID'] as const)
+        : undefined;
+
   const result = await queryPaginatedAdminOrders({
     organizerId: query.organizerId,
     eventId: query.eventId,
     search: query.search,
-    status: query.status,
+    status: effectiveStatus ? [...effectiveStatus] : undefined,
     paymentStatus: query.paymentStatus,
     refundStatus: query.refundStatus,
     startDate: query.startDate,
@@ -332,6 +341,7 @@ export async function listAdminOrders(query: AdminOrdersQuery) {
 
   return {
     filter: {
+      status: effectiveStatus && effectiveStatus.length === 1 ? effectiveStatus[0] : null,
       startDate: query.startDate ? query.startDate.toISOString() : null,
       endDate: query.endDate ? query.endDate.toISOString() : null,
     },

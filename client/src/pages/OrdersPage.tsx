@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  Ticket,
   X,
 } from 'lucide-react';
 import { api } from '../lib/api';
@@ -19,9 +21,13 @@ import { useOptionalAuth } from '../context/AuthContext';
 import { OrderDetailsModal } from '../components/orders/OrderDetailsModal';
 import { OrderRefundModal } from '../components/orders/OrderRefundModal';
 import {
-  OrderStatus,
+  OrganizerOrderCheckInDialog,
+  getOrganizerOrderCheckInDisplay,
+} from '../components/orders/OrganizerOrderCheckInDialog';
+import {
   OrganizerOrderCategoryFilter,
   OrganizerOrderItem,
+  OrganizerOrderStatusFilter,
 } from '../types';
 
 type SortOption =
@@ -30,6 +36,16 @@ type SortOption =
   | 'total_desc'
   | 'total_asc'
   | 'order_asc';
+
+const VALID_ORDER_STATUS_FILTERS = new Set<OrganizerOrderStatusFilter>([
+  'ALL',
+  'PAID',
+  'COMPLETED',
+  'PENDING',
+  'REFUNDED',
+  'CANCELLED',
+  'EXPIRED',
+]);
 
 function parseSortOption(raw: string | null): SortOption {
   if (
@@ -63,12 +79,50 @@ function toApiSort(option: SortOption): {
   }
 }
 
-function parseCategoryFilter(raw: string | null): OrganizerOrderCategoryFilter {
-  const upper = (raw || '').trim().toUpperCase();
-  if (upper === 'PAID' || upper === 'FREE' || upper === 'COMPLIMENTARY') {
-    return upper;
+function parseInitialFilters(searchParams: URLSearchParams): {
+  status: OrganizerOrderStatusFilter;
+  category: OrganizerOrderCategoryFilter;
+} {
+  const rawStatus = (searchParams.get('status') || '').trim().toUpperCase();
+  const rawCategory = (searchParams.get('category') || '').trim().toUpperCase();
+
+  const hasExplicitStatus = VALID_ORDER_STATUS_FILTERS.has(
+    rawStatus as OrganizerOrderStatusFilter
+  );
+  const hasExplicitCategory =
+    rawCategory === 'ALL' ||
+    rawCategory === 'PAID' ||
+    rawCategory === 'FREE' ||
+    rawCategory === 'COMPLIMENTARY';
+
+  if (hasExplicitStatus && hasExplicitCategory) {
+    return {
+      status: rawStatus as OrganizerOrderStatusFilter,
+      category: rawCategory as OrganizerOrderCategoryFilter,
+    };
   }
-  return 'ALL';
+
+  if (hasExplicitStatus) {
+    const status = rawStatus as OrganizerOrderStatusFilter;
+    return {
+      status,
+      category: status === 'PAID' ? 'PAID' : 'ALL',
+    };
+  }
+
+  if (hasExplicitCategory) {
+    const category = rawCategory as OrganizerOrderCategoryFilter;
+    return {
+      status: category === 'PAID' ? 'PAID' : 'ALL',
+      category,
+    };
+  }
+
+  // Default to genuinely paid, completed orders
+  return {
+    status: 'PAID',
+    category: 'PAID',
+  };
 }
 
 export function isComplimentaryOrder(
@@ -78,7 +132,10 @@ export function isComplimentaryOrder(
 }
 
 export function isPublicFreeOrder(
-  order: Pick<OrganizerOrderItem, 'isComplimentary' | 'paymentStatus' | 'paymentProvider' | 'status' | 'totalInCents'>
+  order: Pick<
+    OrganizerOrderItem,
+    'isComplimentary' | 'paymentStatus' | 'paymentProvider' | 'status' | 'totalInCents'
+  >
 ): boolean {
   if (isComplimentaryOrder(order)) return false;
   return (
@@ -122,7 +179,12 @@ function orderStatusBadge(order: OrganizerOrderItem): { label: string; className
       className: 'bg-amber-50 text-amber-800 border-amber-200',
     };
   }
-  if (!complimentary && order.status === 'COMPLETED' && refunded > 0 && refunded < order.totalInCents) {
+  if (
+    !complimentary &&
+    order.status === 'COMPLETED' &&
+    refunded > 0 &&
+    refunded < order.totalInCents
+  ) {
     return {
       label: 'Partially Refunded',
       className: 'bg-amber-50 text-amber-800 border-amber-200',
@@ -173,8 +235,7 @@ export const OrdersPage: React.FC = () => {
   const clearSessionState = auth?.clearSessionState;
   const queryClient = useQueryClient();
 
-  const initialStatus = (searchParams.get('status') as OrderStatus) || undefined;
-  const initialCategory = parseCategoryFilter(searchParams.get('category'));
+  const initialFilters = parseInitialFilters(searchParams);
   const initialEventId = searchParams.get('eventid') || '';
   const initialSearch = searchParams.get('search') || '';
   const initialPage = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
@@ -183,14 +244,19 @@ export const OrdersPage: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState(initialSearch);
   const [debouncedSearch, setDebouncedSearch] = useState(initialSearch.trim());
   const [eventId, setEventId] = useState(initialEventId);
-  const [selectedStatus, setSelectedStatus] = useState<OrderStatus | undefined>(initialStatus);
-  const [selectedCategory, setSelectedCategory] = useState<OrganizerOrderCategoryFilter>(initialCategory);
+  const [selectedStatus, setSelectedStatus] = useState<OrganizerOrderStatusFilter>(
+    initialFilters.status
+  );
+  const [selectedCategory, setSelectedCategory] = useState<OrganizerOrderCategoryFilter>(
+    initialFilters.category
+  );
   const [currentPage, setCurrentPage] = useState<number>(initialPage);
   const [sortOption, setSortOption] = useState<SortOption>(initialSort);
 
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null);
   const [detailFallbackOrder, setDetailFallbackOrder] = useState<OrganizerOrderItem | null>(null);
   const [activeRefundOrderId, setActiveRefundOrderId] = useState<string | null>(null);
+  const [checkInDialogOrder, setCheckInDialogOrder] = useState<OrganizerOrderItem | null>(null);
 
   useEffect(() => {
     const trimmed = searchTerm.trim();
@@ -204,24 +270,28 @@ export const OrdersPage: React.FC = () => {
 
   useEffect(() => {
     const params = new URLSearchParams();
-    if (selectedStatus) params.set('status', selectedStatus);
-    if (selectedCategory !== 'ALL') params.set('category', selectedCategory);
+    if (selectedStatus !== 'PAID') params.set('status', selectedStatus);
+    if (selectedCategory !== 'PAID' && selectedCategory !== 'ALL') {
+      params.set('category', selectedCategory);
+    }
     if (eventId.trim()) params.set('eventid', eventId.trim());
     if (debouncedSearch) params.set('search', debouncedSearch);
     if (sortOption !== 'created_desc') params.set('sort', sortOption);
     if (currentPage > 1) params.set('page', currentPage.toString());
     setSearchParams(params, { replace: true });
-  }, [debouncedSearch, eventId, selectedStatus, selectedCategory, sortOption, currentPage, setSearchParams]);
+  }, [
+    debouncedSearch,
+    eventId,
+    selectedStatus,
+    selectedCategory,
+    sortOption,
+    currentPage,
+    setSearchParams,
+  ]);
 
   const { sortBy, sortOrder } = toApiSort(sortOption);
 
-  const {
-    data,
-    isLoading,
-    isFetching,
-    error,
-    refetch,
-  } = useQuery({
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
     queryKey: [
       'organizer-orders',
       debouncedSearch,
@@ -265,6 +335,12 @@ export const OrdersPage: React.FC = () => {
   const totalOrders = pagination?.total ?? orders.length;
   const pageSize = pagination?.limit ?? 12;
 
+  const attendanceSummary = data?.attendanceSummary ?? {
+    ticketsSold: 0,
+    ticketsCheckedIn: 0,
+    ticketsUnscanned: 0,
+  };
+
   const eventFilterOptions = useMemo(() => {
     const map = new Map<string, string>();
     const isAdmin = user?.role === 'ADMIN';
@@ -298,12 +374,17 @@ export const OrdersPage: React.FC = () => {
     );
   }, [detailOrderId, orders, detailFallbackOrder]);
 
+  const activeCheckInOrder = useMemo(() => {
+    if (!checkInDialogOrder) return null;
+    return orders.find((o) => o.id === checkInDialogOrder.id) ?? checkInDialogOrder;
+  }, [checkInDialogOrder, orders]);
+
   const hasActiveFilters = Boolean(
     debouncedSearch ||
       searchTerm.trim() ||
       eventId.trim() ||
-      selectedStatus ||
-      selectedCategory !== 'ALL'
+      selectedStatus !== 'PAID' ||
+      selectedCategory !== 'PAID'
   );
 
   const handleSearchChange = (term: string) => {
@@ -319,13 +400,27 @@ export const OrdersPage: React.FC = () => {
     setCurrentPage(1);
   };
 
-  const handleStatusChange = (status: OrderStatus | undefined) => {
-    setSelectedStatus(status);
+  const handleStatusChange = (nextStatus: OrganizerOrderStatusFilter) => {
+    setSelectedStatus(nextStatus);
+    if (nextStatus === 'PAID') {
+      setSelectedCategory('PAID');
+    } else if (selectedCategory === 'PAID') {
+      // Avoid contradicting non-Paid status selections (All, Pending, Expired, Cancelled, Refunded)
+      setSelectedCategory('ALL');
+    }
     setCurrentPage(1);
   };
 
-  const handleCategoryChange = (category: OrganizerOrderCategoryFilter) => {
-    setSelectedCategory(category);
+  const handleCategoryChange = (nextCategory: OrganizerOrderCategoryFilter) => {
+    setSelectedCategory(nextCategory);
+    if (nextCategory === 'PAID') {
+      if (selectedStatus === 'ALL') {
+        setSelectedStatus('PAID');
+      }
+    } else if (selectedStatus === 'PAID') {
+      // Switching to All / Free / Complimentary clears the Paid-only status restriction
+      setSelectedStatus('ALL');
+    }
     setCurrentPage(1);
   };
 
@@ -338,8 +433,8 @@ export const OrdersPage: React.FC = () => {
     setSearchTerm('');
     setDebouncedSearch('');
     setEventId('');
-    setSelectedStatus(undefined);
-    setSelectedCategory('ALL');
+    setSelectedStatus('PAID');
+    setSelectedCategory('PAID');
     setSortOption('created_desc');
     setCurrentPage(1);
   };
@@ -348,6 +443,15 @@ export const OrdersPage: React.FC = () => {
     setDetailFallbackOrder(order);
     setDetailOrderId(order.id);
     setActiveRefundOrderId(null);
+    setCheckInDialogOrder(null);
+  };
+
+  const openCheckInDialog = (order: OrganizerOrderItem) => {
+    setCheckInDialogOrder(order);
+    setDetailOrderId(null);
+    setActiveRefundOrderId(null);
+    // Refresh in background so recent Door Scanner check-ins appear promptly
+    void refetch();
   };
 
   if (isLoading) {
@@ -358,6 +462,11 @@ export const OrdersPage: React.FC = () => {
             <div className="h-5 w-40 bg-stone-200 rounded-full" />
             <div className="h-8 w-56 bg-stone-200 rounded-lg" />
             <div className="h-4 w-80 bg-stone-200/80 rounded" />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="h-24 bg-white border border-stone-200 rounded-2xl" />
+            <div className="h-24 bg-white border border-stone-200 rounded-2xl" />
+            <div className="h-24 bg-white border border-stone-200 rounded-2xl" />
           </div>
           <div className="h-16 bg-white border border-stone-200 rounded-2xl" />
           <div className="h-80 bg-white border border-stone-200 rounded-2xl" />
@@ -428,7 +537,7 @@ export const OrdersPage: React.FC = () => {
               Orders & Refunds
             </h1>
             <p className="text-xs sm:text-sm text-stone-600 mt-1 max-w-2xl">
-              Review ticket orders for your events, inspect attendee purchase details, and issue ticket-based refunds.
+              Review paid ticket orders, check in individual attendees, and manage ticket-based refunds for your events.
             </p>
           </div>
 
@@ -442,6 +551,57 @@ export const OrdersPage: React.FC = () => {
               <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
+          </div>
+        </div>
+
+        {/* Paid Attendance Summary */}
+        <div
+          aria-label="Paid attendance summary"
+          className="grid grid-cols-1 sm:grid-cols-3 gap-4"
+        >
+          <div className="bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl shadow-xs p-4">
+            <div className="flex items-center justify-between text-stone-500 dark:text-[#9B958C]">
+              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
+                Tickets Sold
+              </span>
+              <Ticket className="w-4 h-4" />
+            </div>
+            <div className="text-2xl font-display font-extrabold text-stone-900 dark:text-[#F3F1EC] mt-1">
+              {attendanceSummary.ticketsSold.toLocaleString()}
+            </div>
+            <p className="text-[11px] text-stone-500 dark:text-[#9B958C] mt-1">
+              Paid active tickets across all matching orders
+            </p>
+          </div>
+
+          <div className="bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/90 dark:border-emerald-900/60 rounded-2xl shadow-xs p-4">
+            <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300">
+              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
+                Tickets Checked In
+              </span>
+              <CheckCircle2 className="w-4 h-4" />
+            </div>
+            <div className="text-2xl font-display font-extrabold text-emerald-900 dark:text-emerald-200 mt-1">
+              {attendanceSummary.ticketsCheckedIn.toLocaleString()}
+            </div>
+            <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 mt-1">
+              Confirmed via Door Scanner or manual check-in
+            </p>
+          </div>
+
+          <div className="bg-white dark:bg-[#15171E] border border-stone-200/90 dark:border-[#2A2F3D] rounded-2xl shadow-xs p-4">
+            <div className="flex items-center justify-between text-stone-500 dark:text-[#9B958C]">
+              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">
+                Tickets Unscanned
+              </span>
+              <Ticket className="w-4 h-4" />
+            </div>
+            <div className="text-2xl font-display font-extrabold text-stone-900 dark:text-[#F3F1EC] mt-1">
+              {attendanceSummary.ticketsUnscanned.toLocaleString()}
+            </div>
+            <p className="text-[11px] text-stone-500 dark:text-[#9B958C] mt-1">
+              Remaining paid tickets not yet checked in
+            </p>
           </div>
         </div>
 
@@ -490,19 +650,20 @@ export const OrdersPage: React.FC = () => {
 
               <div className="relative">
                 <select
-                  value={selectedStatus || ''}
+                  value={selectedStatus}
                   onChange={(e) =>
-                    handleStatusChange((e.target.value as OrderStatus) || undefined)
+                    handleStatusChange(e.target.value as OrganizerOrderStatusFilter)
                   }
                   className="appearance-none text-xs sm:text-sm font-medium text-stone-800 dark:text-[#F3F1EC] bg-white dark:bg-[#12141A] border border-stone-200 dark:border-[#2A2F3D] rounded-xl pl-3.5 pr-9 py-2 hover:border-stone-400 dark:hover:border-[#49526B] focus:outline-none focus:border-stone-900 dark:focus:border-[#7C8499] transition-colors cursor-pointer"
                   aria-label="Filter orders by status"
                 >
-                  <option value="">All Statuses</option>
+                  <option value="PAID">Paid</option>
+                  <option value="ALL">All Statuses</option>
                   <option value="COMPLETED">Completed</option>
                   <option value="PENDING">Pending</option>
-                  <option value="REFUNDED">Refunded</option>
-                  <option value="CANCELLED">Cancelled</option>
                   <option value="EXPIRED">Expired</option>
+                  <option value="CANCELLED">Cancelled</option>
+                  <option value="REFUNDED">Refunded</option>
                 </select>
                 <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 dark:text-[#9B958C] pointer-events-none" />
               </div>
@@ -529,7 +690,7 @@ export const OrdersPage: React.FC = () => {
                   onClick={clearFilters}
                   className="px-3 py-2 rounded-xl text-xs font-semibold text-stone-600 hover:text-stone-900 hover:bg-stone-100 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] dark:hover:bg-[#242834] transition-colors"
                 >
-                  Clear filters
+                  Reset to Paid
                 </button>
               )}
             </div>
@@ -580,7 +741,7 @@ export const OrdersPage: React.FC = () => {
                 <p className="text-xs text-stone-500 max-w-md mx-auto">
                   {hasActiveFilters
                     ? 'Try adjusting your search query, event filter, or status filter.'
-                    : 'Orders from attendees purchasing tickets to your events will appear here.'}
+                    : 'Paid orders from attendees purchasing tickets to your events will appear here.'}
                 </p>
               </div>
               {hasActiveFilters && (
@@ -603,6 +764,7 @@ export const OrdersPage: React.FC = () => {
                       <th className="px-4 py-3.5 font-semibold">Date</th>
                       <th className="px-4 py-3.5 font-semibold">Event</th>
                       <th className="px-4 py-3.5 font-semibold">Tickets</th>
+                      <th className="px-4 py-3.5 font-semibold">Check-in</th>
                       <th className="px-4 py-3.5 font-semibold">Total</th>
                       <th className="px-4 py-3.5 font-semibold">Status</th>
                       <th className="px-5 py-3.5 font-semibold text-right">Actions</th>
@@ -621,6 +783,7 @@ export const OrdersPage: React.FC = () => {
                       const complimentary = isComplimentaryOrder(order);
                       const publicFree = isPublicFreeOrder(order);
                       const badge = orderStatusBadge(order);
+                      const checkIn = getOrganizerOrderCheckInDisplay(order);
                       const showRefundAction =
                         Boolean(order.canManageRefunds) &&
                         order.status === 'COMPLETED' &&
@@ -643,6 +806,29 @@ export const OrdersPage: React.FC = () => {
                           </td>
                           <td className="px-4 py-3.5 font-mono text-stone-700 whitespace-nowrap">
                             {order.ticketsCount}
+                          </td>
+                          <td
+                            className="px-4 py-3.5 whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {checkIn.canOpenDialog ? (
+                              <button
+                                type="button"
+                                onClick={() => openCheckInDialog(order)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                                  checkIn.allCheckedIn
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60'
+                                    : checkIn.checkedInCount > 0
+                                    ? 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100/70 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800/60'
+                                    : 'bg-white text-stone-900 border-stone-300 hover:bg-stone-100 dark:bg-[#1F232D] dark:text-[#F3F1EC] dark:border-[#343A4A] dark:hover:bg-[#2A3040]'
+                                }`}
+                              >
+                                {checkIn.allCheckedIn && <CheckCircle2 className="w-3.5 h-3.5" />}
+                                <span>{checkIn.label}</span>
+                              </button>
+                            ) : (
+                              <span className="text-xs text-stone-400 dark:text-[#7D8596]">—</span>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 font-mono font-semibold text-stone-900 whitespace-nowrap">
                             {(() => {
@@ -701,6 +887,7 @@ export const OrdersPage: React.FC = () => {
                                   type="button"
                                   onClick={() => {
                                     setDetailOrderId(null);
+                                    setCheckInDialogOrder(null);
                                     setActiveRefundOrderId(order.id);
                                   }}
                                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-stone-300 dark:border-transparent bg-stone-900 hover:bg-black dark:bg-[#F3F1EC] dark:hover:bg-[#E2DDD2] text-white dark:text-[#121318] text-xs font-semibold transition-colors"
@@ -759,7 +946,7 @@ export const OrdersPage: React.FC = () => {
         </div>
       </div>
 
-      {activeDetailOrder && !activeRefundOrderId && (
+      {activeDetailOrder && !activeRefundOrderId && !activeCheckInOrder && (
         <OrderDetailsModal
           order={activeDetailOrder}
           onClose={() => {
@@ -768,6 +955,21 @@ export const OrdersPage: React.FC = () => {
           }}
           onStartRefund={(orderId) => {
             setActiveRefundOrderId(orderId);
+          }}
+        />
+      )}
+
+      {activeCheckInOrder && (
+        <OrganizerOrderCheckInDialog
+          order={activeCheckInOrder}
+          isRefreshingOrder={isFetching}
+          onClose={() => setCheckInDialogOrder(null)}
+          onRefreshOrder={() => void refetch()}
+          onTicketCheckedIn={() => {
+            void queryClient.invalidateQueries({ queryKey: ['organizer-orders'] });
+            void queryClient.invalidateQueries({
+              queryKey: ['order-recovery-tickets', activeCheckInOrder.id],
+            });
           }}
         />
       )}

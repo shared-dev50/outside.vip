@@ -538,6 +538,53 @@ export interface OrganizerOrderItem {
   }>;
   ticketQuantity: number;
   ticketsCount: number;
+  ticketsSummary?: OrganizerOrderTicketsSummary;
+  tickets?: OrganizerOrderCheckInTicket[];
+}
+
+export type OrganizerOrderStatusFilter =
+  | 'ALL'
+  | 'PAID'
+  | 'FREE'
+  | 'COMPLIMENTARY'
+  | OrderStatus;
+
+export interface OrganizerOrderTicketsSummary {
+  total: number;
+  issued: number;
+  checkedIn: number;
+  cancelled: number;
+  refundPending: number;
+  refunded: number;
+}
+
+export interface OrganizerOrderCheckInTicket {
+  id: string;
+  ticketCode: string;
+  tierName: string;
+  status: TicketStatus;
+  checkedInAt: string | null;
+}
+
+export interface OrganizerOrdersAttendanceSummary {
+  ticketsSold: number;
+  ticketsCheckedIn: number;
+  ticketsUnscanned: number;
+}
+
+export interface OrganizerManualCheckInResult {
+  result: 'SUCCESS';
+  message: string;
+  ticket: {
+    id: string;
+    ticketCode: string;
+    orderId: string;
+    orderNumber: string;
+    tierName: string;
+    status: TicketStatus;
+    checkedInAt: string | null;
+  };
+  ticketsSummary: OrganizerOrderTicketsSummary;
 }
 
 export interface RefundSummaryTicket {
@@ -798,6 +845,10 @@ export interface OrganizerOrdersPagination {
 }
 
 export interface OrganizerOrdersResponse {
+  filter?: {
+    status?: OrganizerOrderStatusFilter | null;
+  };
+  attendanceSummary?: OrganizerOrdersAttendanceSummary;
   orders: OrganizerOrderItem[];
   pagination: OrganizerOrdersPagination;
 }

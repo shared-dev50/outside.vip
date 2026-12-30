@@ -41,6 +41,7 @@ import {
   HostPromotionalAnalytics,
   OrderRefundSummary,
   OrganizerOrderTicketsResponse,
+  OrganizerManualCheckInResult,
   ResendTicketsResult,
   RefundQuotePreview,
   InitiateOrderRefundPayload,
@@ -63,20 +64,21 @@ import type {
   AdminFinanceReportData,
   AdminOperatingExpenseItem,
   AdminOperatingExpensesListData,
-  AdminStripePlatformBalanceData,
-  CreateOperatingExpensePayload,
-  OperatingExpenseCategory,
-  OperatingExpenseStatus,
-  UpdateOperatingExpensePayload,
   AdminOrderItem,
   AdminOrdersListData,
+  AdminOrderStatusFilter,
   AdminOrganizerDetailData,
   AdminOrganizerEventsData,
   AdminOrganizerOrdersData,
   AdminOrganizerVerificationFilter,
   AdminOrganizersListData,
   AdminOverviewData,
+  AdminStripePlatformBalanceData,
   AdminUsersListData,
+  CreateOperatingExpensePayload,
+  OperatingExpenseCategory,
+  OperatingExpenseStatus,
+  UpdateOperatingExpensePayload,
 } from '../types/admin';
 import type { EventStatus, OrderStatus, Role } from '../types';
 
@@ -867,6 +869,14 @@ export const api = {
         {
           method: 'POST',
           headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+          body: JSON.stringify({}),
+        }
+      ),
+    checkInOrderTicket: (orderId: string, ticketId: string) =>
+      request<OrganizerManualCheckInResult>(
+        `/organizer/orders/${encodeURIComponent(orderId)}/tickets/${encodeURIComponent(ticketId)}/check-in`,
+        {
+          method: 'POST',
           body: JSON.stringify({}),
         }
       ),
@@ -1902,7 +1912,7 @@ export const api = {
       search?: string;
       organizerId?: string;
       eventId?: string;
-      status?: OrderStatus | 'PAID';
+      status?: AdminOrderStatusFilter;
       paymentStatus?: string;
       refundStatus?: AdminOrderItem['refundStatus'];
       startDate?: string;

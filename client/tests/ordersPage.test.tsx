@@ -633,7 +633,7 @@ describe('Organizer Orders Page Redesign & P0-03 Order Details Integration', () 
     await renderOrdersPage();
 
     const headers = container.findAll((el) => el.tagName === 'TH').map((el) => el.textContent.trim());
-    expect(headers).toEqual(['Order', 'Date', 'Event', 'Tickets', 'Total', 'Status', 'Actions']);
+    expect(headers).toEqual(['Order', 'Date', 'Event', 'Tickets', 'Check-in', 'Total', 'Status', 'Actions']);
 
     const tbodyText = container.findAll((el) => el.tagName === 'TBODY')[0]?.textContent || '';
     expect(tbodyText).toContain('#OUT-2026-10378');
