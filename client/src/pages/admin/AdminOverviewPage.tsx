@@ -359,7 +359,8 @@ export const AdminOverviewPage: React.FC = () => {
                             <p className="text-[11px] text-stone-500 dark:text-[#958F86]">
                               {formatAdminMoney(allTimeUsdNetFeeRevenueInCents, 'USD')} net fee
                               revenue − {formatAdminMoney(paidBankPayoutsInCents, 'USD')} paid to
-                              bank (excludes pending, in-transit &amp; failed payouts)
+                              bank (excludes internal Stripe transfers, pending, in-transit &amp;
+                              failed payouts)
                             </p>
                             {isPayoutHistoryPartial && (
                               <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 flex items-start gap-1 pt-0.5">

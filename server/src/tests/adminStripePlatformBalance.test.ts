@@ -119,6 +119,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
           amount: 120000,
           currency: 'usd',
           status: 'paid',
+          type: 'bank_account',
           created: 1740000000,
           arrival_date: 1740172800,
           method: 'standard',
@@ -131,6 +132,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
           amount: 45000,
           currency: 'usd',
           status: 'in_transit',
+          type: 'bank_account',
           created: 1740100000,
           arrival_date: 1740259200,
           method: 'standard',
@@ -143,6 +145,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
           amount: 15000,
           currency: 'usd',
           status: 'pending',
+          type: 'bank_account',
           created: 1740150000,
           arrival_date: 1740345600,
           method: 'standard',
@@ -155,6 +158,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
           amount: 30000,
           currency: 'usd',
           status: 'failed',
+          type: 'bank_account',
           created: 1739900000,
           arrival_date: 1740072800,
           method: 'standard',
@@ -167,6 +171,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
           amount: 88888,
           currency: 'eur',
           status: 'paid',
+          type: 'bank_account',
           created: 1739800000,
           arrival_date: 1739972800,
           method: 'standard',
@@ -543,6 +548,8 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
       // Payouts aggregation (EUR payout ignored)
       expect(data.bankPayouts.totalPaidOutInCents).toBe(120000);
       expect(data.bankPayouts.paidOutCount).toBe(1);
+      expect(data.bankPayouts.internalTransfersInCents).toBe(0);
+      expect(data.bankPayouts.internalTransferCount).toBe(0);
       expect(data.bankPayouts.pendingInCents).toBe(60000); // 45000 in_transit + 15000 pending
       expect(data.bankPayouts.pendingCount).toBe(2);
       expect(data.bankPayouts.failedInCents).toBe(30000);
@@ -558,14 +565,17 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
         amountInCents: 30000,
         currency: 'USD',
         status: 'failed',
+        payoutType: 'bank_account',
+        category: 'external_withdrawal',
         failureCode: 'account_closed',
         failureMessage: 'Destination bank account closed',
       });
 
-      // Never expose bank account, destination, or routing fields
+      // Never expose bank account, destination, payout_method, or routing fields
       const keys = collectObjectKeysDeep(data);
       for (const forbidden of [
         'destination',
+        'payout_method',
         'destinationBankMasked',
         'routingNumber',
         'routing_number',
@@ -577,6 +587,146 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
       }
       expect(JSON.stringify(data)).not.toContain('ba_secret_bank_123456');
       expect(JSON.stringify(data)).not.toContain('ba_eur_secret');
+    });
+
+    it('classifies paid payout_method to fa_... as internal transfer, paid bank_account/card as external withdrawals, and excludes failed or unclassified paid payouts', async () => {
+      vi.spyOn(stripe.balance, 'retrieve').mockResolvedValue({
+        available: [{ amount: 56341, currency: 'usd' }],
+        pending: [{ amount: 99300, currency: 'usd' }],
+      } as any);
+
+      vi.spyOn(stripe.payouts, 'list').mockResolvedValue({
+        object: 'list',
+        has_more: false,
+        data: [
+          {
+            id: 'po_internal_fa_1',
+            amount: 8607,
+            currency: 'usd',
+            status: 'paid',
+            type: 'payout_method',
+            destination: null,
+            payout_method: 'fa_secret_business_account_6590',
+            description: 'Automatic balance transfer',
+            created: 1796688365,
+            arrival_date: 1796688000,
+            method: 'standard',
+            failure_code: null,
+            failure_message: null,
+          },
+          {
+            id: 'po_ext_bank_1',
+            amount: 25000,
+            currency: 'usd',
+            status: 'paid',
+            type: 'bank_account',
+            destination: 'ba_secret_ext_1',
+            description: 'STRIPE PAYOUT',
+            created: 1796700000,
+            arrival_date: 1796786400,
+            method: 'standard',
+            failure_code: null,
+            failure_message: null,
+          },
+          {
+            id: 'po_ext_card_1',
+            amount: 12500,
+            currency: 'usd',
+            status: 'paid',
+            type: 'card',
+            destination: 'card_secret_ext_1',
+            description: 'Instant payout',
+            created: 1796710000,
+            arrival_date: 1796710000,
+            method: 'instant',
+            failure_code: null,
+            failure_message: null,
+          },
+          {
+            id: 'po_unclassified_paid_1',
+            amount: 5000,
+            currency: 'usd',
+            status: 'paid',
+            type: 'payout_method',
+            destination: null,
+            payout_method: 'pm_unknown_non_fa',
+            description: 'Other transfer',
+            created: 1796715000,
+            arrival_date: 1796715000,
+            method: 'standard',
+            failure_code: null,
+            failure_message: null,
+          },
+          {
+            id: 'po_ext_failed_1',
+            amount: 15000,
+            currency: 'usd',
+            status: 'failed',
+            type: 'bank_account',
+            destination: 'ba_secret_ext_1',
+            created: 1796720000,
+            arrival_date: 1796806400,
+            method: 'standard',
+            failure_code: 'no_account',
+            failure_message: 'Bank account could not be located',
+          },
+        ],
+      } as any);
+
+      const res = await request(app)
+        .get('/api/admin/finance/stripe-platform-balance')
+        .set('Authorization', `Bearer ${verifiedAdminToken}`);
+
+      expect(res.status).toBe(200);
+      const bp = res.body.data.bankPayouts;
+
+      // Only genuine paid bank_account ($250) + card ($125) = $375 count as Withdrawn to Bank
+      expect(bp.totalPaidOutInCents).toBe(37500);
+      expect(bp.paidOutCount).toBe(2);
+
+      // Paid payout_method -> fa_... ($86.07) is tracked separately as an internal Stripe transfer
+      expect(bp.internalTransfersInCents).toBe(8607);
+      expect(bp.internalTransferCount).toBe(1);
+
+      // Failed payout ($150) is NOT counted in completed external withdrawals or internal transfers
+      expect(bp.failedInCents).toBe(15000);
+      expect(bp.failedCount).toBe(1);
+      expect(bp.scannedPayoutCount).toBe(5);
+
+      const internalRow = bp.recentPayouts.find((p: any) => p.id === 'po_internal_fa_1');
+      expect(internalRow).toMatchObject({
+        id: 'po_internal_fa_1',
+        amountInCents: 8607,
+        status: 'paid',
+        payoutType: 'payout_method',
+        category: 'internal_stripe_transfer',
+        description: 'Automatic balance transfer',
+      });
+
+      const bankRow = bp.recentPayouts.find((p: any) => p.id === 'po_ext_bank_1');
+      expect(bankRow).toMatchObject({
+        payoutType: 'bank_account',
+        category: 'external_withdrawal',
+      });
+
+      const cardRow = bp.recentPayouts.find((p: any) => p.id === 'po_ext_card_1');
+      expect(cardRow).toMatchObject({
+        payoutType: 'card',
+        category: 'external_withdrawal',
+      });
+
+      const otherRow = bp.recentPayouts.find((p: any) => p.id === 'po_unclassified_paid_1');
+      expect(otherRow).toMatchObject({
+        payoutType: 'payout_method',
+        category: 'other',
+      });
+
+      // Financial account / bank / card destination IDs must never leak into response payload
+      const raw = JSON.stringify(res.body.data);
+      expect(raw).not.toContain('fa_secret_business_account_6590');
+      expect(raw).not.toContain('ba_secret_ext_1');
+      expect(raw).not.toContain('card_secret_ext_1');
+      expect(raw).not.toContain('pm_unknown_non_fa');
     });
   });
 
@@ -597,6 +747,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
               amount: 50000,
               currency: 'usd',
               status: 'paid',
+              type: 'bank_account',
               created: 1740200000,
               arrival_date: 1740300000,
               method: 'standard',
@@ -606,6 +757,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
               amount: 25000,
               currency: 'usd',
               status: 'in_transit',
+              type: 'bank_account',
               created: 1740100000,
               arrival_date: 1740200000,
               method: 'standard',
@@ -620,6 +772,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
               amount: 40000,
               currency: 'usd',
               status: 'paid',
+              type: 'bank_account',
               created: 1740000000,
               arrival_date: 1740100000,
               method: 'standard',
@@ -664,6 +817,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
               amount: 10000,
               currency: 'usd',
               status: 'paid',
+              type: 'bank_account',
               created: 1740200000,
               arrival_date: 1740300000,
               method: 'standard',
@@ -678,6 +832,7 @@ describe('Admin Finance — Live USD Stripe Platform Balance, Organizer Funds & 
               amount: 20000,
               currency: 'usd',
               status: 'paid',
+              type: 'bank_account',
               created: 1740100000,
               arrival_date: 1740200000,
               method: 'standard',

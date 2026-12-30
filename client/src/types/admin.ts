@@ -186,11 +186,19 @@ export interface AdminFinanceReportData {
   currencies: AdminCurrencyFinanceReport[];
 }
 
+export type AdminStripePlatformPayoutCategory =
+  | 'external_withdrawal'
+  | 'internal_stripe_transfer'
+  | 'other';
+
 export interface AdminStripePlatformPayoutItem {
   id: string;
   amountInCents: number;
   currency: 'USD';
   status: string;
+  payoutType?: string | null;
+  category?: AdminStripePlatformPayoutCategory;
+  description?: string | null;
   createdAt: string;
   arrivalDate: string | null;
   method: string | null;
@@ -215,6 +223,8 @@ export interface AdminStripePlatformBalanceData {
   bankPayouts: {
     totalPaidOutInCents: number;
     paidOutCount: number;
+    internalTransfersInCents: number;
+    internalTransferCount: number;
     pendingInCents: number;
     pendingCount: number;
     failedInCents: number;

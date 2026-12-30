@@ -78,6 +78,37 @@ function labelForPlatformPayoutStatus(status: string): string {
   return status;
 }
 
+function describePlatformPayoutCategory(payout: {
+  category?: string;
+  payoutType?: string | null;
+}): {
+  tone: 'info' | 'neutral' | 'success';
+  label: string;
+} {
+  if (payout.category === 'internal_stripe_transfer') {
+    return {
+      tone: 'info',
+      label: 'Internal Stripe Transfer',
+    };
+  }
+  if (payout.payoutType === 'card') {
+    return {
+      tone: 'neutral',
+      label: 'External Card Withdrawal',
+    };
+  }
+  if (payout.category === 'external_withdrawal' || payout.payoutType === 'bank_account') {
+    return {
+      tone: 'neutral',
+      label: 'External Bank Withdrawal',
+    };
+  }
+  return {
+    tone: 'neutral',
+    label: 'Platform Payout',
+  };
+}
+
 export interface AdminStripePlatformTreasuryViewProps {
   data?: AdminStripePlatformBalanceData;
   isLoading: boolean;
@@ -273,8 +304,10 @@ export const AdminStripePlatformTreasuryView: React.FC<AdminStripePlatformTreasu
                 <div className="pt-2 border-t border-stone-200/70 dark:border-[#2A2F3D] text-[11px] text-stone-500 dark:text-[#958F86] flex items-start gap-1.5">
                   <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                   <span>
-                    Do not assume the entire platform Stripe balance belongs to Outside.vip —
-                    separate charges and transfers hold organizer funds here until transferred.
+                    Reflects the Stripe Payments Balance API only and does not include any separate
+                    Stripe Business Account balance. Do not assume the entire platform Stripe
+                    balance belongs to Outside.vip — separate charges and transfers hold organizer
+                    funds here until transferred.
                   </span>
                 </div>
               </div>
@@ -481,7 +514,7 @@ export const AdminStripePlatformTreasuryView: React.FC<AdminStripePlatformTreasu
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                     <div className="rounded-lg border border-stone-200 dark:border-[#2A2F3D] p-3.5 bg-[#FAF8F5]/60 dark:bg-[#101218]">
                       <div className="text-[11px] font-mono uppercase tracking-wider text-stone-500 dark:text-[#958F86]">
                         Withdrawn to Bank ({data.bankPayouts.paidOutCount})
@@ -490,7 +523,21 @@ export const AdminStripePlatformTreasuryView: React.FC<AdminStripePlatformTreasu
                         {formatAdminMoney(data.bankPayouts.totalPaidOutInCents, currency)}
                       </div>
                       <p className="text-[11px] text-stone-500 dark:text-[#958F86] mt-0.5">
-                        Successful Stripe payouts from the platform account to its bank.
+                        Completed external bank and card withdrawals from the platform Stripe
+                        account.
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-sky-200/80 dark:border-sky-900/60 p-3.5 bg-sky-50/40 dark:bg-sky-950/20">
+                      <div className="text-[11px] font-mono uppercase tracking-wider text-sky-800 dark:text-sky-300">
+                        Internal Stripe Transfers ({data.bankPayouts.internalTransferCount ?? 0})
+                      </div>
+                      <div className="text-xl font-bold text-sky-900 dark:text-sky-200 mt-1">
+                        {formatAdminMoney(data.bankPayouts.internalTransfersInCents ?? 0, currency)}
+                      </div>
+                      <p className="text-[11px] text-sky-900/80 dark:text-sky-300/80 mt-0.5">
+                        Internal transfers from Stripe Payments to a Stripe Business Account (funds
+                        remain inside Stripe, not withdrawn to an external bank).
                       </p>
                     </div>
 
@@ -536,6 +583,7 @@ export const AdminStripePlatformTreasuryView: React.FC<AdminStripePlatformTreasu
                         <thead>
                           <tr className="border-b border-stone-200 dark:border-[#2A2F3D] text-[11px] font-mono uppercase tracking-wider text-stone-500 dark:text-[#958F86]">
                             <th className="py-2 pr-3 font-medium">Payout ID</th>
+                            <th className="py-2 px-3 font-medium">Type</th>
                             <th className="py-2 px-3 font-medium">Created</th>
                             <th className="py-2 px-3 font-medium">Arrival Date</th>
                             <th className="py-2 px-3 font-medium">Status</th>
@@ -544,43 +592,60 @@ export const AdminStripePlatformTreasuryView: React.FC<AdminStripePlatformTreasu
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-stone-100 dark:divide-[#242834]">
-                          {data.bankPayouts.recentPayouts.map((payout) => (
-                            <tr
-                              key={payout.id}
-                              className="text-stone-800 dark:text-[#CBC6BC]"
-                            >
-                              <td className="py-2.5 pr-3 font-mono text-[11px] text-stone-600 dark:text-[#958F86] whitespace-nowrap">
-                                {payout.id}
-                              </td>
-                              <td className="py-2.5 px-3 whitespace-nowrap">
-                                {formatAdminDate(payout.createdAt)}
-                              </td>
-                              <td className="py-2.5 px-3 whitespace-nowrap">
-                                {formatAdminDate(payout.arrivalDate)}
-                              </td>
-                              <td className="py-2.5 px-3 whitespace-nowrap">
-                                <AdminStatusBadge
-                                  tone={toneForPlatformPayoutStatus(payout.status)}
-                                  label={labelForPlatformPayoutStatus(payout.status)}
-                                />
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-semibold text-stone-900 dark:text-[#F3F1EC] whitespace-nowrap">
-                                {formatAdminMoney(payout.amountInCents, payout.currency)}
-                              </td>
-                              <td className="py-2.5 pl-3 text-rose-700 dark:text-rose-300">
-                                {payout.failureMessage || payout.failureCode ? (
-                                  <span>
-                                    {payout.failureMessage || payout.failureCode}
-                                    {payout.failureCode && payout.failureMessage
-                                      ? ` (${payout.failureCode})`
-                                      : ''}
-                                  </span>
-                                ) : (
-                                  <span className="text-stone-400 dark:text-[#666A78]">—</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
+                          {data.bankPayouts.recentPayouts.map((payout) => {
+                            const categoryBadge = describePlatformPayoutCategory(payout);
+                            return (
+                              <tr
+                                key={payout.id}
+                                className="text-stone-800 dark:text-[#CBC6BC]"
+                              >
+                                <td className="py-2.5 pr-3 font-mono text-[11px] text-stone-600 dark:text-[#958F86] whitespace-nowrap">
+                                  {payout.id}
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <div className="flex flex-col items-start gap-0.5">
+                                    <AdminStatusBadge
+                                      tone={categoryBadge.tone}
+                                      label={categoryBadge.label}
+                                    />
+                                    {payout.category === 'internal_stripe_transfer' &&
+                                      payout.description && (
+                                        <span className="text-[11px] text-stone-500 dark:text-[#958F86]">
+                                          {payout.description}
+                                        </span>
+                                      )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  {formatAdminDate(payout.createdAt)}
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  {formatAdminDate(payout.arrivalDate)}
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <AdminStatusBadge
+                                    tone={toneForPlatformPayoutStatus(payout.status)}
+                                    label={labelForPlatformPayoutStatus(payout.status)}
+                                  />
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-semibold text-stone-900 dark:text-[#F3F1EC] whitespace-nowrap">
+                                  {formatAdminMoney(payout.amountInCents, payout.currency)}
+                                </td>
+                                <td className="py-2.5 pl-3 text-rose-700 dark:text-rose-300">
+                                  {payout.failureMessage || payout.failureCode ? (
+                                    <span>
+                                      {payout.failureMessage || payout.failureCode}
+                                      {payout.failureCode && payout.failureMessage
+                                        ? ` (${payout.failureCode})`
+                                        : ''}
+                                    </span>
+                                  ) : (
+                                    <span className="text-stone-400 dark:text-[#666A78]">—</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

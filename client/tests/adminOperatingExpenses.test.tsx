@@ -131,6 +131,8 @@ const sampleTreasuryData: AdminStripePlatformBalanceData = {
   bankPayouts: {
     totalPaidOutInCents: 120000,
     paidOutCount: 2,
+    internalTransfersInCents: 0,
+    internalTransferCount: 0,
     pendingInCents: 0,
     pendingCount: 0,
     failedInCents: 0,
