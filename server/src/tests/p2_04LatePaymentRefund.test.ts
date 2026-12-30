@@ -115,6 +115,7 @@ describe('P2-04 Late Payment Protection & Automatic Stripe Refund (Real PostgreS
     status?: TicketTierStatus;
     isHidden?: boolean;
     salesDisabled?: boolean;
+    isManuallySoldOut?: boolean;
     waitlistEnabled?: boolean;
     salesStartAt?: Date | null;
     salesEndAt?: Date | null;
@@ -133,6 +134,7 @@ describe('P2-04 Late Payment Protection & Automatic Stripe Refund (Real PostgreS
         status: opts.status ?? TicketTierStatus.ACTIVE,
         isHidden: opts.isHidden ?? false,
         salesDisabled: opts.salesDisabled ?? false,
+        isManuallySoldOut: opts.isManuallySoldOut ?? false,
         waitlistEnabled: opts.waitlistEnabled ?? false,
         salesStartAt: opts.salesStartAt ?? null,
         salesEndAt: opts.salesEndAt ?? null,
@@ -603,6 +605,117 @@ describe('P2-04 Late Payment Protection & Automatic Stripe Refund (Real PostgreS
       expect(res.body.data.order.status).toBe('EXPIRED');
       expect(res.body.data.order.tickets).toHaveLength(0);
       expect(retrieveSpy).not.toHaveBeenCalled();
+    });
+
+    it('queues an automatic refund for an EXPIRED order on a manually sold-out tier while still fulfilling an unexpired active hold', async () => {
+      // 1) EXPIRED order + manually sold-out tier (with unallocated capacity still available)
+      //    must NOT fulfill tickets and must follow the existing automatic refund path.
+      const { organizer: expOrg, event: expEvent } = await createOrganizerAndEvent({
+        suffix: 'tier-manual-so-expired',
+      });
+      const manualSoldOutTier = await createTier({
+        eventId: expEvent.id,
+        totalCapacity: 10,
+        reservedQuantity: 0,
+        soldQuantity: 2, // 8 unallocated seats still exist, but tier is manually sold out
+        status: TicketTierStatus.ACTIVE,
+        isManuallySoldOut: true,
+      });
+      const expiredOnManualTier = await createOrderFixture({
+        eventId: expEvent.id,
+        tierId: manualSoldOutTier.id,
+        quantity: 2,
+        status: OrderStatus.EXPIRED,
+        reservationStatus: ReservationStatus.RELEASED,
+      });
+
+      await processStripeWebhookEvent(
+        makePiSucceededEvent(
+          expiredOnManualTier.order.id,
+          expiredOnManualTier.paymentIntentId,
+          expiredOnManualTier.order.totalInCents
+        )
+      );
+
+      const expiredOrderAfter = await prisma.order.findUniqueOrThrow({
+        where: { id: expiredOnManualTier.order.id },
+        include: { tickets: true, refunds: true },
+      });
+      const expiredTierAfter = await prisma.ticketTier.findUniqueOrThrow({
+        where: { id: manualSoldOutTier.id },
+      });
+      const expOrgBalance = await prisma.organizerBalance.findUnique({
+        where: { userId: expOrg.id },
+      });
+      const queuedRefund = await prisma.orderRefund.findUniqueOrThrow({
+        where: {
+          idempotencyKey: buildLatePaymentRefundIdempotencyKey(
+            expiredOnManualTier.paymentIntentId
+          ),
+        },
+      });
+
+      expect(expiredOrderAfter.status).toBe(OrderStatus.EXPIRED);
+      expect(expiredOrderAfter.tickets).toHaveLength(0);
+      expect(expiredOrderAfter.refunds).toHaveLength(1);
+      expect(queuedRefund.reason).toBe('EVENT_OR_SALES_CLOSED');
+      expect(queuedRefund.status).toBe(OrderRefundStatus.PENDING);
+      expect(queuedRefund.amountInCents).toBe(expiredOnManualTier.order.totalInCents);
+      expect(expiredTierAfter.soldQuantity).toBe(2);
+      expect(expiredTierAfter.reservedQuantity).toBe(0);
+      expect(expOrgBalance).toBeNull();
+
+      // 2) Unexpired active checkout hold + manually sold-out tier must continue
+      //    to fulfill normally without invalidating the buyer's existing hold.
+      const { organizer: holdOrg, event: holdEvent } = await createOrganizerAndEvent({
+        suffix: 'tier-manual-so-active-hold',
+      });
+      const heldManualSoldOutTier = await createTier({
+        eventId: holdEvent.id,
+        totalCapacity: 10,
+        reservedQuantity: 2,
+        soldQuantity: 1,
+        status: TicketTierStatus.ACTIVE,
+        isManuallySoldOut: true,
+      });
+      const activeHoldOrder = await createOrderFixture({
+        eventId: holdEvent.id,
+        tierId: heldManualSoldOutTier.id,
+        quantity: 2,
+        status: OrderStatus.PENDING,
+        reservationStatus: ReservationStatus.ACTIVE,
+        expiresAt: new Date(Date.now() + 15 * 60_000),
+      });
+
+      await processStripeWebhookEvent(
+        makePiSucceededEvent(
+          activeHoldOrder.order.id,
+          activeHoldOrder.paymentIntentId,
+          activeHoldOrder.order.totalInCents
+        )
+      );
+
+      const fulfilledOrder = await prisma.order.findUniqueOrThrow({
+        where: { id: activeHoldOrder.order.id },
+        include: { tickets: true, reservations: true, refunds: true },
+      });
+      const fulfilledTier = await prisma.ticketTier.findUniqueOrThrow({
+        where: { id: heldManualSoldOutTier.id },
+      });
+      const holdOrgBalance = await prisma.organizerBalance.findUnique({
+        where: { userId: holdOrg.id },
+      });
+
+      expect(fulfilledOrder.status).toBe(OrderStatus.COMPLETED);
+      expect(fulfilledOrder.tickets).toHaveLength(2);
+      expect(fulfilledOrder.reservations[0].status).toBe(ReservationStatus.CONFIRMED);
+      expect(fulfilledOrder.refunds).toHaveLength(0);
+      expect(fulfilledTier.soldQuantity).toBe(3);
+      expect(fulfilledTier.reservedQuantity).toBe(0);
+      expect(fulfilledTier.isManuallySoldOut).toBe(true);
+      expect(holdOrgBalance?.pendingBalanceInCents).toBe(
+        activeHoldOrder.order.organizerNetInCents
+      );
     });
   });
 

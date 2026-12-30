@@ -913,7 +913,9 @@ export const OrganizerDashboardPage: React.FC<OrganizerDashboardPageProps> = ({
                             )}
 
                             {uiPerms.canManageSoldOut &&
-                              (isPublished || Boolean(evt.isManuallySoldOut)) && (
+                              (isPublished ||
+                                Boolean(evt.isManuallySoldOut) ||
+                                Boolean(evt.ticketTiers?.some((t) => Boolean(t.isManuallySoldOut)))) && (
                                 <button
                                   type="button"
                                   data-testid={`manage-sold-out-${evt.id}`}

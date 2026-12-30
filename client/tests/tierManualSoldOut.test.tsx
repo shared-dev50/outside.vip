@@ -828,4 +828,250 @@ describe('Organizer Per-Tier Manual Sold-Out UI & Event Cards', () => {
       openTierCard!.findAll((el) => el.getAttribute('aria-label') === 'Increase General Admission')
     ).toHaveLength(1);
   });
+
+  it('4. EventDetailPage hides Join Waitlist for a manually sold-out tier while keeping it available for an eligible auto-sold-out tier', async () => {
+    const publicEvent: Event = {
+      id: 'evt-detail-wl-1',
+      slug: 'waitlist-visibility-night',
+      organizerId: ownerUser.id,
+      organizer: { id: ownerUser.id, name: ownerUser.name, avatarUrl: null },
+      title: 'Waitlist Visibility Night',
+      description: 'Tests public waitlist button gating',
+      category: 'MUSIC',
+      status: 'PUBLISHED',
+      coverImageUrl: 'https://example.com/poster.jpg',
+      venueName: 'Club Echo',
+      venueAddress: '10 Echo Way',
+      city: 'Brooklyn',
+      country: 'United States',
+      startAt: new Date(Date.now() + 86400000).toISOString(),
+      endAt: new Date(Date.now() + 90000000).toISOString(),
+      timezone: 'America/New_York',
+      isFeatured: false,
+      isSoldOut: false,
+      minPriceInCents: 2500,
+      currency: 'USD',
+      ticketTiers: [
+        {
+          // Represents a manually sold-out tier serialized by the public API:
+          // internal isManuallySoldOut is omitted, and waitlist joining is disallowed.
+          id: 't-manual-so-wl',
+          eventId: 'evt-detail-wl-1',
+          name: 'VIP Table',
+          priceInCents: 7500,
+          displayPriceInCents: 8200,
+          currency: 'USD',
+          totalCapacity: 20,
+          reservedQuantity: 0,
+          soldQuantity: 4,
+          remainingCapacity: 0,
+          isSoldOut: true,
+          isAvailable: false,
+          minPerOrder: 1,
+          maxPerOrder: 2,
+          status: 'ACTIVE',
+          isHidden: false,
+          salesDisabled: false,
+          waitlistEnabled: true,
+          canJoinWaitlist: false,
+        },
+        {
+          // Represents a genuinely capacity-exhausted tier eligible for waitlist.
+          id: 't-auto-so-wl',
+          eventId: 'evt-detail-wl-1',
+          name: 'Early Bird',
+          priceInCents: 2000,
+          displayPriceInCents: 2300,
+          currency: 'USD',
+          totalCapacity: 30,
+          reservedQuantity: 0,
+          soldQuantity: 30,
+          remainingCapacity: 0,
+          isSoldOut: true,
+          isAvailable: false,
+          minPerOrder: 1,
+          maxPerOrder: 4,
+          status: 'SOLD_OUT',
+          isHidden: false,
+          salesDisabled: false,
+          waitlistEnabled: true,
+          canJoinWaitlist: true,
+        },
+        {
+          id: 't-open-ga',
+          eventId: 'evt-detail-wl-1',
+          name: 'General Admission',
+          priceInCents: 3000,
+          displayPriceInCents: 3400,
+          currency: 'USD',
+          totalCapacity: 50,
+          reservedQuantity: 0,
+          soldQuantity: 10,
+          remainingCapacity: 40,
+          isSoldOut: false,
+          isAvailable: true,
+          minPerOrder: 1,
+          maxPerOrder: 4,
+          status: 'ACTIVE',
+          isHidden: false,
+          salesDisabled: false,
+          waitlistEnabled: true,
+          canJoinWaitlist: false,
+        },
+      ],
+    };
+
+    vi.spyOn(api.events, 'bySlug').mockResolvedValue({ event: publicEvent });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    root = createRoot(container as any);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <AuthContext.Provider
+            value={{
+              user: null,
+              isLoading: false,
+              login: vi.fn(),
+              verifyEmail: vi.fn(),
+              resendVerification: vi.fn(),
+              register: vi.fn(),
+              logout: vi.fn(),
+              refreshUser: vi.fn(),
+            }}
+          >
+            <MemoryRouter initialEntries={['/events/waitlist-visibility-night']}>
+              <Routes>
+                <Route path="/events/:slug" element={<EventDetailPage />} />
+              </Routes>
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </QueryClientProvider>
+      );
+    });
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const manualSoldOutCard = container!.findByTestId('public-ticket-tier-t-manual-so-wl');
+    const autoSoldOutCard = container!.findByTestId('public-ticket-tier-t-auto-so-wl');
+    expect(manualSoldOutCard).toBeDefined();
+    expect(autoSoldOutCard).toBeDefined();
+
+    // Manually sold-out tier shows Sold out, but NO Join waitlist button
+    expect(manualSoldOutCard!.textContent).toContain('Sold out');
+    expect(
+      manualSoldOutCard!.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('Join waitlist')
+      )
+    ).toHaveLength(0);
+
+    // Automatically sold-out eligible tier retains its usable Join waitlist button
+    expect(autoSoldOutCard!.textContent).toContain('Sold out');
+    expect(
+      autoSoldOutCard!.findAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('Join waitlist')
+      )
+    ).toHaveLength(1);
+  });
+
+  it('5. OrganizerDashboardPage shows the Sold Out button for a DRAFT event with a manually sold-out tier and lets the organizer reopen it', async () => {
+    const draftWithManualTier = makeOrganizerEvent({
+      id: 'evt-draft-tier-so',
+      slug: 'draft-manual-tier',
+      title: 'Draft With Manual Tier',
+      status: 'DRAFT',
+      isSoldOut: false,
+      isManuallySoldOut: false,
+      ticketTiers: [
+        { ...tierGa, eventId: 'evt-draft-tier-so', isManuallySoldOut: false },
+        { ...tierVip, eventId: 'evt-draft-tier-so', isManuallySoldOut: true },
+      ],
+    });
+    const plainDraftEvent = makeOrganizerEvent({
+      id: 'evt-draft-plain',
+      slug: 'plain-draft',
+      title: 'Plain Draft Event',
+      status: 'DRAFT',
+      isSoldOut: false,
+      isManuallySoldOut: false,
+      ticketTiers: [{ ...tierGa, eventId: 'evt-draft-plain', isManuallySoldOut: false }],
+    });
+
+    const reopenTierSpy = vi
+      .spyOn(api.organizer, 'setTierManualSoldOut')
+      .mockResolvedValue({
+        tier: { ...tierVip, eventId: 'evt-draft-tier-so', isManuallySoldOut: false },
+        event: {
+          ...draftWithManualTier,
+          ticketTiers: draftWithManualTier.ticketTiers.map((t) =>
+            t.id === tierVip.id ? { ...t, isManuallySoldOut: false } : t
+          ),
+        },
+        message: 'Sales reopened for "VIP Table".',
+      });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    root = createRoot(container as any);
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <AuthContext.Provider
+            value={{
+              user: ownerUser,
+              isLoading: false,
+              login: vi.fn(),
+              verifyEmail: vi.fn(),
+              resendVerification: vi.fn(),
+              register: vi.fn(),
+              logout: vi.fn(),
+              refreshUser: vi.fn(),
+            }}
+          >
+            <MemoryRouter>
+              <OrganizerDashboardPage
+                initialUser={ownerUser}
+                initialIsLoading={false}
+                initialStats={{ ...sampleStats, totalEvents: 2, publishedEvents: 0, draftEvents: 2 }}
+                initialEvents={[draftWithManualTier, plainDraftEvent]}
+              />
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </QueryClientProvider>
+      );
+    });
+
+    // Plain DRAFT event without any manual sold-out override does NOT show the Sold Out button
+    expect(container!.findByTestId(`manage-sold-out-${plainDraftEvent.id}`)).toBeUndefined();
+
+    // DRAFT event with a manually sold-out individual tier DOES show the consolidated Sold Out button
+    const openBtn = container!.findByTestId(`manage-sold-out-${draftWithManualTier.id}`);
+    expect(openBtn).toBeDefined();
+    expect(openBtn!.textContent.trim()).toBe('Sold Out');
+
+    await act(async () => {
+      openBtn!.click();
+    });
+
+    // Modal allows reopening the manually sold-out tier while keeping "Mark as Sold Out" hidden in DRAFT
+    expect(container!.findByTestId(`tier-mark-sold-out-${tierGa.id}`)).toBeUndefined();
+    const reopenBtn = container!.findByTestId(`tier-reopen-${tierVip.id}`);
+    expect(reopenBtn).toBeDefined();
+
+    await act(async () => {
+      reopenBtn!.click();
+    });
+
+    expect(reopenTierSpy).toHaveBeenCalledWith(draftWithManualTier.id, tierVip.id, false);
+    expect(container!.findByTestId(`tier-status-badge-${tierVip.id}`)?.textContent.trim()).toBe(
+      'Available'
+    );
+  });
 });

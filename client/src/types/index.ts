@@ -124,6 +124,7 @@ export interface TicketTier {
   isSalesPending?: boolean;
   isSalesEnded?: boolean;
   waitlistEnabled?: boolean;
+  canJoinWaitlist?: boolean;
   waitlistWaitingCount?: number;
   waitlistOfferedCount?: number;
 }
