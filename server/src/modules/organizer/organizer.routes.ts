@@ -33,6 +33,7 @@ import {
   getOrganizerWorkspace,
   upsertOrganizerWorkspace,
   getOrganizerOrders,
+  getOrganizerOrderAttendance,
   handleGetOrganizerOrderTickets,
   handleResendOrganizerOrderTickets,
   handleResendOrganizerSingleTicket,
@@ -90,6 +91,7 @@ organizerRouter.post(
 
 organizerRouter.get('/dashboard', getDashboardStats);
 organizerRouter.get('/orders', getOrganizerOrders);
+organizerRouter.get('/orders/attendance', getOrganizerOrderAttendance);
 organizerRouter.get('/orders/:orderId/tickets', handleGetOrganizerOrderTickets);
 organizerRouter.post('/orders/:orderId/tickets/resend', handleResendOrganizerOrderTickets);
 organizerRouter.post(

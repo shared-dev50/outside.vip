@@ -1221,6 +1221,7 @@ describe('Organizer Orders (Paid Default, Attendance Totals & Individual Check-I
         expect(groupBySpy).not.toHaveBeenCalled();
       } finally {
         groupBySpy.mockRestore();
+        (prisma.ticket as any).groupBy = origGroupBy;
       }
     });
 
@@ -1304,6 +1305,137 @@ describe('Organizer Orders (Paid Default, Attendance Totals & Individual Check-I
       } finally {
         await revokeSession(issued.sessionId, organizerUserId).catch(() => {});
       }
+    });
+  });
+
+  describe('6. Event-Scoped Attendance Summary Endpoint (/api/organizer/orders/attendance)', () => {
+    it('counts individual paid active tickets for the selected event only, reconciles totals, excludes other events, and preserves orders list independence', async () => {
+      // 1. Event-scoped attendance for eventMainId (8 paid active tickets across single + multi-ticket + partially-refunded orders;
+      // excludes eventCancelledId's ticket, eventDraftId's ticket, free/complimentary/pending/expired/cancelled/refunded orders)
+      const mainAttRes = await request(app)
+        .get(`/api/organizer/orders/attendance?eventId=${eventMainId}`)
+        .set('Authorization', `Bearer ${organizerToken}`);
+
+      expect(mainAttRes.status).toBe(200);
+      expect(mainAttRes.body.data.eventId).toBe(eventMainId);
+      expect(mainAttRes.body.data.attendanceSummary).toEqual({
+        ticketsSold: 8,
+        ticketsCheckedIn: 5,
+        ticketsUnscanned: 3,
+      });
+      expect(mainAttRes.body.data.attendanceSummary.ticketsSold).toBe(
+        mainAttRes.body.data.attendanceSummary.ticketsCheckedIn +
+          mainAttRes.body.data.attendanceSummary.ticketsUnscanned
+      );
+
+      // 2. Event-scoped attendance for eventCancelledId (1 paid active ISSUED ticket; excludes eventMainId and eventDraftId)
+      const cancelledAttRes = await request(app)
+        .get(`/api/organizer/orders/attendance?eventId=${eventCancelledId}`)
+        .set('Authorization', `Bearer ${organizerToken}`);
+
+      expect(cancelledAttRes.status).toBe(200);
+      expect(cancelledAttRes.body.data.attendanceSummary).toEqual({
+        ticketsSold: 1,
+        ticketsCheckedIn: 0,
+        ticketsUnscanned: 1,
+      });
+
+      // 3. All Events attendance (omitted eventId & eventId=ALL) shows combined individual paid active tickets across all organizer events (8 + 1 + 1 = 10)
+      for (const allPath of [
+        '/api/organizer/orders/attendance',
+        '/api/organizer/orders/attendance?eventId=ALL',
+      ]) {
+        const allAttRes = await request(app)
+          .get(allPath)
+          .set('Authorization', `Bearer ${organizerToken}`);
+        expect(allAttRes.status).toBe(200);
+        expect(allAttRes.body.data.eventId).toBeNull();
+        expect(allAttRes.body.data.attendanceSummary).toEqual({
+          ticketsSold: 10,
+          ticketsCheckedIn: 5,
+          ticketsUnscanned: 5,
+        });
+        expect(allAttRes.body.data.attendanceSummary.ticketsSold).toBe(
+          allAttRes.body.data.attendanceSummary.ticketsCheckedIn +
+            allAttRes.body.data.attendanceSummary.ticketsUnscanned
+        );
+      }
+
+      // 4. Existing orders list remains completely unaffected and unfiltered
+      const ordersRes = await request(app)
+        .get('/api/organizer/orders?status=PAID')
+        .set('Authorization', `Bearer ${organizerToken}`);
+      expect(ordersRes.status).toBe(200);
+      const returnedOrderIds = ordersRes.body.data.orders.map((o: any) => o.id);
+      expect(returnedOrderIds).toContain(paidSingleOrderId);
+      expect(returnedOrderIds).toContain(paidMultiOrderId);
+      expect(returnedOrderIds).toContain(cancelledEventOrderId);
+      expect(returnedOrderIds).toContain(draftEventOrderId);
+
+      // 5. Passive background poll (?poll=1) on /api/organizer/orders/attendance skips sliding session touch
+      const redis = getRedisClient();
+      const issued = await createSession({
+        userId: organizerUserId,
+        ipAddress: '127.0.0.1',
+        userAgent: 'vitest-attendance-poll',
+      });
+      const sessionKey = `${SESSION_PREFIX}${issued.sessionId}`;
+      const cookieHeader = `${SESSION_COOKIE_NAME}=${encodeURIComponent(issued.rawCookieValue)}`;
+      try {
+        const parsed = JSON.parse((await redis.get(sessionKey))!);
+        const twentyFiveMinAgo = Date.now() - 25 * 60 * 1000;
+        parsed.lastActiveAt = twentyFiveMinAgo;
+        await redis.setPx(sessionKey, JSON.stringify(parsed), 5 * 60 * 1000);
+
+        const pollRes = await request(app)
+          .get(`/api/organizer/orders/attendance?eventId=${eventMainId}&poll=1`)
+          .set('Cookie', cookieHeader);
+        expect(pollRes.status).toBe(200);
+        expect(pollRes.body.data.attendanceSummary).toEqual({
+          ticketsSold: 8,
+          ticketsCheckedIn: 5,
+          ticketsUnscanned: 3,
+        });
+
+        const afterPoll = JSON.parse((await redis.get(sessionKey))!);
+        expect(afterPoll.lastActiveAt).toBe(twentyFiveMinAgo);
+      } finally {
+        await revokeSession(issued.sessionId, organizerUserId).catch(() => {});
+      }
+    });
+
+    it('enforces organizer ownership server-side for both single-event and All Events attendance (403 for unauthorized callers, 404 for unknown event)', async () => {
+      const forbiddenRes = await request(app)
+        .get(`/api/organizer/orders/attendance?eventId=${eventMainId}`)
+        .set('Authorization', `Bearer ${otherOrganizerToken}`);
+      expect(forbiddenRes.status).toBe(403);
+
+      const notFoundRes = await request(app)
+        .get('/api/organizer/orders/attendance?eventId=evt_nonexistent_id_check')
+        .set('Authorization', `Bearer ${organizerToken}`);
+      expect(notFoundRes.status).toBe(404);
+
+      // All Events strictly isolates to the calling organizer's own events (otherOrganizer owns 0 paid tickets)
+      const otherAllRes = await request(app)
+        .get('/api/organizer/orders/attendance')
+        .set('Authorization', `Bearer ${otherOrganizerToken}`);
+      expect(otherAllRes.status).toBe(200);
+      expect(otherAllRes.body.data.attendanceSummary).toEqual({
+        ticketsSold: 0,
+        ticketsCheckedIn: 0,
+        ticketsUnscanned: 0,
+      });
+
+      // Plain attendee and door STAFF without canViewOrders are rejected with 403
+      const attendeeRes = await request(app)
+        .get('/api/organizer/orders/attendance')
+        .set('Authorization', `Bearer ${attendeeToken}`);
+      expect(attendeeRes.status).toBe(403);
+
+      const staffRes = await request(app)
+        .get('/api/organizer/orders/attendance')
+        .set('Authorization', `Bearer ${doorStaffToken}`);
+      expect(staffRes.status).toBe(403);
     });
   });
 });

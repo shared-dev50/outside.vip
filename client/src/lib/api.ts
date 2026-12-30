@@ -28,6 +28,7 @@ import {
   WithdrawalResponse,
   StripeConnectCountry,
   OrganizerOrdersResponse,
+  OrganizerOrderAttendanceResponse,
   EventTeamRole,
   EventAdminPermissions,
   EventTeamMemberItem,
@@ -697,6 +698,13 @@ export const api = {
       if (params?.backgroundPoll) searchParams.append('poll', '1');
       const query = searchParams.toString() ? `?${searchParams.toString()}` : '';
       return request<OrganizerOrdersResponse>(`/organizer/orders${query}`);
+    },
+    getOrderAttendance: (params?: { eventId?: string; backgroundPoll?: boolean }) => {
+      const searchParams = new URLSearchParams();
+      if (params?.eventId) searchParams.append('eventId', params.eventId);
+      if (params?.backgroundPoll) searchParams.append('poll', '1');
+      const query = searchParams.toString() ? `?${searchParams.toString()}` : '';
+      return request<OrganizerOrderAttendanceResponse>(`/organizer/orders/attendance${query}`);
     },
     getEvent: (id: string) =>
       request<{
