@@ -186,6 +186,162 @@ export interface AdminFinanceReportData {
   currencies: AdminCurrencyFinanceReport[];
 }
 
+export interface AdminStripePlatformPayoutItem {
+  id: string;
+  amountInCents: number;
+  currency: 'USD';
+  status: string;
+  createdAt: string;
+  arrivalDate: string | null;
+  method: string | null;
+  failureCode: string | null;
+  failureMessage: string | null;
+}
+
+export interface AdminStripePlatformBalanceData {
+  currency: 'USD';
+  lastUpdatedAt: string;
+  cached: boolean;
+  cacheTtlSeconds: number;
+  stripeStatus: {
+    available: boolean;
+    errorCode: string | null;
+    errorMessage: string | null;
+  };
+  stripeBalance: {
+    availableInCents: number;
+    pendingInCents: number;
+  } | null;
+  bankPayouts: {
+    totalPaidOutInCents: number;
+    paidOutCount: number;
+    pendingInCents: number;
+    pendingCount: number;
+    failedInCents: number;
+    failedCount: number;
+    canceledInCents: number;
+    canceledCount: number;
+    scannedPayoutCount: number;
+    isPartialHistory: boolean;
+    recentPayouts: AdminStripePlatformPayoutItem[];
+  } | null;
+  organizerFunds: {
+    isSnapshot: true;
+    organizerCount: number;
+    pendingTransferInCents: number;
+    availableForTransferInCents: number;
+    inFlightTransfersInCents: number;
+    inFlightTransferCount: number;
+    reconciliationRequiredTransferCount: number;
+    totalOwedInPlatformInCents: number;
+    alreadyTransferredInCents: number;
+    transferredNetByTransfersInCents: number;
+    transferLedgerVarianceInCents: number;
+    succeededTransferCount: number;
+    reversedTransferCount: number;
+    failedTransferCount: number;
+    failedTransferAmountInCents: number;
+    recoverableLiabilityInCents: number;
+  };
+  outsideVip: {
+    isAllTimeUsdLedger: true;
+    platformFeeInCents: number;
+    serviceFeeInCents: number;
+    grossOutsideVipFeeRevenueInCents: number;
+    refundFeeReversalsInCents: number;
+    outsideVipNetFeeRevenueInCents: number;
+  };
+}
+
+export type OperatingExpenseCategory =
+  | 'HOSTING'
+  | 'EMAIL'
+  | 'DOMAIN'
+  | 'SOFTWARE'
+  | 'MARKETING'
+  | 'PROFESSIONAL_SERVICES'
+  | 'OTHER';
+
+export type OperatingExpenseFrequency =
+  | 'ONE_TIME'
+  | 'MONTHLY'
+  | 'QUARTERLY'
+  | 'ANNUALLY';
+
+export type OperatingExpenseStatus = 'ACTIVE' | 'CANCELLED';
+
+export interface AdminOperatingExpenseItem {
+  id: string;
+  name: string;
+  category: OperatingExpenseCategory;
+  amountInCents: number;
+  currency: 'USD';
+  frequency: OperatingExpenseFrequency;
+  paymentDate: string;
+  status: OperatingExpenseStatus;
+  description: string | null;
+  annualEquivalentInCents: number;
+  monthlyEquivalentInCents: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminOperatingExpensesListData {
+  currency: 'USD';
+  generatedAt: string;
+  filter: {
+    category: OperatingExpenseCategory | null;
+    status: OperatingExpenseStatus | null;
+    startDate: string | null;
+    endDate: string | null;
+    isFiltered: boolean;
+  };
+  summary: {
+    totalExpensesRecordedInCents: number;
+    totalRecordedCount: number;
+    oneTimeExpensesInCents: number;
+    oneTimeCount: number;
+    monthlyRecurringExpensesInCents: number;
+    annualRecurringExpensesInCents: number;
+    activeRecurringCount: number;
+    cancelledRecurringCount: number;
+  };
+  filteredSummary: {
+    count: number;
+    totalExpensesRecordedInCents: number;
+    oneTimeExpensesInCents: number;
+    recurringRecordedInCents: number;
+  };
+  netOperatingResult: {
+    outsideVipAllTimeNetFeeRevenueInCents: number;
+    totalExpensesRecordedInCents: number;
+    revenueAfterRecordedExpensesInCents: number;
+  };
+  expenses: AdminOperatingExpenseItem[];
+}
+
+export interface CreateOperatingExpensePayload {
+  name: string;
+  category: OperatingExpenseCategory;
+  amountInCents: number;
+  currency?: 'USD';
+  frequency: OperatingExpenseFrequency;
+  paymentDate: string;
+  status?: OperatingExpenseStatus;
+  description?: string | null;
+}
+
+export interface UpdateOperatingExpensePayload {
+  name?: string;
+  category?: OperatingExpenseCategory;
+  amountInCents?: number;
+  currency?: 'USD';
+  frequency?: OperatingExpenseFrequency;
+  paymentDate?: string;
+  status?: OperatingExpenseStatus;
+  description?: string | null;
+}
+
 export type AdminAccountStatus = 'ACTIVE' | 'SUSPENDED' | 'DISABLED';
 
 export type AdminOrganizerVerificationFilter =

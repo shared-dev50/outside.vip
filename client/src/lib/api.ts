@@ -61,6 +61,13 @@ import type {
   AdminAccountStatus,
   AdminEventsListData,
   AdminFinanceReportData,
+  AdminOperatingExpenseItem,
+  AdminOperatingExpensesListData,
+  AdminStripePlatformBalanceData,
+  CreateOperatingExpensePayload,
+  OperatingExpenseCategory,
+  OperatingExpenseStatus,
+  UpdateOperatingExpensePayload,
   AdminOrderItem,
   AdminOrdersListData,
   AdminOrganizerDetailData,
@@ -1708,6 +1715,60 @@ export const api = {
       if (params?.endDate) query.append('endDate', params.endDate);
       const queryStr = query.toString() ? `?${query.toString()}` : '';
       return request<AdminFinanceReportData>(`/admin/finance${queryStr}`);
+    },
+    getStripePlatformBalance: async (params?: {
+      refresh?: boolean;
+    }): Promise<AdminStripePlatformBalanceData> => {
+      const queryStr = params?.refresh ? '?refresh=true' : '';
+      return request<AdminStripePlatformBalanceData>(
+        `/admin/finance/stripe-platform-balance${queryStr}`
+      );
+    },
+    listOperatingExpenses: async (params?: {
+      category?: OperatingExpenseCategory;
+      status?: OperatingExpenseStatus;
+      startDate?: string;
+      endDate?: string;
+    }): Promise<AdminOperatingExpensesListData> => {
+      const query = new URLSearchParams();
+      if (params?.category) query.append('category', params.category);
+      if (params?.status) query.append('status', params.status);
+      if (params?.startDate) query.append('startDate', params.startDate);
+      if (params?.endDate) query.append('endDate', params.endDate);
+      const queryStr = query.toString() ? `?${query.toString()}` : '';
+      return request<AdminOperatingExpensesListData>(
+        `/admin/finance/operating-expenses${queryStr}`
+      );
+    },
+    createOperatingExpense: async (
+      payload: CreateOperatingExpensePayload
+    ): Promise<AdminOperatingExpenseItem> => {
+      return request<AdminOperatingExpenseItem>('/admin/finance/operating-expenses', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+    updateOperatingExpense: async (
+      expenseId: string,
+      payload: UpdateOperatingExpensePayload
+    ): Promise<AdminOperatingExpenseItem> => {
+      return request<AdminOperatingExpenseItem>(
+        `/admin/finance/operating-expenses/${encodeURIComponent(expenseId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        }
+      );
+    },
+    deleteOperatingExpense: async (
+      expenseId: string
+    ): Promise<{ deleted: true; id: string }> => {
+      return request<{ deleted: true; id: string }>(
+        `/admin/finance/operating-expenses/${encodeURIComponent(expenseId)}`,
+        {
+          method: 'DELETE',
+        }
+      );
     },
     listOrganizers: async (params?: {
       search?: string;

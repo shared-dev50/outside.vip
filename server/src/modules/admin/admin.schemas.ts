@@ -232,6 +232,14 @@ export const adminFinanceQuerySchema = z
 
 export type AdminFinanceQuery = z.infer<typeof adminFinanceQuerySchema>;
 
+export const adminStripePlatformBalanceQuerySchema = z.object({
+  refresh: optionalBooleanQuerySchema.transform((val) => val === true),
+});
+
+export type AdminStripePlatformBalanceQuery = z.infer<
+  typeof adminStripePlatformBalanceQuerySchema
+>;
+
 export const adminOrganizerParamsSchema = z.object({
   organizerId: z
     .string()

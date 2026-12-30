@@ -11,6 +11,7 @@ import {
   formatAdminDate,
 } from '../../components/admin/AdminUi';
 import { AdminCurrencyFinanceSection } from '../../components/admin/AdminCurrencyFinanceSection';
+import { AdminStripePlatformTreasuryCard } from '../../components/admin/AdminStripePlatformTreasuryCard';
 
 export const AdminFinancePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -78,6 +79,9 @@ export const AdminFinancePage: React.FC = () => {
           </button>
         }
       />
+
+      {/* Independent Live USD Stripe Platform Balance, Organizer Funds & Bank Payouts */}
+      <AdminStripePlatformTreasuryCard />
 
       {/* Date Range Filter Bar */}
       <form

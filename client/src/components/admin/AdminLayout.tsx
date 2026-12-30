@@ -10,6 +10,7 @@ import {
   Receipt,
   ShieldCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -24,6 +25,7 @@ interface AdminNavItem {
 const ADMIN_NAV_ITEMS: AdminNavItem[] = [
   { to: '/admin', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/admin/finance', label: 'Financial Reports', icon: BarChart3 },
+  { to: '/admin/operating-expenses', label: 'Operating Expenses', icon: Wallet },
   { to: '/admin/organizers', label: 'Organizers', icon: Building2 },
   { to: '/admin/users', label: 'Users', icon: Users },
   { to: '/admin/events', label: 'Events', icon: Calendar },

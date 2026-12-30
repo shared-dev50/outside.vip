@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { DEFAULT_DOCUMENT_TITLE, isRouteWithSelfManagedTitle } from './lib/documentTitle';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
 import { DiscoverPage } from './pages/DiscoverPage';
@@ -27,6 +28,7 @@ import { ScannerGuard } from './components/auth/ScannerGuard';
 import { AdminLayout } from './components/admin/AdminLayout';
 import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
 import { AdminFinancePage } from './pages/admin/AdminFinancePage';
+import { AdminOperatingExpensesPage } from './pages/admin/AdminOperatingExpensesPage';
 import { AdminOrganizersPage } from './pages/admin/AdminOrganizersPage';
 import { AdminOrganizerDetailPage } from './pages/admin/AdminOrganizerDetailPage';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage';
@@ -36,6 +38,14 @@ import { AdminActivityPage } from './pages/admin/AdminActivityPage';
 
 export const App: React.FC = () => {
   const location = useLocation();
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (!isRouteWithSelfManagedTitle(location.pathname)) {
+      document.title = DEFAULT_DOCUMENT_TITLE;
+    }
+  }, [location.pathname]);
+
   const isHome = location.pathname === '/';
   const isEditorial =
     isHome ||
@@ -174,6 +184,7 @@ export const App: React.FC = () => {
           >
             <Route index element={<AdminOverviewPage />} />
             <Route path="finance" element={<AdminFinancePage />} />
+            <Route path="operating-expenses" element={<AdminOperatingExpensesPage />} />
             <Route path="organizers" element={<AdminOrganizersPage />} />
             <Route path="organizers/:organizerId" element={<AdminOrganizerDetailPage />} />
             <Route path="users" element={<AdminUsersPage />} />
