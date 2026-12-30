@@ -383,6 +383,82 @@ export interface FinancialLedgerEntryItem {
   stripeReferenceId?: string | null;
 }
 
+export type OrganizerEventFinanceStatusFilter = 'all' | 'upcoming' | 'past' | 'cancelled';
+export type OrganizerEventFinanceSortOption = 'newest' | 'oldest' | 'highest_net_earnings';
+
+export interface OrganizerEventFinancialBreakdownQueryOptions {
+  search?: string;
+  status?: OrganizerEventFinanceStatusFilter;
+  sort?: OrganizerEventFinanceSortOption;
+  page?: number;
+  pageSize?: 10 | 25 | 50;
+}
+
+export interface OrganizerEventFinancialBreakdownItem {
+  eventId: string;
+  title: string;
+  slug: string;
+  status: EventStatus;
+  startAt: string;
+  endAt?: string;
+  currency: string;
+  paidOrderCount: number;
+  grossSalesInCents: number;
+  grossOrganizerEarningsInCents: number;
+  organizerRefundsInCents: number;
+  disputeLossesInCents: number;
+  netOrganizerEarningsInCents: number;
+  pendingInCents: number;
+  clearedInCents: number;
+  openDisputeHoldInCents: number;
+  buyerPlatformFeeInCents: number;
+  buyerServiceFeeInCents: number;
+  platformFeeReversalsInCents: number;
+  estimatedStripeFeeInCents: number;
+  actualStripeFeeInCents: number;
+}
+
+export interface OrganizerEventFinancialBreakdownResponse {
+  currency: string;
+  events: OrganizerEventFinancialBreakdownItem[];
+  totals: {
+    paidOrderCount: number;
+    grossSalesInCents: number;
+    grossOrganizerEarningsInCents: number;
+    organizerRefundsInCents: number;
+    disputeLossesInCents: number;
+    netOrganizerEarningsInCents: number;
+    pendingInCents: number;
+    clearedInCents: number;
+    openDisputeHoldInCents: number;
+    buyerPlatformFeeInCents: number;
+    buyerServiceFeeInCents: number;
+    platformFeeReversalsInCents: number;
+    estimatedStripeFeeInCents: number;
+    actualStripeFeeInCents: number;
+  };
+  pagination?: {
+    page: number;
+    pageSize: number;
+    totalItems: number;
+    totalPages: number;
+    hasPreviousPage: boolean;
+    hasNextPage: boolean;
+  };
+  filters?: {
+    search: string;
+    status: OrganizerEventFinanceStatusFilter;
+    sort: OrganizerEventFinanceSortOption;
+  };
+  reconciliation: {
+    accountPendingInCents: number;
+    eventsPendingTotalInCents: number;
+    unattributedPendingInCents: number;
+    pendingReconciled: boolean;
+    unattributedEntryCount: number;
+  };
+}
+
 export interface WithdrawalRequestPayload {
   amountInCents: number;
   idempotencyKey?: string;

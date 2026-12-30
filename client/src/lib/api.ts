@@ -22,6 +22,8 @@ import {
   StripeDisputeItem,
   OrganizerTransferItem,
   FinancialLedgerEntryItem,
+  OrganizerEventFinancialBreakdownQueryOptions,
+  OrganizerEventFinancialBreakdownResponse,
   WithdrawalRequestPayload,
   WithdrawalResponse,
   StripeConnectCountry,
@@ -1340,6 +1342,18 @@ export const api = {
       }),
     getBalance: () =>
       request<StripeBalanceResponse>('/organizer/finance/balance'),
+    getEventBreakdown: (options?: OrganizerEventFinancialBreakdownQueryOptions) => {
+      const params = new URLSearchParams();
+      if (options?.search?.trim()) params.append('search', options.search.trim());
+      if (options?.status && options.status !== 'all') params.append('status', options.status);
+      if (options?.sort && options.sort !== 'newest') params.append('sort', options.sort);
+      if (options?.page && options.page > 1) params.append('page', String(options.page));
+      if (options?.pageSize) params.append('pageSize', String(options.pageSize));
+      const query = params.toString() ? `?${params.toString()}` : '';
+      return request<OrganizerEventFinancialBreakdownResponse>(
+        `/organizer/finance/events${query}`
+      );
+    },
     getPayouts: (limit?: number) =>
       request<{ payouts: StripePayoutItem[] }>(
         `/organizer/finance/payouts${limit ? `?limit=${limit}` : ''}`
