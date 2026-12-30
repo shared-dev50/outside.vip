@@ -4,7 +4,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '../src/context/AuthContext';
-import { ORGANIZER_ORDERS_POLL_INTERVAL_MS, OrdersPage } from '../src/pages/OrdersPage';
+import {
+  ORGANIZER_ORDERS_POLL_INTERVAL_MS,
+  ORGANIZER_ORDERS_VISIBILITY_COOLDOWN_MS,
+  OrdersPage,
+} from '../src/pages/OrdersPage';
 import { AdminOrdersPage } from '../src/pages/admin/AdminOrdersPage';
 import { getOrganizerOrderCheckInDisplay } from '../src/components/orders/OrganizerOrderCheckInDialog';
 import { api } from '../src/lib/api';
@@ -931,6 +935,153 @@ describe('Organizer Dashboard Orders (/orders) & Platform Admin Orders (/admin/o
       // 4. Polling resumes at normal cadence while visible again
       await act(async () => {
         await vi.advanceTimersByTimeAsync(ORGANIZER_ORDERS_POLL_INTERVAL_MS);
+      });
+      await flushFake();
+      expect(getOrdersSpy).toHaveBeenCalledTimes(4);
+      expect(getOrdersSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ backgroundPoll: true })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents overlapping slow background polls, resets countdown after manual Refresh, suppresses Refresh spinner during silent polls, and guards against rapid hide/show cycles', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api.organizer, 'listEvents').mockResolvedValue({ events: [] });
+
+      const sampleRes = makeOrganizerOrdersResponse([
+        makeOrganizerOrder({ id: 'ord-poll-opt', orderNumber: 'OUT-OPT-1' }),
+      ]);
+
+      let pendingSlowResolve: ((val: OrganizerOrdersResponse) => void) | null = null;
+      let callIndex = 0;
+
+      const getOrdersSpy = vi.spyOn(api.organizer, 'getOrders').mockImplementation(() => {
+        callIndex += 1;
+        // Call 2 is the first 8-second background poll -> make it slow (deferred)
+        if (callIndex === 2) {
+          return new Promise<OrganizerOrdersResponse>((resolve) => {
+            pendingSlowResolve = resolve;
+          });
+        }
+        return Promise.resolve(sampleRes);
+      });
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      root = createRoot(container as unknown as Element);
+
+      const flushFake = async () => {
+        for (let i = 0; i < 4; i++) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(5);
+            await Promise.resolve();
+          });
+        }
+      };
+
+      await act(async () => {
+        root!.render(
+          <QueryClientProvider client={queryClient}>
+            <AuthContext.Provider value={makeAuthCtx(organizerUser)}>
+              <MemoryRouter initialEntries={['/orders']}>
+                <Routes>
+                  <Route path="/orders" element={<OrdersPage />} />
+                </Routes>
+              </MemoryRouter>
+            </AuthContext.Provider>
+          </QueryClientProvider>
+        );
+      });
+      await flushFake();
+
+      // Call 1 (initial user mount): NOT a backgroundPoll
+      expect(getOrdersSpy).toHaveBeenCalledTimes(1);
+      expect(getOrdersSpy.mock.calls[0][0]?.backgroundPoll).toBeUndefined();
+
+      const getRefreshBtn = () =>
+        container.findAll(
+          (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Refresh'
+        )[0];
+
+      // Trigger first 8s background poll (slow request stays in flight)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORGANIZER_ORDERS_POLL_INTERVAL_MS);
+      });
+      expect(getOrdersSpy).toHaveBeenCalledTimes(2);
+      expect(getOrdersSpy.mock.calls[1][0]?.backgroundPoll).toBe(true);
+
+      // Silent background poll MUST NOT disable or flash animate-spin on the manual Refresh button
+      const refreshBtnDuringPoll = getRefreshBtn();
+      expect(refreshBtnDuringPoll.disabled).toBe(false);
+      expect(
+        refreshBtnDuringPoll.findAll((el) => el.className.includes('animate-spin'))
+      ).toHaveLength(0);
+
+      // Advance 3x poll interval while slow request is still in flight -> ZERO overlapping polls!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORGANIZER_ORDERS_POLL_INTERVAL_MS * 3);
+      });
+      expect(getOrdersSpy).toHaveBeenCalledTimes(2);
+
+      // Resolve slow poll
+      await act(async () => {
+        pendingSlowResolve!(sampleRes);
+      });
+      await flushFake();
+
+      // Advance to 7,500 ms (500 ms before the 8s poll would fire), then click manual Refresh
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ORGANIZER_ORDERS_POLL_INTERVAL_MS - 500);
+      });
+      expect(getOrdersSpy).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        getRefreshBtn().click();
+      });
+      await flushFake();
+
+      // Manual Refresh runs WITHOUT backgroundPoll (touches user session)
+      expect(getOrdersSpy).toHaveBeenCalledTimes(3);
+      expect(getOrdersSpy.mock.calls[2][0]?.backgroundPoll).toBeUndefined();
+
+      // Advance 2,000 ms (past the old 8s boundary) -> NO immediate duplicate poll fires!
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(getOrdersSpy).toHaveBeenCalledTimes(3);
+
+      // Rapid hide/show within cooldown (< ORGANIZER_ORDERS_VISIBILITY_COOLDOWN_MS) does NOT duplicate
+      await act(async () => {
+        doc.visibilityState = 'hidden';
+        doc.dispatchEvent(new MiniEvent('visibilitychange'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(Math.floor(ORGANIZER_ORDERS_VISIBILITY_COOLDOWN_MS / 2));
+      });
+      // Advance total elapsed since manual refresh < cooldown? Actually 2000ms already elapsed above,
+      // so test right after next manual refresh!
+      await act(async () => {
+        doc.visibilityState = 'visible';
+        doc.dispatchEvent(new MiniEvent('visibilitychange'));
+      });
+      await flushFake();
+      expect(getOrdersSpy).toHaveBeenCalledTimes(4);
+
+      // Now immediately hide & show within 500ms (< 2000ms cooldown) -> MUST NOT fire duplicate refresh
+      await act(async () => {
+        doc.visibilityState = 'hidden';
+        doc.dispatchEvent(new MiniEvent('visibilitychange'));
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      await act(async () => {
+        doc.visibilityState = 'visible';
+        doc.dispatchEvent(new MiniEvent('visibilitychange'));
       });
       await flushFake();
       expect(getOrdersSpy).toHaveBeenCalledTimes(4);

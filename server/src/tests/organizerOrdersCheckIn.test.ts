@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
 import { nanoid } from 'nanoid';
@@ -17,6 +17,13 @@ import {
 import { app } from '../app.js';
 import { prisma } from '../db/prisma.js';
 import { env } from '../config/env.js';
+import { getRedisClient } from '../lib/redis.js';
+import {
+  SESSION_COOKIE_NAME,
+  SESSION_PREFIX,
+  createSession,
+  revokeSession,
+} from '../lib/session.service.js';
 import { adminRouter } from '../modules/admin/admin.routes.js';
 
 function signAuthToken(params: {
@@ -1154,6 +1161,148 @@ describe('Organizer Orders (Paid Default, Attendance Totals & Individual Check-I
       for (const layer of routeLayers) {
         const methods = Object.keys(layer.route.methods).filter((m) => layer.route.methods[m]);
         expect(methods).toEqual(['get']);
+      }
+    });
+  });
+
+  describe('5. Performance Optimisations & 30-Minute Idle Session Timeout Protection', () => {
+    it('computes accurate attendance totals for both all-event and individual-event views, applies direct eventId on Ticket.groupBy, and skips groupBy on disjoint non-paid filters', async () => {
+      const origGroupBy = prisma.ticket.groupBy.bind(prisma.ticket);
+      const groupBySpy = vi
+        .spyOn(prisma.ticket, 'groupBy')
+        .mockImplementation((args: any) => origGroupBy(args));
+      try {
+        // 1. All-event view (no eventId): includes eventMain (8 paid tickets: 4 checked in + 1 race checked in = 5 checked in, 3 unscanned)
+        // plus cancelledEvent (1 ISSUED) + draftEvent (1 ISSUED) = 10 total paid active tickets
+        const allEventsRes = await request(app)
+          .get('/api/organizer/orders?status=PAID')
+          .set('Authorization', `Bearer ${organizerToken}`);
+        expect(allEventsRes.status).toBe(200);
+        expect(allEventsRes.body.data.attendanceSummary).toEqual({
+          ticketsSold: 10,
+          ticketsCheckedIn: 5,
+          ticketsUnscanned: 5,
+        });
+        expect(groupBySpy).toHaveBeenCalledTimes(1);
+
+        // 2. Single-event view: passes eventId directly onto Ticket.groupBy where clause (uses Ticket(eventId, status) index)
+        groupBySpy.mockClear();
+        const singleEventRes = await request(app)
+          .get(`/api/organizer/orders?eventId=${eventMainId}&status=PAID`)
+          .set('Authorization', `Bearer ${organizerToken}`);
+        expect(singleEventRes.status).toBe(200);
+        expect(singleEventRes.body.data.attendanceSummary).toEqual({
+          ticketsSold: 8,
+          ticketsCheckedIn: 5,
+          ticketsUnscanned: 3,
+        });
+        expect(groupBySpy).toHaveBeenCalledTimes(1);
+        expect(groupBySpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              eventId: eventMainId,
+            }),
+          })
+        );
+
+        // 3. Disjoint non-paid filters (EXPIRED, PENDING, FREE, COMPLIMENTARY) skip Ticket.groupBy completely
+        groupBySpy.mockClear();
+        for (const q of ['status=EXPIRED', 'status=PENDING', 'status=FREE', 'status=COMPLIMENTARY']) {
+          const res = await request(app)
+            .get(`/api/organizer/orders?eventId=${eventMainId}&${q}`)
+            .set('Authorization', `Bearer ${organizerToken}`);
+          expect(res.status).toBe(200);
+          expect(res.body.data.attendanceSummary).toEqual({
+            ticketsSold: 0,
+            ticketsCheckedIn: 0,
+            ticketsUnscanned: 0,
+          });
+        }
+        expect(groupBySpy).not.toHaveBeenCalled();
+      } finally {
+        groupBySpy.mockRestore();
+      }
+    });
+
+    it('prevents background polling (?poll=1) from extending the 30-minute idle timeout while genuine user activity still refreshes it and 7-day absolute expiry remains enforced', async () => {
+      const redis = getRedisClient();
+      const issued = await createSession({
+        userId: organizerUserId,
+        ipAddress: '127.0.0.1',
+        userAgent: 'vitest-session-poll',
+      });
+      const sessionKey = `${SESSION_PREFIX}${issued.sessionId}`;
+      const cookieHeader = `${SESSION_COOKIE_NAME}=${encodeURIComponent(issued.rawCookieValue)}`;
+
+      try {
+        // Backdate lastActiveAt to 25 minutes ago (still within 30-min idle window)
+        const rawInitial = await redis.get(sessionKey);
+        expect(rawInitial).toBeTruthy();
+        const parsedInitial = JSON.parse(rawInitial!);
+        const twentyFiveMinAgo = Date.now() - 25 * 60 * 1000;
+        parsedInitial.lastActiveAt = twentyFiveMinAgo;
+        await redis.setPx(sessionKey, JSON.stringify(parsedInitial), 5 * 60 * 1000);
+
+        // 1. Background poll (?poll=1) succeeds (200) but MUST NOT extend lastActiveAt
+        const pollRes = await request(app)
+          .get(`/api/organizer/orders?eventId=${eventMainId}&status=PAID&poll=1`)
+          .set('Cookie', cookieHeader);
+        expect(pollRes.status).toBe(200);
+
+        const afterPoll = JSON.parse((await redis.get(sessionKey))!);
+        expect(afterPoll.lastActiveAt).toBe(twentyFiveMinAgo);
+
+        // 2. Genuine user request (no poll=1) succeeds (200) and DOES extend lastActiveAt
+        const activeRes = await request(app)
+          .get(`/api/organizer/orders?eventId=${eventMainId}&status=PAID`)
+          .set('Cookie', cookieHeader);
+        expect(activeRes.status).toBe(200);
+
+        const afterActive = JSON.parse((await redis.get(sessionKey))!);
+        expect(afterActive.lastActiveAt).toBeGreaterThan(twentyFiveMinAgo);
+
+        // 3. Passing ?poll=1 on a non-polling route (/api/organizer/events) still touches normally
+        const staleForEvents = Date.now() - 20 * 60 * 1000;
+        afterActive.lastActiveAt = staleForEvents;
+        await redis.setPx(sessionKey, JSON.stringify(afterActive), 10 * 60 * 1000);
+
+        const eventsRes = await request(app)
+          .get('/api/organizer/events?poll=1')
+          .set('Cookie', cookieHeader);
+        expect(eventsRes.status).toBe(200);
+        const afterEvents = JSON.parse((await redis.get(sessionKey))!);
+        expect(afterEvents.lastActiveAt).toBeGreaterThan(staleForEvents);
+
+        // 4. Once 30 minutes of idle time elapse, background polling receives 401 and deletes the session
+        afterEvents.lastActiveAt = Date.now() - 31 * 60 * 1000;
+        await redis.setPx(sessionKey, JSON.stringify(afterEvents), 60 * 1000);
+
+        const expiredIdleRes = await request(app)
+          .get(`/api/organizer/orders?eventId=${eventMainId}&status=PAID&poll=1`)
+          .set('Cookie', cookieHeader);
+        expect(expiredIdleRes.status).toBe(401);
+        expect(await redis.get(sessionKey)).toBeNull();
+
+        // 5. 7-day absolute expiration remains strictly enforced even with recent lastActiveAt
+        const absSession = await createSession({
+          userId: organizerUserId,
+          ipAddress: '127.0.0.1',
+          userAgent: 'vitest-session-abs',
+        });
+        const absKey = `${SESSION_PREFIX}${absSession.sessionId}`;
+        const absCookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(absSession.rawCookieValue)}`;
+        const absRecord = JSON.parse((await redis.get(absKey))!);
+        absRecord.lastActiveAt = Date.now();
+        absRecord.absoluteExpiresAt = Date.now() - 1000;
+        await redis.setPx(absKey, JSON.stringify(absRecord), 60 * 1000);
+
+        const expiredAbsRes = await request(app)
+          .get(`/api/organizer/orders?eventId=${eventMainId}&status=PAID&poll=1`)
+          .set('Cookie', absCookie);
+        expect(expiredAbsRes.status).toBe(401);
+        expect(await redis.get(absKey)).toBeNull();
+      } finally {
+        await revokeSession(issued.sessionId, organizerUserId).catch(() => {});
       }
     });
   });

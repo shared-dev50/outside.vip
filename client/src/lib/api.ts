@@ -679,6 +679,7 @@ export const api = {
       limit?: number;
       sortBy?: 'createdAt' | 'updatedAt' | 'totalInCents' | 'orderNumber';
       sortOrder?: 'asc' | 'desc';
+      backgroundPoll?: boolean;
     }) => {
       const searchParams = new URLSearchParams();
       if (params?.status) searchParams.append('status', params.status);
@@ -691,6 +692,7 @@ export const api = {
       if (params?.limit) searchParams.append('limit', params.limit.toString());
       if (params?.sortBy) searchParams.append('sortBy', params.sortBy);
       if (params?.sortOrder) searchParams.append('sortOrder', params.sortOrder);
+      if (params?.backgroundPoll) searchParams.append('poll', '1');
       const query = searchParams.toString() ? `?${searchParams.toString()}` : '';
       return request<OrganizerOrdersResponse>(`/organizer/orders${query}`);
     },

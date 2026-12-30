@@ -233,8 +233,18 @@ export async function authenticateUser(
       return next();
     }
 
+    // Strictly scope non-touching session validation to the read-only Organizer Orders
+    // background poll route. Never allows bypassing expiry, revocation, or auth checks —
+    // only opts out of extending the 30-minute sliding idle timeout during automated polling.
+    const isPassiveOrganizerOrdersPoll =
+      req.method === 'GET' &&
+      req.path === '/api/organizer/orders' &&
+      req.query?.poll === '1';
+
     // Validate session in Redis on every authenticated request (fails closed on Redis error)
-    const sessionRecord = await validateAndTouchSession(rawSessionToken);
+    const sessionRecord = await validateAndTouchSession(rawSessionToken, {
+      touch: !isPassiveOrganizerOrdersPoll,
+    });
     if (!sessionRecord) {
       if (cookieToken) {
         clearSessionCookie(res);

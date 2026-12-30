@@ -5473,6 +5473,7 @@ export async function getOrganizerOrders(
     }
 
     const andConditions: Prisma.OrderWhereInput[] = [];
+    let authorizedAdminEventIds: string[] = [];
 
     if (!isAdmin) {
       if (targetEventId) {
@@ -5483,7 +5484,6 @@ export async function getOrganizerOrders(
         }
         andConditions.push({ eventId: targetEventId });
       } else {
-        let authorizedAdminEventIds: string[] = [];
         if (prisma.eventTeamMember && typeof prisma.eventTeamMember.findMany === 'function') {
           try {
             const memberships = await prisma.eventTeamMember.findMany({
@@ -5539,18 +5539,25 @@ export async function getOrganizerOrders(
           ? ['PAID']
           : undefined;
 
+    const paidCompletedClause: Prisma.OrderWhereInput = {
+      status: OrderStatus.COMPLETED,
+      isComplimentary: false,
+      paymentProvider: { not: PaymentProvider.FREE },
+      totalInCents: { gt: 0 },
+    };
+
+    const alreadyRestrictedToPaidCompleted =
+      Boolean(effectiveStatuses) &&
+      effectiveStatuses!.length === 1 &&
+      effectiveStatuses![0] === 'PAID';
+
     if (effectiveStatuses && effectiveStatuses.length > 0 && !effectiveStatuses.includes('ALL')) {
       const statusOrClauses: Prisma.OrderWhereInput[] = [];
       const standardOrderStatuses: OrderStatus[] = [];
 
       for (const s of effectiveStatuses) {
         if (s === 'PAID') {
-          statusOrClauses.push({
-            status: OrderStatus.COMPLETED,
-            isComplimentary: false,
-            paymentProvider: { not: PaymentProvider.FREE },
-            totalInCents: { gt: 0 },
-          });
+          statusOrClauses.push(paidCompletedClause);
         } else if (s === 'FREE') {
           statusOrClauses.push({
             status: OrderStatus.COMPLETED,
@@ -5584,7 +5591,7 @@ export async function getOrganizerOrders(
         isComplimentary: false,
         OR: [{ paymentProvider: PaymentProvider.FREE }, { totalInCents: 0 }],
       });
-    } else if (category === 'PAID') {
+    } else if (category === 'PAID' && !alreadyRestrictedToPaidCompleted) {
       andConditions.push({
         isComplimentary: false,
         paymentProvider: { not: PaymentProvider.FREE },
@@ -5613,19 +5620,32 @@ export async function getOrganizerOrders(
     const where: Prisma.OrderWhereInput = andConditions.length > 0 ? { AND: andConditions } : {};
     const skip = (page - 1) * limit;
 
-    // Paid attendance totals across ALL matching genuinely paid completed orders (not just visible page),
-    // excluding free, complimentary, refunded, cancelled, and refund-pending tickets.
-    const paidAttendanceOrderWhere: Prisma.OrderWhereInput = {
-      AND: [
-        where,
-        {
-          status: OrderStatus.COMPLETED,
-          isComplimentary: false,
-          paymentProvider: { not: PaymentProvider.FREE },
-          totalInCents: { gt: 0 },
-        },
-      ],
-    };
+    // Determine whether the active filters can possibly intersect genuinely paid completed orders.
+    // Disjoint filters (e.g. FREE, COMPLIMENTARY, PENDING, EXPIRED, CANCELLED, REFUNDED)
+    // always produce 0 paid active tickets, avoiding an unnecessary Ticket.groupBy scan.
+    const statusAllowsPaidCompleted =
+      !effectiveStatuses ||
+      effectiveStatuses.length === 0 ||
+      effectiveStatuses.includes('ALL') ||
+      effectiveStatuses.includes('PAID') ||
+      effectiveStatuses.includes(OrderStatus.COMPLETED);
+    const categoryAllowsPaidCompleted = category !== 'FREE' && category !== 'COMPLIMENTARY';
+    const canHavePaidAttendance = statusAllowsPaidCompleted && categoryAllowsPaidCompleted;
+
+    // Avoid duplicating paid-order predicates when `where` already guarantees them.
+    const paidAttendanceOrderWhere: Prisma.OrderWhereInput = alreadyRestrictedToPaidCompleted
+      ? where
+      : {
+          AND: [where, paidCompletedClause],
+        };
+
+    // Scope Ticket directly by eventId when filtering a specific event (or delegated Event Admin
+    // event set) so PostgreSQL can leverage the existing Ticket(eventId, status) index.
+    const directTicketEventScope: Prisma.TicketWhereInput = targetEventId
+      ? { eventId: targetEventId }
+      : !isAdmin && !isOrganizerRole && authorizedAdminEventIds.length > 0
+        ? { eventId: { in: authorizedAdminEventIds } }
+        : {};
 
     const [total, orders, attendanceGroups] = await Promise.all([
       prisma.order.count({ where }),
@@ -5688,25 +5708,19 @@ export async function getOrganizerOrders(
             orderBy: { createdAt: 'asc' },
             select: {
               id: true,
+              ticketTierId: true,
               status: true,
               checkedInAt: true,
-              ticketTier: {
-                select: {
-                  name: true,
-                },
-              },
             },
-          },
-          _count: {
-            select: { tickets: true },
           },
         },
       }),
-      typeof prisma.ticket?.groupBy === 'function'
+      canHavePaidAttendance && typeof prisma.ticket?.groupBy === 'function'
         ? prisma.ticket
             .groupBy({
               by: ['status'],
               where: {
+                ...directTicketEventScope,
                 status: { in: [TicketStatus.ISSUED, TicketStatus.CHECKED_IN] },
                 order: paidAttendanceOrderWhere,
               },
@@ -5715,6 +5729,44 @@ export async function getOrganizerOrders(
             .catch(() => [])
         : Promise.resolve([]),
     ]);
+
+    // Reuse TicketTier names already loaded via order.items to avoid a duplicate TicketTier
+    // relation query on tickets; fall back to a single batched lookup only for any missing tier IDs.
+    const tierNameById = new Map<string, string>();
+    const missingTierIds = new Set<string>();
+    for (const order of orders) {
+      for (const item of order.items) {
+        if (item.ticketTier?.id && item.ticketTier?.name) {
+          tierNameById.set(item.ticketTier.id, item.ticketTier.name);
+        }
+      }
+    }
+    for (const order of orders) {
+      const rawTickets = Array.isArray((order as any).tickets)
+        ? ((order as any).tickets as Array<{
+            ticketTierId?: string;
+            ticketTier?: { name: string } | null;
+          }>)
+        : [];
+      for (const t of rawTickets) {
+        if (t.ticketTierId && !tierNameById.has(t.ticketTierId) && !t.ticketTier?.name) {
+          missingTierIds.add(t.ticketTierId);
+        }
+      }
+    }
+    if (missingTierIds.size > 0 && typeof prisma.ticketTier?.findMany === 'function') {
+      try {
+        const extraTiers = await prisma.ticketTier.findMany({
+          where: { id: { in: Array.from(missingTierIds) } },
+          select: { id: true, name: true },
+        });
+        for (const tier of extraTiers) {
+          tierNameById.set(tier.id, tier.name);
+        }
+      } catch {
+        // Fallback safely to default label if tier lookup is unavailable in unit mocks
+      }
+    }
 
     let ticketsCheckedIn = 0;
     let ticketsUnscanned = 0;
@@ -5760,6 +5812,7 @@ export async function getOrganizerOrders(
       const rawTickets = Array.isArray((order as any).tickets)
         ? ((order as any).tickets as Array<{
             id: string;
+            ticketTierId?: string;
             status: TicketStatus;
             checkedInAt: Date | null;
             ticketTier?: { name: string } | null;
@@ -5785,10 +5838,20 @@ export async function getOrganizerOrders(
       const sanitizedTickets = rawTickets.map((t) => ({
         id: t.id,
         ticketCode: t.id.slice(0, 8).toUpperCase(),
-        tierName: t.ticketTier?.name ?? 'Ticket Pass',
+        tierName:
+          (t.ticketTierId ? tierNameById.get(t.ticketTierId) : undefined) ??
+          t.ticketTier?.name ??
+          'Ticket Pass',
         status: t.status,
         checkedInAt: t.checkedInAt ? t.checkedInAt.toISOString() : null,
       }));
+
+      // Derive ticketsCount directly from already-fetched tickets (avoiding redundant _count.tickets SQL),
+      // while preserving fallback compatibility with unit mocks that supply _count without tickets.
+      const ticketsCount =
+        Array.isArray((order as any).tickets)
+          ? rawTickets.length
+          : ((order as any)._count?.tickets ?? 0);
 
       return {
         id: order.id,
@@ -5824,7 +5887,7 @@ export async function getOrganizerOrders(
           subtotalInCents: item.subtotalInCents,
         })),
         ticketQuantity,
-        ticketsCount: order._count.tickets,
+        ticketsCount,
         ticketsSummary,
         tickets: sanitizedTickets,
       };

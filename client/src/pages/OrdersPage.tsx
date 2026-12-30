@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -39,6 +39,8 @@ type SortOption =
 
 /** Automatic background refresh cadence while Organizer Orders is visible (ms). */
 export const ORGANIZER_ORDERS_POLL_INTERVAL_MS = 8_000;
+/** Minimum elapsed time since last completed fetch before tab-return triggers an immediate refetch (ms). */
+export const ORGANIZER_ORDERS_VISIBILITY_COOLDOWN_MS = 2_000;
 
 function isDocumentVisible(): boolean {
   return typeof document === 'undefined' || document.visibilityState !== 'hidden';
@@ -264,10 +266,17 @@ export const OrdersPage: React.FC = () => {
   const [detailFallbackOrder, setDetailFallbackOrder] = useState<OrganizerOrderItem | null>(null);
   const [activeRefundOrderId, setActiveRefundOrderId] = useState<string | null>(null);
   const [checkInDialogOrder, setCheckInDialogOrder] = useState<OrganizerOrderItem | null>(null);
+  const [isManualRefreshing, setIsManualRefreshing] = useState<boolean>(false);
+
+  const mountedRef = useRef<boolean>(true);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wasHiddenRef = useRef<boolean>(!isDocumentVisible());
-  const isFetchingRef = useRef<boolean>(false);
+  const inFlightRef = useRef<boolean>(false);
+  const nextFetchIsBackgroundPollRef = useRef<boolean>(false);
+  const lastFetchCompletedAtRef = useRef<number>(0);
   const hasAuthErrorRef = useRef<boolean>(false);
   const refetchRef = useRef<(() => Promise<unknown>) | null>(null);
+  const scheduleNextPollRef = useRef<(delayMs?: number) => void>(() => {});
 
   useEffect(() => {
     const trimmed = searchTerm.trim();
@@ -302,7 +311,44 @@ export const OrdersPage: React.FC = () => {
 
   const { sortBy, sortOrder } = toApiSort(sortOption);
 
-  const { data, isLoading, isFetching, error, refetch } = useQuery({
+  const clearScheduledPoll = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  const triggerBackgroundRefresh = useCallback(() => {
+    if (
+      !mountedRef.current ||
+      inFlightRef.current ||
+      hasAuthErrorRef.current ||
+      !isDocumentVisible()
+    ) {
+      return;
+    }
+    clearScheduledPoll();
+    nextFetchIsBackgroundPollRef.current = true;
+    void refetchRef.current?.();
+  }, [clearScheduledPoll]);
+
+  const scheduleNextPoll = useCallback(
+    (delayMs: number = ORGANIZER_ORDERS_POLL_INTERVAL_MS) => {
+      clearScheduledPoll();
+      if (!mountedRef.current || !isDocumentVisible() || hasAuthErrorRef.current) {
+        return;
+      }
+      pollTimerRef.current = setTimeout(() => {
+        pollTimerRef.current = null;
+        triggerBackgroundRefresh();
+      }, delayMs);
+    },
+    [clearScheduledPoll, triggerBackgroundRefresh]
+  );
+
+  scheduleNextPollRef.current = scheduleNextPoll;
+
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: [
       'organizer-orders',
       debouncedSearch,
@@ -312,65 +358,105 @@ export const OrdersPage: React.FC = () => {
       sortOption,
       currentPage,
     ],
-    queryFn: () =>
-      api.organizer.getOrders({
-        status: selectedStatus,
-        category: selectedCategory !== 'ALL' ? selectedCategory : undefined,
-        eventId: eventId.trim() || undefined,
-        search: debouncedSearch || undefined,
-        page: currentPage,
-        limit: 12,
-        sortBy,
-        sortOrder,
-      }),
+    queryFn: async () => {
+      const isBackgroundPoll = nextFetchIsBackgroundPollRef.current;
+      nextFetchIsBackgroundPollRef.current = false;
+      clearScheduledPoll();
+      inFlightRef.current = true;
+      try {
+        const result = await api.organizer.getOrders({
+          status: selectedStatus,
+          category: selectedCategory !== 'ALL' ? selectedCategory : undefined,
+          eventId: eventId.trim() || undefined,
+          search: debouncedSearch || undefined,
+          page: currentPage,
+          limit: 12,
+          sortBy,
+          sortOrder,
+          ...(isBackgroundPoll ? { backgroundPoll: true } : {}),
+        });
+        hasAuthErrorRef.current = false;
+        return result;
+      } catch (err) {
+        const status = (err as any)?.statusCode || (err as any)?.status;
+        if (status === 401 || status === 403) {
+          hasAuthErrorRef.current = true;
+        }
+        throw err;
+      } finally {
+        inFlightRef.current = false;
+        lastFetchCompletedAtRef.current = Date.now();
+        // Always reschedule a fresh 8-second countdown AFTER the request settles so slow
+        // responses cannot overlap and user-initiated fetches reset the polling window.
+        if (mountedRef.current && isDocumentVisible() && !hasAuthErrorRef.current) {
+          scheduleNextPollRef.current(ORGANIZER_ORDERS_POLL_INTERVAL_MS);
+        }
+      }
+    },
     placeholderData: keepPreviousData,
     refetchOnWindowFocus: false,
   });
 
   const ordersErrorStatus = (error as any)?.statusCode || (error as any)?.status;
-  isFetchingRef.current = isFetching;
   hasAuthErrorRef.current = ordersErrorStatus === 401 || ordersErrorStatus === 403;
   refetchRef.current = refetch;
 
+  const handleManualRefresh = useCallback(async () => {
+    if (isManualRefreshing) return;
+    clearScheduledPoll();
+    nextFetchIsBackgroundPollRef.current = false;
+    setIsManualRefreshing(true);
+    try {
+      await refetch();
+    } finally {
+      if (mountedRef.current) {
+        setIsManualRefreshing(false);
+      }
+    }
+  }, [clearScheduledPoll, isManualRefreshing, refetch]);
+
   useEffect(() => {
-    let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-    const stopPolling = () => {
-      if (pollTimer !== null) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-    };
-
-    const triggerBackgroundRefresh = () => {
-      if (isFetchingRef.current || hasAuthErrorRef.current || !isDocumentVisible()) {
-        return;
-      }
-      void refetchRef.current?.();
-    };
-
-    const startPolling = () => {
-      stopPolling();
-      if (!isDocumentVisible()) return;
-      pollTimer = setInterval(triggerBackgroundRefresh, ORGANIZER_ORDERS_POLL_INTERVAL_MS);
-    };
+    mountedRef.current = true;
 
     const handleVisibilityChange = () => {
+      if (!mountedRef.current) return;
+
       if (!isDocumentVisible()) {
         wasHiddenRef.current = true;
-        stopPolling();
+        clearScheduledPoll();
         return;
       }
 
       if (wasHiddenRef.current) {
         wasHiddenRef.current = false;
-        triggerBackgroundRefresh();
+        clearScheduledPoll();
+        if (inFlightRef.current || hasAuthErrorRef.current) {
+          return;
+        }
+        const elapsedMs =
+          lastFetchCompletedAtRef.current > 0
+            ? Date.now() - lastFetchCompletedAtRef.current
+            : Infinity;
+        if (elapsedMs >= ORGANIZER_ORDERS_VISIBILITY_COOLDOWN_MS) {
+          triggerBackgroundRefresh();
+        } else {
+          scheduleNextPoll(Math.max(100, ORGANIZER_ORDERS_POLL_INTERVAL_MS - elapsedMs));
+        }
+        return;
       }
-      startPolling();
+
+      if (!inFlightRef.current && !hasAuthErrorRef.current) {
+        scheduleNextPoll(ORGANIZER_ORDERS_POLL_INTERVAL_MS);
+      }
     };
 
-    if (isDocumentVisible()) {
-      startPolling();
+    if (
+      isDocumentVisible() &&
+      !inFlightRef.current &&
+      !hasAuthErrorRef.current &&
+      pollTimerRef.current === null
+    ) {
+      scheduleNextPoll(ORGANIZER_ORDERS_POLL_INTERVAL_MS);
     }
 
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -378,12 +464,13 @@ export const OrdersPage: React.FC = () => {
     }
 
     return () => {
-      stopPolling();
+      mountedRef.current = false;
+      clearScheduledPoll();
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, []);
+  }, [clearScheduledPoll, scheduleNextPoll, triggerBackgroundRefresh]);
 
   const { data: eventsData } = useQuery({
     queryKey: ['organizer-events-for-orders-filter'],
@@ -520,6 +607,8 @@ export const OrdersPage: React.FC = () => {
     setDetailOrderId(null);
     setActiveRefundOrderId(null);
     // Refresh in background so recent Door Scanner check-ins appear promptly
+    nextFetchIsBackgroundPollRef.current = false;
+    clearScheduledPoll();
     void refetch();
   };
 
@@ -613,11 +702,11 @@ export const OrdersPage: React.FC = () => {
           <div className="flex items-center gap-2.5 self-start sm:self-auto">
             <button
               type="button"
-              onClick={() => refetch()}
-              disabled={isFetching}
+              onClick={() => void handleManualRefresh()}
+              disabled={isManualRefreshing}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-stone-100 dark:bg-[#15171E] dark:hover:bg-[#242834] text-stone-700 hover:text-stone-900 dark:text-[#CBC6BC] dark:hover:text-[#F3F1EC] border border-stone-200/90 dark:border-[#2A2F3D] dark:hover:border-[#3A4154] text-xs font-semibold shadow-2xs transition-colors disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${isManualRefreshing ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
             </button>
           </div>
@@ -1031,10 +1120,12 @@ export const OrdersPage: React.FC = () => {
       {activeCheckInOrder && (
         <OrganizerOrderCheckInDialog
           order={activeCheckInOrder}
-          isRefreshingOrder={isFetching}
+          isRefreshingOrder={isManualRefreshing}
           onClose={() => setCheckInDialogOrder(null)}
-          onRefreshOrder={() => void refetch()}
+          onRefreshOrder={() => void handleManualRefresh()}
           onTicketCheckedIn={() => {
+            nextFetchIsBackgroundPollRef.current = false;
+            clearScheduledPoll();
             void queryClient.invalidateQueries({ queryKey: ['organizer-orders'] });
             void queryClient.invalidateQueries({
               queryKey: ['order-recovery-tickets', activeCheckInOrder.id],

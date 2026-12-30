@@ -251,11 +251,15 @@ export async function createSession(params: {
 
 /**
  * Validates `<sessionId>.<sessionSecret>` against Redis on every authenticated request.
- * Enforces the 30-minute idle timeout and 7-day absolute lifetime, and refreshes lastActiveAt.
+ * Enforces the 30-minute idle timeout and 7-day absolute lifetime.
+ * When `options.touch !== false` (default), refreshes `lastActiveAt` and extends sliding Redis TTL.
+ * When `options.touch === false` (strictly for passive read-only background polling), validates all
+ * expiry and cryptographic checks without extending the idle timeout or writing to Redis.
  * Fails closed (throws 503 ServiceUnavailableError) if Redis is unreachable.
  */
 export async function validateAndTouchSession(
-  rawCookieValue: string
+  rawCookieValue: string,
+  options?: { touch?: boolean }
 ): Promise<StoredSessionRecord | null> {
   if (!rawCookieValue || typeof rawCookieValue !== 'string') {
     return null;
@@ -306,11 +310,13 @@ export async function validateAndTouchSession(
       return null;
     }
 
-    // Sliding idle timeout renewal capped by absoluteExpiresAt
-    record.lastActiveAt = now;
-    const remainingAbsoluteMs = record.absoluteExpiresAt - now;
-    const nextTtlMs = Math.max(1, Math.min(idleTimeoutMs, remainingAbsoluteMs));
-    await redis.setPx(sessionKey, JSON.stringify(record), nextTtlMs);
+    if (options?.touch !== false) {
+      // Sliding idle timeout renewal capped by absoluteExpiresAt
+      record.lastActiveAt = now;
+      const remainingAbsoluteMs = record.absoluteExpiresAt - now;
+      const nextTtlMs = Math.max(1, Math.min(idleTimeoutMs, remainingAbsoluteMs));
+      await redis.setPx(sessionKey, JSON.stringify(record), nextTtlMs);
+    }
 
     return record;
   } catch (err) {
