@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { DEFAULT_DOCUMENT_TITLE, isRouteWithSelfManagedTitle } from './lib/documentTitle';
 import { Navbar } from './components/layout/Navbar';
 import { Footer } from './components/layout/Footer';
 import { DiscoverPage } from './pages/DiscoverPage';
@@ -36,6 +37,14 @@ import { AdminActivityPage } from './pages/admin/AdminActivityPage';
 
 export const App: React.FC = () => {
   const location = useLocation();
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (!isRouteWithSelfManagedTitle(location.pathname)) {
+      document.title = DEFAULT_DOCUMENT_TITLE;
+    }
+  }, [location.pathname]);
+
   const isHome = location.pathname === '/';
   const isEditorial =
     isHome ||

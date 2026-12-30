@@ -11,6 +11,11 @@ import { calculateCheckoutFeeBreakdown, calculateDisplayPriceFromGross, formatPr
 import { getYouTubeEmbedUrl } from '../lib/youtube';
 import { validateAndNormalizePhone } from '../lib/phone';
 import { copyPublicEventUrl } from '../lib/socialSharing';
+import {
+  DEFAULT_DOCUMENT_TITLE,
+  DocumentMetaTagEntry,
+  applyDocumentTitleAndMeta,
+} from '../lib/documentTitle';
 import { sanitizeExternalHttpUrl } from '../lib/utils';
 import { 
   Calendar, 
@@ -155,42 +160,44 @@ export const EventDetailPage: React.FC = () => {
     }
   }, [event?.isPasswordProtected, event?.hasAccess, eventAccessToken, slug]);
 
-  // Synchronize document title and Open Graph / Twitter meta tags
+  // Synchronize document title and Open Graph / Twitter meta tags, and restore defaults on exit
   useEffect(() => {
-    if (!event) return;
-    const title = `${event.title} | Outside.vip`;
-    document.title = title;
-
     if (typeof document === 'undefined') return;
+    if (!event) {
+      document.title = DEFAULT_DOCUMENT_TITLE;
+      return;
+    }
 
-    const setMetaTag = (propertyOrName: string, content: string, isProperty = false) => {
-      const attr = isProperty ? 'property' : 'name';
-      let meta = document.querySelector(`meta[${attr}="${propertyOrName}"]`);
-      if (!meta) {
-        meta = document.createElement('meta');
-        meta.setAttribute(attr, propertyOrName);
-        document.head.appendChild(meta);
-      }
-      meta.setAttribute('content', content);
-    };
-
+    const title = `${event.title} | Outside.vip`;
     const cleanDescription = (event.tagline || event.description || '')
       .replace(/<[^>]*>/g, '')
       .replace(/\s+/g, ' ')
       .trim();
+    const effectiveDescription =
+      cleanDescription || `Get tickets for ${event.title} on Outside.vip`;
 
-    setMetaTag('og:title', title, true);
-    setMetaTag('og:description', cleanDescription || `Get tickets for ${event.title} on Outside.vip`, true);
-    setMetaTag('og:url', typeof window !== 'undefined' ? window.location.href : '', true);
-    setMetaTag('og:type', 'website', true);
-    if (event.coverImageUrl) {
-      setMetaTag('og:image', event.coverImageUrl, true);
-      setMetaTag('twitter:image', event.coverImageUrl, false);
-    }
-    setMetaTag('twitter:card', 'summary_large_image', false);
-    setMetaTag('twitter:title', title, false);
-    setMetaTag('twitter:description', cleanDescription || `Get tickets for ${event.title} on Outside.vip`, false);
-  }, [event]);
+    const metaTags: DocumentMetaTagEntry[] = [
+      { attr: 'property', key: 'og:title', content: title },
+      { attr: 'property', key: 'og:description', content: effectiveDescription },
+      {
+        attr: 'property',
+        key: 'og:url',
+        content: typeof window !== 'undefined' ? window.location.href : '',
+      },
+      { attr: 'property', key: 'og:type', content: 'website' },
+      ...(event.coverImageUrl
+        ? [
+            { attr: 'property' as const, key: 'og:image', content: event.coverImageUrl },
+            { attr: 'name' as const, key: 'twitter:image', content: event.coverImageUrl },
+          ]
+        : []),
+      { attr: 'name', key: 'twitter:card', content: 'summary_large_image' },
+      { attr: 'name', key: 'twitter:title', content: title },
+      { attr: 'name', key: 'twitter:description', content: effectiveDescription },
+    ];
+
+    return applyDocumentTitleAndMeta(title, metaTags, DEFAULT_DOCUMENT_TITLE);
+  }, [event, slug]);
 
   useEffect(() => {
     if (!offerTokenParam) return;
