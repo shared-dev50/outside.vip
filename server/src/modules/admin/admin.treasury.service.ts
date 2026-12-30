@@ -9,17 +9,25 @@ import {
   redactSensitiveData,
 } from '../finance/stripeError.js';
 
-export const STRIPE_PLATFORM_BALANCE_CACHE_KEY = 'admin:finance:stripe-platform-balance:usd:v1';
+export const STRIPE_PLATFORM_BALANCE_CACHE_KEY = 'admin:finance:stripe-platform-balance:usd:v2';
 export const STRIPE_PLATFORM_BALANCE_CACHE_TTL_MS = 60_000;
 export const DEFAULT_MAX_PAYOUT_PAGES = 20;
 export const DEFAULT_PAYOUT_PAGE_LIMIT = 100;
 export const RECENT_PAYOUTS_LIMIT = 20;
+
+export type AdminStripePlatformPayoutCategory =
+  | 'external_withdrawal'
+  | 'internal_stripe_transfer'
+  | 'other';
 
 export interface AdminStripePlatformPayoutItem {
   id: string;
   amountInCents: number;
   currency: 'USD';
   status: string;
+  payoutType: string | null;
+  category: AdminStripePlatformPayoutCategory;
+  description: string | null;
   createdAt: string;
   arrivalDate: string | null;
   method: string | null;
@@ -36,6 +44,8 @@ export interface AdminStripePlatformStripeSnapshot {
   bankPayouts: {
     totalPaidOutInCents: number;
     paidOutCount: number;
+    internalTransfersInCents: number;
+    internalTransferCount: number;
     pendingInCents: number;
     pendingCount: number;
     failedInCents: number;
@@ -103,6 +113,81 @@ function isUsdCurrency(currency: string | null | undefined): boolean {
   return String(currency || '').trim().toLowerCase() === 'usd';
 }
 
+function extractStripeObjectId(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (value && typeof value === 'object' && 'id' in value && typeof (value as { id?: unknown }).id === 'string') {
+    const trimmed = ((value as { id: string }).id || '').trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
+function isFinancialAccountId(id: string | null): boolean {
+  return Boolean(id && id.startsWith('fa_'));
+}
+
+/**
+ * Classifies a platform Stripe Payout object without assuming every `status === 'paid'`
+ * payout is an external bank withdrawal:
+ * - Internal Stripe Financial Account transfers (`type === 'payout_method'` with an `fa_...`
+ *   payout_method or destination, or any `fa_...` destination) keep funds inside Stripe.
+ * - Genuine external withdrawals target an external `bank_account` or `card`.
+ * - Any other/unrecognized payout destination is kept out of external bank withdrawal totals.
+ */
+function classifyPlatformPayout(payout: {
+  type?: string | null;
+  destination?: unknown;
+  payout_method?: unknown;
+}): {
+  payoutType: string | null;
+  category: AdminStripePlatformPayoutCategory;
+} {
+  const payoutType =
+    typeof payout.type === 'string' && payout.type.trim().length > 0
+      ? payout.type.trim().toLowerCase()
+      : null;
+  const destinationId = extractStripeObjectId(payout.destination);
+  const payoutMethodId = extractStripeObjectId(payout.payout_method);
+
+  if (
+    (payoutType === 'payout_method' &&
+      (isFinancialAccountId(payoutMethodId) || isFinancialAccountId(destinationId))) ||
+    isFinancialAccountId(payoutMethodId) ||
+    isFinancialAccountId(destinationId)
+  ) {
+    return {
+      payoutType,
+      category: 'internal_stripe_transfer',
+    };
+  }
+
+  if (payoutType === 'bank_account' || payoutType === 'card') {
+    return {
+      payoutType,
+      category: 'external_withdrawal',
+    };
+  }
+
+  if (
+    payoutType === null &&
+    destinationId !== null &&
+    (destinationId.startsWith('ba_') || destinationId.startsWith('card_'))
+  ) {
+    return {
+      payoutType: destinationId.startsWith('card_') ? 'card' : 'bank_account',
+      category: 'external_withdrawal',
+    };
+  }
+
+  return {
+    payoutType,
+    category: 'other',
+  };
+}
+
 function sanitizePlatformStripeError(error: unknown): { code: string; message: string } {
   const classified = classifyStripeError(error);
   if (classified.category === 'configuration_unavailable') {
@@ -143,6 +228,8 @@ function parseCachedStripeSnapshot(raw: string | null): AdminStripePlatformStrip
       typeof parsed.stripeBalance.pendingInCents !== 'number' ||
       !parsed.bankPayouts ||
       typeof parsed.bankPayouts.totalPaidOutInCents !== 'number' ||
+      typeof parsed.bankPayouts.internalTransfersInCents !== 'number' ||
+      typeof parsed.bankPayouts.internalTransferCount !== 'number' ||
       !Array.isArray(parsed.bankPayouts.recentPayouts)
     ) {
       return null;
@@ -169,6 +256,8 @@ async function fetchLiveStripePlatformSnapshot(options: {
 
   let totalPaidOutInCents = 0;
   let paidOutCount = 0;
+  let internalTransfersInCents = 0;
+  let internalTransferCount = 0;
   let payoutPendingInCents = 0;
   let payoutPendingCount = 0;
   let failedInCents = 0;
@@ -204,7 +293,7 @@ async function fetchLiveStripePlatformSnapshot(options: {
       seenPayoutIds.add(payout.id);
       advanced = true;
 
-      // Defensive USD filter even though currency: 'usd' is requested
+      // Stripe GET /v1/payouts does not accept a currency filter parameter; filter strictly to USD here
       if (!isUsdCurrency(payout.currency)) {
         continue;
       }
@@ -212,9 +301,18 @@ async function fetchLiveStripePlatformSnapshot(options: {
       const amount = Number.isFinite(payout.amount) ? payout.amount : 0;
       scannedPayoutCount += 1;
 
+      const { payoutType, category } = classifyPlatformPayout(
+        payout as typeof payout & { payout_method?: unknown }
+      );
+
       if (payout.status === 'paid') {
-        totalPaidOutInCents += amount;
-        paidOutCount += 1;
+        if (category === 'external_withdrawal') {
+          totalPaidOutInCents += amount;
+          paidOutCount += 1;
+        } else if (category === 'internal_stripe_transfer') {
+          internalTransfersInCents += amount;
+          internalTransferCount += 1;
+        }
       } else if (payout.status === 'pending' || payout.status === 'in_transit') {
         payoutPendingInCents += amount;
         payoutPendingCount += 1;
@@ -227,12 +325,18 @@ async function fetchLiveStripePlatformSnapshot(options: {
       }
 
       if (recentPayouts.length < RECENT_PAYOUTS_LIMIT) {
-        // Strictly omit destination, bank account, card, and routing fields
+        // Strictly omit destination, payout_method, bank account, card, and routing fields
         recentPayouts.push({
           id: payout.id,
           amountInCents: amount,
           currency: 'USD',
           status: payout.status,
+          payoutType,
+          category,
+          description:
+            typeof payout.description === 'string' && payout.description.trim().length > 0
+              ? redactSensitiveData(payout.description.trim())
+              : null,
           createdAt: new Date(payout.created * 1000).toISOString(),
           arrivalDate: payout.arrival_date
             ? new Date(payout.arrival_date * 1000).toISOString()
@@ -275,6 +379,8 @@ async function fetchLiveStripePlatformSnapshot(options: {
     bankPayouts: {
       totalPaidOutInCents,
       paidOutCount,
+      internalTransfersInCents,
+      internalTransferCount,
       pendingInCents: payoutPendingInCents,
       pendingCount: payoutPendingCount,
       failedInCents,

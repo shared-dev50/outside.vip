@@ -36,13 +36,15 @@ const sampleTreasuryData: AdminStripePlatformBalanceData = {
   bankPayouts: {
     totalPaidOutInCents: 120000, // $1,200.00
     paidOutCount: 3,
+    internalTransfersInCents: 8607, // $86.07
+    internalTransferCount: 1,
     pendingInCents: 60000, // $600.00
     pendingCount: 2,
     failedInCents: 30000, // $300.00
     failedCount: 1,
     canceledInCents: 0,
     canceledCount: 0,
-    scannedPayoutCount: 6,
+    scannedPayoutCount: 7,
     isPartialHistory: false,
     recentPayouts: [
       {
@@ -50,8 +52,25 @@ const sampleTreasuryData: AdminStripePlatformBalanceData = {
         amountInCents: 120000,
         currency: 'USD',
         status: 'paid',
+        payoutType: 'bank_account',
+        category: 'external_withdrawal',
+        description: 'STRIPE PAYOUT',
         createdAt: '2026-06-10T10:00:00.000Z',
         arrivalDate: '2026-06-12T10:00:00.000Z',
+        method: 'standard',
+        failureCode: null,
+        failureMessage: null,
+      },
+      {
+        id: 'po_live_internal_1',
+        amountInCents: 8607,
+        currency: 'USD',
+        status: 'paid',
+        payoutType: 'payout_method',
+        category: 'internal_stripe_transfer',
+        description: 'Automatic balance transfer',
+        createdAt: '2026-06-08T00:06:05.000Z',
+        arrivalDate: '2026-06-08T00:00:00.000Z',
         method: 'standard',
         failureCode: null,
         failureMessage: null,
@@ -61,6 +80,9 @@ const sampleTreasuryData: AdminStripePlatformBalanceData = {
         amountInCents: 60000,
         currency: 'USD',
         status: 'in_transit',
+        payoutType: 'bank_account',
+        category: 'external_withdrawal',
+        description: null,
         createdAt: '2026-06-14T10:00:00.000Z',
         arrivalDate: '2026-06-16T10:00:00.000Z',
         method: 'standard',
@@ -72,6 +94,9 @@ const sampleTreasuryData: AdminStripePlatformBalanceData = {
         amountInCents: 30000,
         currency: 'USD',
         status: 'failed',
+        payoutType: 'bank_account',
+        category: 'external_withdrawal',
+        description: null,
         createdAt: '2026-06-05T10:00:00.000Z',
         arrivalDate: '2026-06-07T10:00:00.000Z',
         method: 'standard',
@@ -222,6 +247,7 @@ describe('AdminStripePlatformTreasuryCard & AdminFinancePage Integration', () =>
     expect(html).toContain('Stripe Pending Balance');
     expect(html).toContain('$685.00');
     expect(html).toContain('potentially including organizer money');
+    expect(html).toContain('does not include any separate Stripe Business Account balance');
 
     // Section B: Organizer Funds
     expect(html).toContain('Organizer Funds');
@@ -243,14 +269,20 @@ describe('AdminStripePlatformTreasuryCard & AdminFinancePage Integration', () =>
     expect(html).toContain('$725.65');
     expect(html).toContain('Accounting fee revenue is distinct from cash held in Stripe');
 
-    // Section D: Bank Payouts
+    // Section D: Bank Payouts & Internal Stripe Transfers
     expect(html).toContain('Bank Payouts');
     expect(html).toContain('Withdrawn to Bank (3)');
     expect(html).toContain('$1,200.00');
+    expect(html).toContain('Internal Stripe Transfers (1)');
+    expect(html).toContain('$86.07');
     expect(html).toContain('Pending / In-Transit (2)');
     expect(html).toContain('$600.00');
     expect(html).toContain('Failed Payouts (1)');
     expect(html).toContain('po_live_paid_1');
+    expect(html).toContain('External Bank Withdrawal');
+    expect(html).toContain('po_live_internal_1');
+    expect(html).toContain('Internal Stripe Transfer');
+    expect(html).toContain('Automatic balance transfer');
     expect(html).toContain('po_live_transit_1');
     expect(html).toContain('po_live_failed_1');
     expect(html).toContain('In Transit');
@@ -505,6 +537,45 @@ describe('AdminStripePlatformTreasuryCard & AdminFinancePage Integration', () =>
 
     // Unwithdrawn Fee Revenue must appear only once (for USD, not for KES)
     expect(html.split('Unwithdrawn Fee Revenue').length - 1).toBe(1);
+  });
+
+  it('does not reduce Unwithdrawn Fee Revenue for internal Stripe Business Account transfers', () => {
+    const treasuryWithInternalOnly: AdminStripePlatformBalanceData = {
+      ...sampleTreasuryData,
+      bankPayouts: {
+        ...sampleTreasuryData.bankPayouts!,
+        totalPaidOutInCents: 0, // $0.00 genuine external bank withdrawals
+        paidOutCount: 0,
+        internalTransfersInCents: 8607, // $86.07 internal Stripe transfer
+        internalTransferCount: 1,
+        pendingInCents: 0,
+        pendingCount: 0,
+        failedInCents: 0,
+        failedCount: 0,
+        isPartialHistory: false,
+      },
+      outsideVip: {
+        ...sampleTreasuryData.outsideVip,
+        outsideVipNetFeeRevenueInCents: 72565, // $725.65
+      },
+    };
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(['admin', 'overview'], sampleOverviewData);
+    queryClient.setQueryData(TREASURY_QUERY_KEY, treasuryWithInternalOnly);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/admin']}>
+          <AdminOverviewPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // $725.65 net fee revenue - $0.00 external bank withdrawals = $725.65 (not reduced by $86.07 internal transfer)
+    expect(html).toContain('$725.65 net fee revenue − $0.00 paid to bank');
+    expect(html).toContain('excludes internal Stripe transfers');
+    expect(html).not.toContain('$639.58');
   });
 
   it('shows Incomplete warning when Stripe payout history is partial and Unavailable when Stripe data is unavailable on AdminOverviewPage', () => {
