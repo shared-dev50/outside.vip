@@ -1413,3 +1413,46 @@ model OrderRefundTicket {
   @@index([orderId])
   @@index([ticketId, lockState])
 }
+
+enum OperatingExpenseCategory {
+  HOSTING
+  EMAIL
+  DOMAIN
+  SOFTWARE
+  MARKETING
+  PROFESSIONAL_SERVICES
+  OTHER
+}
+
+enum OperatingExpenseFrequency {
+  ONE_TIME
+  MONTHLY
+  QUARTERLY
+  ANNUALLY
+}
+
+enum OperatingExpenseStatus {
+  ACTIVE
+  CANCELLED
+}
+
+model OperatingExpense {
+  id              String                    @id @default(uuid())
+  name            String
+  category        OperatingExpenseCategory
+  amountInCents   Int
+  currency        String                    @default("USD")
+  frequency       OperatingExpenseFrequency
+  paymentDate     DateTime
+  status          OperatingExpenseStatus    @default(ACTIVE)
+  description     String?                   @db.Text
+  createdByUserId String?
+  updatedByUserId String?
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+
+  @@index([paymentDate])
+  @@index([category])
+  @@index([status])
+  @@index([frequency, status])
+}

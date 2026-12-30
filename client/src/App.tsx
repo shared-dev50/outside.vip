@@ -28,6 +28,7 @@ import { ScannerGuard } from './components/auth/ScannerGuard';
 import { AdminLayout } from './components/admin/AdminLayout';
 import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
 import { AdminFinancePage } from './pages/admin/AdminFinancePage';
+import { AdminOperatingExpensesPage } from './pages/admin/AdminOperatingExpensesPage';
 import { AdminOrganizersPage } from './pages/admin/AdminOrganizersPage';
 import { AdminOrganizerDetailPage } from './pages/admin/AdminOrganizerDetailPage';
 import { AdminUsersPage } from './pages/admin/AdminUsersPage';
@@ -183,6 +184,7 @@ export const App: React.FC = () => {
           >
             <Route index element={<AdminOverviewPage />} />
             <Route path="finance" element={<AdminFinancePage />} />
+            <Route path="operating-expenses" element={<AdminOperatingExpensesPage />} />
             <Route path="organizers" element={<AdminOrganizersPage />} />
             <Route path="organizers/:organizerId" element={<AdminOrganizerDetailPage />} />
             <Route path="users" element={<AdminUsersPage />} />

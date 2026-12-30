@@ -8,11 +8,14 @@ import {
   AdminStripePlatformTreasuryCard,
   AdminStripePlatformTreasuryView,
   TREASURY_AUTO_REFRESH_INTERVAL_MS,
+  TREASURY_QUERY_KEY,
 } from '../src/components/admin/AdminStripePlatformTreasuryCard';
 import { AdminFinancePage } from '../src/pages/admin/AdminFinancePage';
+import { AdminOverviewPage } from '../src/pages/admin/AdminOverviewPage';
 import { api } from '../src/lib/api';
 import type {
   AdminFinanceReportData,
+  AdminOverviewData,
   AdminStripePlatformBalanceData,
 } from '../src/types/admin';
 
@@ -376,6 +379,211 @@ describe('AdminStripePlatformTreasuryCard & AdminFinancePage Integration', () =>
     );
     expect(html).toContain('$2,500.00');
     expect(html).toContain('$725.65');
+  });
+
+  const sampleOverviewData: AdminOverviewData = {
+    generatedAt: '2026-06-15T14:30:00.000Z',
+    users: {
+      total: 120,
+      organizers: 10,
+      organizerProfiles: 8,
+      active: 118,
+      suspended: 1,
+      disabled: 1,
+      verified: 110,
+      byRole: { attendee: 109, organizer: 10, admin: 1 },
+    },
+    events: {
+      total: 25,
+      byStatus: { draft: 3, published: 20, archived: 1, cancelled: 1 },
+      upcomingPublished: 12,
+      pastPublished: 8,
+    },
+    orders: {
+      paidCompleted: 49,
+      paidRefunded: 1,
+      freeCompleted: 2,
+      byStatus: { pending: 0, completed: 51, cancelled: 0, expired: 0, refunded: 1 },
+    },
+    tickets: {
+      issued: 100,
+      checkedIn: 40,
+      byStatus: { issued: 58, checkedIn: 40, cancelled: 0, refundPending: 0, refunded: 2 },
+    },
+    financialsByCurrency: [
+      {
+        currency: 'USD',
+        grossBuyerVolumeInCents: 757859, // $7,578.59
+        outsideVipGrossFeeRevenueInCents: 73015,
+        refundFeeReversalsInCents: 450, // -$4.50
+        outsideVipNetFeeRevenueInCents: 72565, // $725.65
+        refundTotalsInCents: 4614, // $46.14
+        confirmedRefundCount: 1,
+        pendingRefundTotalsInCents: 0,
+        latePaymentRefundTotalsInCents: 0,
+      },
+      {
+        currency: 'KES',
+        grossBuyerVolumeInCents: 112000,
+        outsideVipGrossFeeRevenueInCents: 10190,
+        refundFeeReversalsInCents: 0,
+        outsideVipNetFeeRevenueInCents: 10190,
+        refundTotalsInCents: 0,
+        confirmedRefundCount: 0,
+        pendingRefundTotalsInCents: 0,
+        latePaymentRefundTotalsInCents: 0,
+      },
+    ],
+    alerts: {
+      failedEmails: 0,
+      stuckSettlements: 0,
+      stuckSettlementsBreakdown: { failedPermanent: 0, overduePending: 0 },
+      manualReviewRefunds: 0,
+      reconciliationRequiredTransfers: 0,
+      failedTransfers: 0,
+      failedPayouts: 0,
+    },
+  };
+
+  it('renders Unwithdrawn Fee Revenue inside Volume & Outside.vip Fee Revenue by Currency directly beneath Outside.vip Net Fee Revenue', () => {
+    const treasuryWithPaid225: AdminStripePlatformBalanceData = {
+      ...sampleTreasuryData,
+      bankPayouts: {
+        ...sampleTreasuryData.bankPayouts!,
+        totalPaidOutInCents: 22500, // $225.00 paid
+        paidOutCount: 1,
+        pendingInCents: 60000, // excluded
+        pendingCount: 2,
+        failedInCents: 30000, // excluded
+        failedCount: 1,
+        isPartialHistory: false,
+      },
+      outsideVip: {
+        ...sampleTreasuryData.outsideVip,
+        outsideVipNetFeeRevenueInCents: 72565, // $725.65
+      },
+    };
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(['admin', 'overview'], sampleOverviewData);
+    queryClient.setQueryData(TREASURY_QUERY_KEY, treasuryWithPaid225);
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/admin']}>
+          <AdminOverviewPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // Existing overview figures unchanged
+    expect(html).toContain('Volume &amp; Outside.vip Fee Revenue by Currency');
+    expect(html).toContain('$7,578.59');
+    expect(html).toContain('$725.65');
+    expect(html).toContain('$46.14');
+    expect(html).toContain('-$4.50');
+
+    // Unwithdrawn Fee Revenue = $725.65 - $225.00 = $500.65 (pending/in-transit/failed excluded)
+    expect(html).toContain('Unwithdrawn Fee Revenue');
+    expect(html).not.toContain('Fee Revenue Less Bank Payouts');
+    expect(html).toContain('$500.65');
+    expect(html).toContain('$725.65 net fee revenue − $225.00 paid to bank');
+
+    // Verify exact layout order inside the USD card:
+    // Gross Buyer Volume -> Outside.vip Net Fee Revenue -> Unwithdrawn Fee Revenue -> Confirmed Refunds -> Refund Fee Reversals
+    const idxGmv = html.indexOf('Gross Buyer Volume');
+    const idxNetRev = html.indexOf('Outside.vip Net Fee Revenue');
+    const idxUnwithdrawn = html.indexOf('Unwithdrawn Fee Revenue');
+    const idxRefunds = html.indexOf('Confirmed Refunds');
+    const idxReversals = html.indexOf('Refund Fee Reversals');
+
+    expect(idxGmv).toBeGreaterThan(-1);
+    expect(idxNetRev).toBeGreaterThan(idxGmv);
+    expect(idxUnwithdrawn).toBeGreaterThan(idxNetRev);
+    expect(idxRefunds).toBeGreaterThan(idxUnwithdrawn);
+    expect(idxReversals).toBeGreaterThan(idxRefunds);
+
+    // Unwithdrawn Fee Revenue must appear only once (for USD, not for KES)
+    expect(html.split('Unwithdrawn Fee Revenue').length - 1).toBe(1);
+  });
+
+  it('shows Incomplete warning when Stripe payout history is partial and Unavailable when Stripe data is unavailable on AdminOverviewPage', () => {
+    const qcPartial = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qcPartial.setQueryData(['admin', 'overview'], sampleOverviewData);
+    qcPartial.setQueryData(TREASURY_QUERY_KEY, {
+      ...sampleTreasuryData,
+      bankPayouts: {
+        ...sampleTreasuryData.bankPayouts!,
+        totalPaidOutInCents: 22500,
+        scannedPayoutCount: 2000,
+        isPartialHistory: true,
+      },
+    });
+
+    const htmlPartial = renderToStaticMarkup(
+      <QueryClientProvider client={qcPartial}>
+        <MemoryRouter initialEntries={['/admin']}>
+          <AdminOverviewPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(htmlPartial).toContain('$500.65');
+    expect(htmlPartial).toContain('Incomplete: Stripe payout history capped at 2,000 payouts');
+
+    const qcUnavailable = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qcUnavailable.setQueryData(['admin', 'overview'], sampleOverviewData);
+    qcUnavailable.setQueryData(TREASURY_QUERY_KEY, {
+      ...sampleTreasuryData,
+      stripeStatus: {
+        available: false,
+        errorCode: 'STRIPE_SERVICE_UNAVAILABLE',
+        errorMessage: 'Stripe unavailable',
+      },
+      stripeBalance: null,
+      bankPayouts: null,
+    });
+
+    const htmlUnavailable = renderToStaticMarkup(
+      <QueryClientProvider client={qcUnavailable}>
+        <MemoryRouter initialEntries={['/admin']}>
+          <AdminOverviewPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(htmlUnavailable).toContain('Unwithdrawn Fee Revenue');
+    expect(htmlUnavailable).not.toContain('Fee Revenue Less Bank Payouts');
+    expect(htmlUnavailable).toContain('Unavailable');
+    expect(htmlUnavailable).toContain(
+      'Stripe paid payout data is unavailable (not treated as $0.00).'
+    );
+    // Must not compute $725.65 as if payouts were $0
+    expect(htmlUnavailable).not.toContain('$725.65 net fee revenue − $0.00');
+  });
+
+  it('reuses existing React Query Stripe treasury cache on AdminOverviewPage without creating a duplicate API request', () => {
+    const getOverviewSpy = vi.spyOn(api.admin, 'getOverview').mockResolvedValue(sampleOverviewData);
+    const getTreasurySpy = vi
+      .spyOn(api.admin, 'getStripePlatformBalance')
+      .mockResolvedValue(sampleTreasuryData);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(['admin', 'overview'], sampleOverviewData);
+    qc.setQueryData(TREASURY_QUERY_KEY, {
+      ...sampleTreasuryData,
+      bankPayouts: { ...sampleTreasuryData.bankPayouts!, totalPaidOutInCents: 22500 },
+    });
+
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/admin']}>
+          <AdminOverviewPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(html).toContain('$500.65');
+    expect(getOverviewSpy).not.toHaveBeenCalled();
+    expect(getTreasurySpy).not.toHaveBeenCalled();
   });
 });
 

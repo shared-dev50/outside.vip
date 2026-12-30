@@ -91,6 +91,10 @@ describe('Admin Dashboard Phase 2C — Route Protection, Navigation, API Client 
                   }
                 >
                   <Route path="finance" element={<div>Admin Finance Body</div>} />
+                  <Route
+                    path="operating-expenses"
+                    element={<div>Admin Operating Expenses Body</div>}
+                  />
                   <Route index element={<div>Admin Overview Body</div>} />
                 </Route>
               </Routes>
@@ -123,17 +127,69 @@ describe('Admin Dashboard Phase 2C — Route Protection, Navigation, API Client 
       expect(html).not.toContain('Admin Overview Body');
     });
 
-    it('renders AdminLayout navigation and child outlet for verified platform ADMIN', () => {
-      const html = renderProtectedAdminRoute(verifiedAdminUser, '/admin/finance');
-      expect(html).toContain('Admin Console');
-      expect(html).toContain('Overview');
-      expect(html).toContain('Financial Reports');
-      expect(html).toContain('Organizers');
-      expect(html).toContain('Users');
-      expect(html).toContain('Events');
-      expect(html).toContain('Orders &amp; Tickets');
-      expect(html).toContain('System Activity');
-      expect(html).toContain('Admin Finance Body');
+    it('renders AdminLayout navigation in exact order with active states and blocks non-admins from /admin/operating-expenses', () => {
+      const htmlFinance = renderProtectedAdminRoute(verifiedAdminUser, '/admin/finance');
+      expect(htmlFinance).toContain('Admin Console');
+      expect(htmlFinance).toContain('Admin Finance Body');
+
+      // Exact sidebar order:
+      // 1. Overview -> 2. Financial Reports -> 3. Operating Expenses -> 4. Organizers -> 5. Users -> 6. Events -> 7. Orders & Tickets -> 8. System Activity
+      const navLabels = [
+        'Overview',
+        'Financial Reports',
+        'Operating Expenses',
+        'Organizers',
+        'Users',
+        'Events',
+        'Orders &amp; Tickets',
+        'System Activity',
+      ];
+      let prevIdx = -1;
+      for (const label of navLabels) {
+        const idx = htmlFinance.indexOf(label);
+        expect(idx).toBeGreaterThan(prevIdx);
+        prevIdx = idx;
+      }
+
+      // Direct navigation to /admin/operating-expenses requires verified ADMIN and sets active sidebar link
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const htmlExpenses = renderToString(
+        <QueryClientProvider client={queryClient}>
+          <AuthContext.Provider value={createMockAuth(verifiedAdminUser)}>
+            <MemoryRouter initialEntries={['/admin/operating-expenses']}>
+              <Routes>
+                <Route
+                  path="/admin"
+                  element={
+                    <RequireRole allowedRoles={['ADMIN']} redirectTo="/" requireVerified={true}>
+                      <AdminLayout />
+                    </RequireRole>
+                  }
+                >
+                  <Route path="finance" element={<div>Admin Finance Body</div>} />
+                  <Route
+                    path="operating-expenses"
+                    element={<div>Admin Operating Expenses Body</div>}
+                  />
+                </Route>
+              </Routes>
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </QueryClientProvider>
+      );
+      expect(htmlExpenses).toContain('Admin Operating Expenses Body');
+      expect(htmlExpenses).toMatch(
+        /aria-current="page"[^>]*href="\/admin\/operating-expenses"/
+      );
+      expect(htmlExpenses).not.toMatch(/aria-current="page"[^>]*href="\/admin\/finance"/);
+
+      // Non-admins / unauthenticated visitors cannot access /admin/operating-expenses
+      expect(renderProtectedAdminRoute(null, '/admin/operating-expenses')).toContain(
+        'data-to="/login?redirect=%2Fadmin%2Foperating-expenses"'
+      );
+      expect(renderProtectedAdminRoute(organizerUser, '/admin/operating-expenses')).toContain(
+        'data-to="/"'
+      );
     });
   });
 

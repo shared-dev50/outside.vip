@@ -24,6 +24,8 @@ import {
   formatAdminDate,
   formatAdminMoney,
 } from '../../components/admin/AdminUi';
+import { TREASURY_QUERY_KEY } from '../../components/admin/AdminStripePlatformTreasuryCard';
+import type { AdminStripePlatformBalanceData } from '../../types/admin';
 
 export const AdminOverviewPage: React.FC = () => {
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
@@ -31,6 +33,27 @@ export const AdminOverviewPage: React.FC = () => {
     queryFn: () => api.admin.getOverview(),
     staleTime: 30_000,
   });
+
+  const hasUsdOverview = Boolean(
+    data?.financialsByCurrency.some((row) => row.currency.toUpperCase() === 'USD')
+  );
+
+  const { data: treasuryData, fetchStatus: treasuryFetchStatus } =
+    useQuery<AdminStripePlatformBalanceData>({
+      queryKey: TREASURY_QUERY_KEY,
+      queryFn: () => api.admin.getStripePlatformBalance(),
+      staleTime: 60_000,
+      refetchOnWindowFocus: false,
+      retry: false,
+      enabled: hasUsdOverview,
+    });
+
+  const isTreasuryLoading = !treasuryData && treasuryFetchStatus === 'fetching';
+  const hasPaidPayoutData = Boolean(
+    treasuryData &&
+      treasuryData.stripeStatus.available &&
+      treasuryData.bankPayouts !== null
+  );
 
   if (isLoading) {
     return (
@@ -260,55 +283,132 @@ export const AdminOverviewPage: React.FC = () => {
           />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {data.financialsByCurrency.map((row) => (
-              <div
-                key={row.currency}
-                className="rounded-xl border border-stone-200 dark:border-[#2A2F3D] bg-white dark:bg-[#15171E] p-5 space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-stone-900 text-white dark:bg-[#F3F1EC] dark:text-[#121318] text-xs font-mono font-bold">
-                    {row.currency}
-                  </span>
-                  <span className="text-xs text-stone-500 dark:text-[#958F86]">
-                    {row.confirmedRefundCount.toLocaleString()} confirmed refund(s)
-                  </span>
+            {data.financialsByCurrency.map((row) => {
+              const isUsd = row.currency.toUpperCase() === 'USD';
+              const allTimeUsdNetFeeRevenueInCents =
+                treasuryData?.outsideVip.outsideVipNetFeeRevenueInCents ??
+                row.outsideVipNetFeeRevenueInCents;
+              const paidBankPayoutsInCents = hasPaidPayoutData
+                ? treasuryData!.bankPayouts!.totalPaidOutInCents
+                : null;
+              const feeRevenueLessBankPayoutsInCents =
+                isUsd && hasPaidPayoutData && paidBankPayoutsInCents !== null
+                  ? allTimeUsdNetFeeRevenueInCents - paidBankPayoutsInCents
+                  : null;
+              const isPayoutHistoryPartial = Boolean(
+                hasPaidPayoutData && treasuryData?.bankPayouts?.isPartialHistory
+              );
+
+              return (
+                <div
+                  key={row.currency}
+                  className="rounded-xl border border-stone-200 dark:border-[#2A2F3D] bg-white dark:bg-[#15171E] p-5 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-stone-900 text-white dark:bg-[#F3F1EC] dark:text-[#121318] text-xs font-mono font-bold">
+                      {row.currency}
+                    </span>
+                    <span className="text-xs text-stone-500 dark:text-[#958F86]">
+                      {row.confirmedRefundCount.toLocaleString()} confirmed refund(s)
+                    </span>
+                  </div>
+                  <dl className="grid grid-cols-2 gap-3 text-sm">
+                    <div>
+                      <dt className="text-xs text-stone-500 dark:text-[#958F86]">
+                        Gross Buyer Volume
+                      </dt>
+                      <dd className="text-lg font-bold text-stone-900 dark:text-[#F3F1EC]">
+                        {formatAdminMoney(row.grossBuyerVolumeInCents, row.currency)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-stone-500 dark:text-[#958F86]">
+                        Outside.vip Net Fee Revenue
+                      </dt>
+                      <dd className="text-lg font-bold text-emerald-700 dark:text-emerald-300">
+                        {formatAdminMoney(row.outsideVipNetFeeRevenueInCents, row.currency)}
+                      </dd>
+                    </div>
+
+                    {isUsd && (
+                      <div
+                        data-testid="overview-unwithdrawn-fee-revenue"
+                        className="col-span-2 rounded-lg border border-stone-200 dark:border-[#2A2F3D] bg-[#FAF8F5] dark:bg-[#101218] px-3 py-2.5 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <dt className="text-xs font-medium text-stone-600 dark:text-[#CBC6BC]">
+                            Unwithdrawn Fee Revenue
+                          </dt>
+                          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-stone-200/70 dark:bg-[#242834] text-stone-600 dark:text-[#CBC6BC]">
+                            All-Time USD
+                          </span>
+                        </div>
+
+                        {feeRevenueLessBankPayoutsInCents !== null &&
+                        paidBankPayoutsInCents !== null ? (
+                          <>
+                            <dd
+                              className={`text-lg font-bold ${
+                                feeRevenueLessBankPayoutsInCents >= 0
+                                  ? 'text-stone-900 dark:text-[#F3F1EC]'
+                                  : 'text-rose-700 dark:text-rose-300'
+                              }`}
+                            >
+                              {formatAdminMoney(feeRevenueLessBankPayoutsInCents, 'USD')}
+                            </dd>
+                            <p className="text-[11px] text-stone-500 dark:text-[#958F86]">
+                              {formatAdminMoney(allTimeUsdNetFeeRevenueInCents, 'USD')} net fee
+                              revenue − {formatAdminMoney(paidBankPayoutsInCents, 'USD')} paid to
+                              bank (excludes pending, in-transit &amp; failed payouts)
+                            </p>
+                            {isPayoutHistoryPartial && (
+                              <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300 flex items-start gap-1 pt-0.5">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span>
+                                  Incomplete: Stripe payout history capped at{' '}
+                                  {treasuryData!.bankPayouts!.scannedPayoutCount.toLocaleString()}{' '}
+                                  payouts; older withdrawals may be excluded.
+                                </span>
+                              </p>
+                            )}
+                          </>
+                        ) : isTreasuryLoading ? (
+                          <dd className="text-xs text-stone-500 dark:text-[#958F86]">
+                            Loading paid Stripe payouts...
+                          </dd>
+                        ) : (
+                          <div className="space-y-0.5">
+                            <dd className="text-base font-semibold text-amber-800 dark:text-amber-300">
+                              Unavailable
+                            </dd>
+                            <p className="text-[11px] text-stone-500 dark:text-[#958F86]">
+                              Stripe paid payout data is unavailable (not treated as $0.00).
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div>
+                      <dt className="text-xs text-stone-500 dark:text-[#958F86]">
+                        Confirmed Refunds
+                      </dt>
+                      <dd className="font-semibold text-stone-800 dark:text-[#CBC6BC]">
+                        {formatAdminMoney(row.refundTotalsInCents, row.currency)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-stone-500 dark:text-[#958F86]">
+                        Refund Fee Reversals
+                      </dt>
+                      <dd className="font-semibold text-rose-700 dark:text-rose-300">
+                        -{formatAdminMoney(row.refundFeeReversalsInCents, row.currency)}
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
-                <dl className="grid grid-cols-2 gap-3 text-sm">
-                  <div>
-                    <dt className="text-xs text-stone-500 dark:text-[#958F86]">
-                      Gross Buyer Volume
-                    </dt>
-                    <dd className="text-lg font-bold text-stone-900 dark:text-[#F3F1EC]">
-                      {formatAdminMoney(row.grossBuyerVolumeInCents, row.currency)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-stone-500 dark:text-[#958F86]">
-                      Outside.vip Net Fee Revenue
-                    </dt>
-                    <dd className="text-lg font-bold text-emerald-700 dark:text-emerald-300">
-                      {formatAdminMoney(row.outsideVipNetFeeRevenueInCents, row.currency)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-stone-500 dark:text-[#958F86]">
-                      Confirmed Refunds
-                    </dt>
-                    <dd className="font-semibold text-stone-800 dark:text-[#CBC6BC]">
-                      {formatAdminMoney(row.refundTotalsInCents, row.currency)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-stone-500 dark:text-[#958F86]">
-                      Refund Fee Reversals
-                    </dt>
-                    <dd className="font-semibold text-rose-700 dark:text-rose-300">
-                      -{formatAdminMoney(row.refundFeeReversalsInCents, row.currency)}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

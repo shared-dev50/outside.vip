@@ -253,6 +253,95 @@ export interface AdminStripePlatformBalanceData {
   };
 }
 
+export type OperatingExpenseCategory =
+  | 'HOSTING'
+  | 'EMAIL'
+  | 'DOMAIN'
+  | 'SOFTWARE'
+  | 'MARKETING'
+  | 'PROFESSIONAL_SERVICES'
+  | 'OTHER';
+
+export type OperatingExpenseFrequency =
+  | 'ONE_TIME'
+  | 'MONTHLY'
+  | 'QUARTERLY'
+  | 'ANNUALLY';
+
+export type OperatingExpenseStatus = 'ACTIVE' | 'CANCELLED';
+
+export interface AdminOperatingExpenseItem {
+  id: string;
+  name: string;
+  category: OperatingExpenseCategory;
+  amountInCents: number;
+  currency: 'USD';
+  frequency: OperatingExpenseFrequency;
+  paymentDate: string;
+  status: OperatingExpenseStatus;
+  description: string | null;
+  annualEquivalentInCents: number;
+  monthlyEquivalentInCents: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminOperatingExpensesListData {
+  currency: 'USD';
+  generatedAt: string;
+  filter: {
+    category: OperatingExpenseCategory | null;
+    status: OperatingExpenseStatus | null;
+    startDate: string | null;
+    endDate: string | null;
+    isFiltered: boolean;
+  };
+  summary: {
+    totalExpensesRecordedInCents: number;
+    totalRecordedCount: number;
+    oneTimeExpensesInCents: number;
+    oneTimeCount: number;
+    monthlyRecurringExpensesInCents: number;
+    annualRecurringExpensesInCents: number;
+    activeRecurringCount: number;
+    cancelledRecurringCount: number;
+  };
+  filteredSummary: {
+    count: number;
+    totalExpensesRecordedInCents: number;
+    oneTimeExpensesInCents: number;
+    recurringRecordedInCents: number;
+  };
+  netOperatingResult: {
+    outsideVipAllTimeNetFeeRevenueInCents: number;
+    totalExpensesRecordedInCents: number;
+    revenueAfterRecordedExpensesInCents: number;
+  };
+  expenses: AdminOperatingExpenseItem[];
+}
+
+export interface CreateOperatingExpensePayload {
+  name: string;
+  category: OperatingExpenseCategory;
+  amountInCents: number;
+  currency?: 'USD';
+  frequency: OperatingExpenseFrequency;
+  paymentDate: string;
+  status?: OperatingExpenseStatus;
+  description?: string | null;
+}
+
+export interface UpdateOperatingExpensePayload {
+  name?: string;
+  category?: OperatingExpenseCategory;
+  amountInCents?: number;
+  currency?: 'USD';
+  frequency?: OperatingExpenseFrequency;
+  paymentDate?: string;
+  status?: OperatingExpenseStatus;
+  description?: string | null;
+}
+
 export type AdminAccountStatus = 'ACTIVE' | 'SUSPENDED' | 'DISABLED';
 
 export type AdminOrganizerVerificationFilter =
